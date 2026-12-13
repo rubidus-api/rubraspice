@@ -27,6 +27,6 @@ ca_path=C:\certs\spice-ca.pem
 
 ## Current Scope and Limitations
 
-- **Authentication**: Supports RedLink v2.2 with SPICE ticket password (`RSA-OAEP-SHA1`). SASL / Kerberos servers are not supported in `v0.0.1`.
+- **Authentication**: Supports RedLink v2.2 with SPICE ticket password (`RSA-OAEP-SHA1`). SASL / Kerberos servers are not supported in `v0.0.2`.
 - **Channels**: Implements Main, Display, Cursor, and Inputs. Guest agent (`vdagent` clipboard / dynamic resize), audio (`Playback` / `Record`), USB redirection, and smartcard channels are deferred to later milestones.
 - **Codecs**: `BITMAP`, `LZ_RGB`, `LZ4`, and `QUIC` software paths and Windows WIC JPEG decoding are tested; Media Foundation (`H.264`/`VP8`/`VP9`) decoding compiles and links cleanly against `mfplat.dll` / `mfuuid` but awaits live video-stream server coverage.

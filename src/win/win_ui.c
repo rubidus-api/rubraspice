@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define RS_IDI_APP_ICON 1
+
 enum {
     ID_CONN_ROW_BASE  = 1000,
     ID_CONN_EDIT_NAME = 2001,
@@ -226,6 +228,20 @@ static LRESULT CALLBACK rs_pw_modal_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static void rs_apply_window_icon(HWND hwnd, HINSTANCE hinst) {
+    if (hwnd == nullptr || hinst == nullptr) return;
+    HICON big = (HICON)LoadImageW(
+        hinst, MAKEINTRESOURCEW(RS_IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+        LR_DEFAULTCOLOR | LR_SHARED);
+    HICON small = (HICON)LoadImageW(
+        hinst, MAKEINTRESOURCEW(RS_IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR | LR_SHARED);
+    if (big != nullptr) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
+    if (small != nullptr) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)small);
+}
+
 static bool rs_prompt_password_modal(
     HINSTANCE hinst,
     HWND owner,
@@ -266,6 +282,7 @@ static bool rs_prompt_password_modal(
         hinst,
         &st);
     if (dlg == nullptr) return false;
+    rs_apply_window_icon(dlg, hinst);
     st.hwnd = dlg;
 
     HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
@@ -771,8 +788,16 @@ static bool rs_win_viewer_open(
             .cbSize = sizeof(vwc),
             .lpfnWndProc = rs_viewer_wndproc,
             .hInstance = app->hinst,
+            .hIcon = (HICON)LoadImageW(
+                app->hinst, MAKEINTRESOURCEW(RS_IDI_APP_ICON), IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+                LR_DEFAULTCOLOR | LR_SHARED),
             .hCursor = LoadCursorW(nullptr, IDC_ARROW),
             .lpszClassName = k_vcls,
+            .hIconSm = (HICON)LoadImageW(
+                app->hinst, MAKEINTRESOURCEW(RS_IDI_APP_ICON), IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                LR_DEFAULTCOLOR | LR_SHARED),
         };
         if (RegisterClassExW(&vwc) == 0) return false;
         WNDCLASSW twc = {
@@ -1059,6 +1084,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
         return 1;
     }
     SetWindowTextW(slit_gui_hwnd(app.conn_win), L"RubraSpice \u2014 Connections");
+    rs_apply_window_icon(slit_gui_hwnd(app.conn_win), hInstance);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

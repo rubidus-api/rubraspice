@@ -6,7 +6,7 @@ RubraSpice is a standalone, statically linked Windows x64 SPICE client written i
 
 - **OS**: Windows 10 or Windows 11 (x64).
 - **Network**: Reachable QEMU/KVM SPICE endpoint configured with either verified TLS or SPICE ticket authentication (`SPICE_COMMON_CAP_AUTH_SPICE`).
-- **Download**: Unpack `rubraspice-0.0.1-win-x64.zip` from the GitHub Releases page and run `rubraspice.exe` directly — no installer or separate DLLs are needed.
+- **Download**: Unpack `rubraspice-0.0.2-win-x64.zip` from the GitHub Releases page and run `rubraspice.exe` directly — no installer or separate DLLs are needed.
 
 ## Connections Panel
 

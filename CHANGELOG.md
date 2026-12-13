@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.0.2] - 2026-12-13
+
+### Added
+
+- Multi-size Rubra-style application icon (`src/win/rubraspice.ico`, `src/win/rubraspice.rc`, `ops/doc-src/icon.svg`, `ops/scripts/make-icon.py`) embedded into `rubraspice.exe` via `windres` and applied to the Connections panel, password modal, and Viewer window (`WNDCLASSEXW` / `WM_SETICON`).
+- Real Windows 11 UI screenshots embedded across `README.md`, `README.ko.md`, bilingual manuals, PDFs, and GitHub Pages.
+
+### Fixed
+
+- SlitGUI floating/pinned top viewer toolbar layout (`SLIT_GUI_POPUP`, 38 DIPs height), window titlebar text assignment (`SetWindowTextW`), and workarea-centered viewer placement (`1040x680` clamped to screen workarea).
+
 ## [0.0.1] - 2026-12-13
 
 ### Added

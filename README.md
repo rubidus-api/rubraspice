@@ -1,4 +1,4 @@
-[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.1-en.pdf)
+[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.2-en.pdf)
 
 # RubraSpice
 
@@ -15,7 +15,7 @@ Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib
 
 ## Download & Usage
 
-Download `rubraspice-0.0.1-win-x64.zip` from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest), extract it, and launch `rubraspice.exe`.
+Download `rubraspice-0.0.2-win-x64.zip` from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest), extract it, and launch `rubraspice.exe`.
 
 ![RubraSpice Connections panel](screenshots/connections-panel.png)
 
@@ -26,7 +26,7 @@ Download `rubraspice-0.0.1-win-x64.zip` from [GitHub Releases](https://github.co
 ## Current Scope
 
 - **Supported**: SPICE ticket password auth (`SPICE_COMMON_CAP_AUTH_SPICE`), verified TLS or opt-in plaintext TCP, Main / Display / Cursor / Inputs channels, `BITMAP` / `LZ_RGB` / `LZ4` / `QUIC` / WIC JPEG decoding.
-- **Deferred / Unverified in `v0.0.1`**: SASL / Kerberos authentication, guest agent (`vdagent` clipboard / dynamic resize), audio, USB / smartcard redirection, and runtime testing against live Media Foundation H.264/VP8/VP9 streams.
+- **Deferred / Unverified in `v0.0.2`**: SASL / Kerberos authentication, guest agent (`vdagent` clipboard / dynamic resize), audio, USB / smartcard redirection, and runtime testing against live Media Foundation H.264/VP8/VP9 streams.
 
 ## Architecture
 

@@ -6,7 +6,7 @@ RubraSpice는 `proven_c_lib`, `slit_gui_lib`, 직접적인 Win32/WinAPI만을 �
 
 - **운영체제**: Windows 10 또는 Windows 11 (x64).
 - **네트워크**: 검증된 TLS 또는 SPICE 티켓 인증(`SPICE_COMMON_CAP_AUTH_SPICE`)으로 설정된 QEMU/KVM SPICE 서버.
-- **다운로드**: GitHub 릴리즈 페이지에서 `rubraspice-0.0.1-win-x64.zip` 압축을 풀고 `rubraspice.exe`를 바로 실행하세요. 별도 설치 프로그램이나 외부 DLL이 필요 없습니다.
+- **다운로드**: GitHub 릴리즈 페이지에서 `rubraspice-0.0.2-win-x64.zip` 압축을 풀고 `rubraspice.exe`를 바로 실행하세요. 별도 설치 프로그램이나 외부 DLL이 필요 없습니다.
 
 ## 접속 목록 창
 

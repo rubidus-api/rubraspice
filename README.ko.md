@@ -1,4 +1,4 @@
-**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.1-ko.pdf)
+**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.2-ko.pdf)
 
 # RubraSpice
 
@@ -15,7 +15,7 @@
 
 ## 다운로드 및 사용 방법
 
-[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 `rubraspice-0.0.1-win-x64.zip`을 받아 압축을 풀고 `rubraspice.exe`를 실행하세요.
+[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 `rubraspice-0.0.2-win-x64.zip`을 받아 압축을 풀고 `rubraspice.exe`를 실행하세요.
 
 ![RubraSpice 접속 목록 창](screenshots/connections-panel.png)
 
@@ -26,7 +26,7 @@
 ## 현재 지원 범위
 
 - **지원**: SPICE 티켓 비밀번호 인증(`SPICE_COMMON_CAP_AUTH_SPICE`), 검증 TLS 및 명시적 평문 TCP, Main / Display / Cursor / Inputs 채널, `BITMAP` / `LZ_RGB` / `LZ4` / `QUIC` / WIC JPEG 디코딩.
-- **추후/미검증(`v0.0.1` 기준)**: SASL / Kerberos 인증, 게스트 에이전트(`vdagent` 클립보드·자동 해상도), 오디오, USB / 스마트카드 리디렉션, 실시간 H.264/VP8/VP9 비디오 스트림 대상 Media Foundation 실행 검증.
+- **추후/미검증(`v0.0.2` 기준)**: SASL / Kerberos 인증, 게스트 에이전트(`vdagent` 클립보드·자동 해상도), 오디오, USB / 스마트카드 리디렉션, 실시간 H.264/VP8/VP9 비디오 스트림 대상 Media Foundation 실행 검증.
 
 ## 구조
 

@@ -35,6 +35,7 @@ typedef struct {
     const char *name;        /* linux | windows */
     const char *cc;
     const char *ar;
+    const char *windres;
     bool windows;
     bool sanitize;
     const char *out;         /* build/<name>[-san] */
@@ -227,11 +228,22 @@ static bool build(const Target *t, const char **test_exe_out) {
                           temp_sprintf("%s/win", t->out), win_deps, &win_objs)) {
             return false;
         }
+        const char *res_obj = temp_sprintf("%s/win/rubraspice_res.o", t->out);
+        const char *res_deps[] = { "src/win/rubraspice.rc", "src/win/rubraspice.ico" };
+        int res_rebuild = nob_needs_rebuild(res_obj, res_deps, ARRAY_LEN(res_deps));
+        if (res_rebuild < 0) return false;
+        if (res_rebuild != 0) {
+            Cmd cmd = { 0 };
+            cmd_append(&cmd, t->windres, "-I", "src/win", "-O", "coff",
+                       "src/win/rubraspice.rc", "-o", res_obj);
+            if (!cmd_run(&cmd)) return false;
+        }
         const char *app_exe = temp_sprintf("%s/rubraspice.exe", t->out);
         File_Paths app_link_deps = { 0 };
         for (size_t i = 0; i < win_objs.count; ++i) {
             da_append(&app_link_deps, win_objs.items[i]);
         }
+        da_append(&app_link_deps, res_obj);
         da_append(&app_link_deps, libslit);
         da_append(&app_link_deps, libcore);
         da_append(&app_link_deps, libproven);
@@ -239,7 +251,7 @@ static bool build(const Target *t, const char **test_exe_out) {
             Cmd cmd = { 0 };
             cmd_append(&cmd, t->cc, "-g", "-mwindows", "-municode", "-static", "-o", app_exe);
             for (size_t i = 0; i < win_objs.count; ++i) cmd_append(&cmd, win_objs.items[i]);
-            cmd_append(&cmd, libslit, libcore, libproven);
+            cmd_append(&cmd, res_obj, libslit, libcore, libproven);
             cmd_append(&cmd, "-lgdi32", "-luser32", "-ladvapi32", "-lole32",
                        "-lwindowscodecs", "-luuid", "-lmfuuid", "-lshell32",
                        "-lwinpthread", "-lbcrypt", "-lws2_32", "-lcrypt32");
@@ -279,6 +291,8 @@ int main(int argc, char **argv) {
         t.windows = true;
         t.cc = "x86_64-w64-mingw32-gcc";
         t.ar = "x86_64-w64-mingw32-ar";
+        const char *wr = getenv("RUBRASPICE_WINDRES");
+        t.windres = (wr != NULL && wr[0] != '\0') ? wr : "x86_64-w64-mingw32-windres";
     } else if (strcmp(t.name, "linux") != 0) {
         return usage();
     }

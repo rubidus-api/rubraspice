@@ -40,6 +40,18 @@ static int test_inputs_wire_scancodes_and_tracker(void) {
     P3_ASSERT(rs_win_lparam_to_xt_scancode(0x19u, 0x00000001u) == 0xf1u);   /* Hanja */
     P3_ASSERT(rs_win_lparam_to_xt_scancode('A', 0u) == 0u);
 
+    /* WH_KEYBOARD_LL scancode mapper (Win/Apps/PrintScreen/RightShift/NumLock/Extended) */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x5bu, 0x5bu, true) == 0x5be0u);  /* VK_LWIN */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x5cu, 0x5cu, true) == 0x5ce0u);  /* VK_RWIN */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x5du, 0x5du, true) == 0x5de0u);  /* VK_APPS */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x09u, 0x0fu, false) == 0x0fu);   /* VK_TAB */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x90u, 0x45u, true) == 0x45u);    /* VK_NUMLOCK */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x2cu, 0x37u, true) == 0x37e0u);  /* VK_SNAPSHOT */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x2eu, 0x53u, true) == 0x53e0u);  /* VK_DELETE */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x15u, 0x00u, false) == 0xf2u);   /* VK_HANGUL */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x19u, 0x00u, false) == 0xf1u);   /* VK_HANJA */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0xa1u, 0x36u, false) == 0x36u);   /* VK_RSHIFT */
+
     /* Wire encoders */
     uint8_t b4[4];
     rs_inputs_encode_key_down(0x53e0u, b4);
@@ -353,6 +365,49 @@ static int test_profiles_roundtrip_and_privacy(void) {
     P3_ASSERT(rs_profile_validate(&bad_port) == PROVEN_ERR_INVALID_ARG);
     P3_ASSERT(rs_profiles_parse(&roundtrip, PROVEN_LIT("[unclosed\nhost=a\n")) == PROVEN_ERR_INVALID_FORMAT);
 
+    char sib[256];
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("C:\\Tools\\rubraspice.exe"), PROVEN_LIT("rubraspice.ini"),
+        sib, sizeof(sib)) == PROVEN_OK);
+    P3_ASSERT(strcmp(sib, "C:\\Tools\\rubraspice.ini") == 0);
+
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("D:\\Downloads\\rubraspice-0.0.3-win-x64.exe"), PROVEN_LIT("rubraspice.ini"),
+        sib, sizeof(sib)) == PROVEN_OK);
+    P3_ASSERT(strcmp(sib, "D:\\Downloads\\rubraspice.ini") == 0);
+
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("C:\\rubraspice.exe"), PROVEN_LIT("rubraspice.ini"),
+        sib, sizeof(sib)) == PROVEN_OK);
+    P3_ASSERT(strcmp(sib, "C:\\rubraspice.ini") == 0);
+
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("/posix/bin/rubraspice.exe"), PROVEN_LIT("rubraspice.ini"),
+        sib, sizeof(sib)) == PROVEN_OK);
+    P3_ASSERT(strcmp(sib, "/posix/bin/rubraspice.ini") == 0);
+
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("rubraspice.exe"), PROVEN_LIT("rubraspice.ini"),
+        sib, sizeof(sib)) == PROVEN_OK);
+    P3_ASSERT(strcmp(sib, "rubraspice.ini") == 0);
+
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT(""), PROVEN_LIT("rubraspice.ini"),
+        sib, sizeof(sib)) == PROVEN_OK);
+    P3_ASSERT(strcmp(sib, "rubraspice.ini") == 0);
+
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("C:\\사용자\\도구\\rubraspice.exe"), PROVEN_LIT("rubraspice.ini"),
+        sib, sizeof(sib)) == PROVEN_OK);
+    P3_ASSERT(strcmp(sib, "C:\\사용자\\도구\\rubraspice.ini") == 0);
+
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("C:\\Tools\\rubraspice.exe"), PROVEN_LIT("rubraspice.ini"),
+        sib, 12u) == PROVEN_ERR_OUT_OF_BOUNDS);
+    P3_ASSERT(rs_profiles_sibling_path(
+        PROVEN_LIT("C:\\Tools\\rubraspice.exe"), PROVEN_LIT(""),
+        sib, sizeof(sib)) == PROVEN_ERR_INVALID_ARG);
+
     return 0;
 }
 
@@ -560,7 +615,7 @@ int test_p3_run_live_soak(void) {
 
         for (int burst = 0; burst < 8; ++burst) {
             err = rs_spice_channel_poll_msg(&disp_ch, alloc, 10u, 4000u, &hdr, &body);
-            if (err == PROVEN_ERR_TIMEOUT) break;
+            if (err == PROVEN_ERR_AGAIN) break;
             if (!proven_is_ok(err)) { fprintf(stderr, "live-soak disp poll err=%d\n", (int)err); soak_ok = 1; goto done; }
             ++disp_msgs;
             bool handled = false;
@@ -582,7 +637,7 @@ int test_p3_run_live_soak(void) {
 
         for (int burst = 0; burst < 4; ++burst) {
             err = rs_spice_channel_poll_msg(&cur_ch, alloc, 10u, 2000u, &hdr, &body);
-            if (err == PROVEN_ERR_TIMEOUT) break;
+            if (err == PROVEN_ERR_AGAIN) break;
             if (!proven_is_ok(err)) { fprintf(stderr, "live-soak cur poll err=%d\n", (int)err); soak_ok = 1; goto done; }
             ++cur_msgs;
             bool handled = false;
@@ -607,7 +662,7 @@ int test_p3_run_live_soak(void) {
 
         for (int burst = 0; burst < 4; ++burst) {
             err = rs_spice_channel_poll_msg(&inp_ch, alloc, 10u, 2000u, &hdr, &body);
-            if (err == PROVEN_ERR_TIMEOUT) break;
+            if (err == PROVEN_ERR_AGAIN) break;
             if (!proven_is_ok(err)) { fprintf(stderr, "live-soak inp poll err=%d\n", (int)err); soak_ok = 1; goto done; }
             ++inp_msgs;
             bool handled = false;
@@ -627,7 +682,7 @@ int test_p3_run_live_soak(void) {
         }
 
         err = rs_spice_channel_poll_msg(&main_ch, alloc, 10u, 2000u, &hdr, &body);
-        if (err != PROVEN_ERR_TIMEOUT) {
+        if (err != PROVEN_ERR_AGAIN) {
             if (!proven_is_ok(err)) { fprintf(stderr, "live-soak main poll err=%d\n", (int)err); soak_ok = 1; goto done; }
             ++main_msgs;
             bool handled = false;

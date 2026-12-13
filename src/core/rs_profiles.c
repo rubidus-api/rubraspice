@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "rs_profiles.h"
 
+#include "proven.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -229,5 +231,41 @@ proven_err_t rs_profiles_format(
     }
 
     *out = s;
+    return PROVEN_OK;
+}
+
+proven_err_t rs_profiles_sibling_path(
+    proven_u8str_view_t exe_path,
+    proven_u8str_view_t ini_name,
+    char *out,
+    size_t out_cap) {
+    if (out == nullptr || out_cap == 0u || ini_name.size == 0u || ini_name.ptr == nullptr) {
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    if (exe_path.size > 0u && exe_path.ptr == nullptr) {
+        return PROVEN_ERR_INVALID_ARG;
+    }
+
+    size_t prefix_len = 0u;
+    for (size_t i = exe_path.size; i > 0u; --i) {
+        char ch = (char)exe_path.ptr[i - 1u];
+        if (ch == '\\' || ch == '/') {
+            prefix_len = i;
+            break;
+        }
+    }
+
+    size_t total = 0u;
+    if (PROVEN_CKD_ADD(&total, prefix_len, ini_name.size) ||
+        PROVEN_CKD_ADD(&total, total, 1u) ||
+        total > out_cap) {
+        return PROVEN_ERR_OUT_OF_BOUNDS;
+    }
+
+    if (prefix_len > 0u) {
+        memcpy(out, exe_path.ptr, prefix_len);
+    }
+    memcpy(out + prefix_len, ini_name.ptr, ini_name.size);
+    out[prefix_len + ini_name.size] = '\0';
     return PROVEN_OK;
 }

@@ -340,10 +340,141 @@ static int test_lz_lz4_and_quic_bounds(void) {
     return 0;
 }
 
+static int test_display_mode_msg_list_transparent_and_lz_rgba(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    rs_display_state_t st;
+    rs_display_init(&st, alloc, 1024u * 1024u);
+
+    /* 1. DISPLAY_MODE creates primary surface 0 with 32bpp */
+    uint8_t mode_msg[12];
+    rs_put_u32_le(mode_msg + 0, 4u);
+    rs_put_u32_le(mode_msg + 4, 2u);
+    rs_put_u32_le(mode_msg + 8, 32u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_MODE,
+        (proven_mem_view_t){ .ptr = mode_msg, .size = sizeof(mode_msg) }) == PROVEN_OK);
+    const rs_surface_t *prim = rs_display_primary(&st);
+    P2_ASSERT(prim != nullptr && prim->width == 4u && prim->height == 2u);
+
+    /* 2. 16-bit surface (FMT_16_565 = 80) accepted */
+    uint8_t sc16[20];
+    rs_put_u32_le(sc16 + 0, 1u);
+    rs_put_u32_le(sc16 + 4, 4u);
+    rs_put_u32_le(sc16 + 8, 2u);
+    rs_put_u32_le(sc16 + 12, RS_SPICE_SURFACE_FMT_16_565);
+    rs_put_u32_le(sc16 + 16, 0u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+        (proven_mem_view_t){ .ptr = sc16, .size = sizeof(sc16) }) == PROVEN_OK);
+    P2_ASSERT(rs_display_find_surface(&st, 1u) != nullptr);
+
+    /* 3. RS_SPICE_MSG_LIST containing SURFACE_CREATE(0, 4x2) + DRAW_FILL(0x00102030) + MARK */
+    uint8_t sc0[20];
+    rs_put_u32_le(sc0 + 0, 0u);
+    rs_put_u32_le(sc0 + 4, 4u);
+    rs_put_u32_le(sc0 + 8, 2u);
+    rs_put_u32_le(sc0 + 12, RS_SPICE_SURFACE_FMT_32_xRGB);
+    rs_put_u32_le(sc0 + 16, RS_SPICE_SURFACE_FLAG_PRIMARY);
+
+    uint8_t fill_msg[20 + 1 + 1 + 4 + 2 + 13];
+    memset(fill_msg, 0, sizeof(fill_msg));
+    rs_put_u32_le(fill_msg + 0, 0u);
+    put_rect(fill_msg + 4, 0, 0, 2, 4);
+    fill_msg[20] = RS_SPICE_CLIP_NONE;
+    fill_msg[21] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(fill_msg + 22, 0x00102030u);
+    rs_put_u16_le(fill_msg + 26, RS_SPICE_ROPD_OP_PUT);
+
+    uint8_t list_msg[2 + 12 + (6 + 20) + (6 + sizeof(fill_msg)) + 6];
+    memset(list_msg, 0, sizeof(list_msg));
+    rs_put_u16_le(list_msg + 0, 3u);
+    size_t off0 = 14u;
+    size_t off1 = off0 + 26u;
+    size_t off2 = off1 + 6u + sizeof(fill_msg);
+    rs_put_u32_le(list_msg + 2, (uint32_t)off0);
+    rs_put_u32_le(list_msg + 6, (uint32_t)off1);
+    rs_put_u32_le(list_msg + 10, (uint32_t)off2);
+    rs_put_u16_le(list_msg + off0, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE);
+    rs_put_u32_le(list_msg + off0 + 2, 20u);
+    memcpy(list_msg + off0 + 6, sc0, 20u);
+    rs_put_u16_le(list_msg + off1, RS_SPICE_MSG_DISPLAY_DRAW_FILL);
+    rs_put_u32_le(list_msg + off1 + 2, (uint32_t)sizeof(fill_msg));
+    memcpy(list_msg + off1 + 6, fill_msg, sizeof(fill_msg));
+    rs_put_u16_le(list_msg + off2, RS_SPICE_MSG_DISPLAY_MARK);
+    rs_put_u32_le(list_msg + off2 + 2, 0u);
+
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_LIST,
+        (proven_mem_view_t){ .ptr = list_msg, .size = sizeof(list_msg) }) == PROVEN_OK);
+    P2_ASSERT(st.marked == true);
+    prim = rs_display_primary(&st);
+    P2_ASSERT(prim != nullptr && rs_get_u32_le(prim->pixels) == 0xff102030u);
+
+    /* 4. DRAW_TRANSPARENT: 2x1 bitmap [0x00ff00ff (colorkey), 0x00abcdef (opaque)] */
+    uint8_t tmsg[20 + 1 + 28 + 18 + 22 + 8];
+    memset(tmsg, 0, sizeof(tmsg));
+    rs_put_u32_le(tmsg + 0, 0u);
+    put_rect(tmsg + 4, 0, 0, 1, 2);
+    tmsg[20] = RS_SPICE_CLIP_NONE;
+    uint32_t t_img_off = 21u + 28u;
+    rs_put_u32_le(tmsg + 21u + 0u, t_img_off);
+    put_rect(tmsg + 21u + 4u, 0, 0, 1, 2);
+    rs_put_u32_le(tmsg + 21u + 24u, 0x00ff00ffu); /* true_color colorkey */
+    rs_put_u64_le(tmsg + t_img_off, 99u);
+    tmsg[t_img_off + 8u] = RS_SPICE_IMAGE_TYPE_BITMAP;
+    rs_put_u32_le(tmsg + t_img_off + 10u, 2u);
+    rs_put_u32_le(tmsg + t_img_off + 14u, 1u);
+    uint32_t tbmp = t_img_off + 18u;
+    tmsg[tbmp + 0u] = RS_SPICE_BITMAP_FMT_32BIT;
+    tmsg[tbmp + 1u] = RS_SPICE_BITMAP_FLAG_TOP_DOWN;
+    rs_put_u32_le(tmsg + tbmp + 2u, 2u);
+    rs_put_u32_le(tmsg + tbmp + 6u, 1u);
+    rs_put_u32_le(tmsg + tbmp + 10u, 8u);
+    uint32_t tpix = tbmp + 22u;
+    rs_put_u32_le(tmsg + tpix + 0u, 0x00ff00ffu); /* skipped -> stays 0xff102030 */
+    rs_put_u32_le(tmsg + tpix + 4u, 0x00abcdefu); /* copied -> becomes 0xffabcdef */
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_TRANSPARENT,
+        (proven_mem_view_t){ .ptr = tmsg, .size = sizeof(tmsg) }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 0u) == 0xff102030u);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 4u) == 0xffabcdefu);
+
+    /* 5. LZ_RGBA (lz_type = 9): 2x1 RGB32 stream + A8 alpha stream [0x40, 0x80] */
+    uint8_t rgba_msg[4 + 28 + 7 + 3];
+    uint8_t *hb = rgba_msg + 4;
+    rs_put_u32_le(hb + 0, 0x4c5a2020u);
+    put_u32_be(hb + 4, 0x00010001u);
+    put_u32_be(hb + 8, 9u); /* RS_LZ_TYPE_RGBA */
+    put_u32_be(hb + 12, 2u);
+    put_u32_be(hb + 16, 1u);
+    put_u32_be(hb + 20, 8u);
+    put_u32_be(hb + 24, 1u); /* top_down */
+    /* RGB stream: ctrl=1 (2 BGR literals) */
+    hb[28] = 1u;
+    hb[29] = 0x10u; hb[30] = 0x20u; hb[31] = 0x30u;
+    hb[32] = 0x40u; hb[33] = 0x50u; hb[34] = 0x60u;
+    /* A8 alpha stream: ctrl=1 (2 alpha bytes) */
+    hb[35] = 1u;
+    hb[36] = 0x40u;
+    hb[37] = 0x80u;
+    rs_put_u32_le(rgba_msg + 0, 28u + 7u + 3u);
+    uint8_t out_rgba[8] = { 0 };
+    P2_ASSERT(rs_decode_lz(
+        alloc, RS_SPICE_IMAGE_TYPE_LZ_RGB, 3u,
+        (proven_mem_view_t){ .ptr = rgba_msg, .size = sizeof(rgba_msg) }, 0u,
+        2u, 1u, nullptr, out_rgba, sizeof(out_rgba)) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(out_rgba + 0) == 0x40302010u);
+    P2_ASSERT(rs_get_u32_le(out_rgba + 4) == 0x80605040u);
+
+    rs_display_destroy(&st);
+    return 0;
+}
+
 int test_p2_run_all(void) {
     if (test_surface_lifecycle_and_fills() != 0) return 1;
     if (test_draw_copy_bitmap_cache_and_clip() != 0) return 1;
     if (test_lz_lz4_and_quic_bounds() != 0) return 1;
+    if (test_display_mode_msg_list_transparent_and_lz_rgba() != 0) return 1;
     printf("rubraspice test_p2: all Display and decoder unit tests passed\n");
     return 0;
 }

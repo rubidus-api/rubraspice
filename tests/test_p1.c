@@ -169,6 +169,7 @@ typedef struct {
     size_t         rx_len;
     size_t         rx_pos;
     bool           timeout_next;
+    size_t         timeout_at_pos_plus1; /* non-zero: fire PROVEN_ERR_TIMEOUT once at rx_pos == val-1 */
     uint8_t        tx_buf[1024];
     size_t         tx_len;
 } split_mem_transport_t;
@@ -181,6 +182,10 @@ static proven_result_size_t split_read_1b(
     split_mem_transport_t *st = ctx;
     if (st->timeout_next) {
         st->timeout_next = false;
+        return (proven_result_size_t){ .err = PROVEN_ERR_TIMEOUT, .value = 0 };
+    }
+    if (st->timeout_at_pos_plus1 > 0u && st->rx_pos == st->timeout_at_pos_plus1 - 1u) {
+        st->timeout_at_pos_plus1 = 0u;
         return (proven_result_size_t){ .err = PROVEN_ERR_TIMEOUT, .value = 0 };
     }
     if (st->rx_pos >= st->rx_len) {
@@ -359,14 +364,243 @@ static int test_split_read_handshake_and_oversized_guard(void) {
         .max_msg_bytes = 4096u,
     };
     P1_ASSERT(rs_spice_channel_poll_msg(
-        &pch, count_alloc, 5u, 100u, &hdr, &body) == PROVEN_ERR_TIMEOUT);
+        &pch, count_alloc, 5u, 100u, &hdr, &body) == PROVEN_ERR_AGAIN);
     P1_ASSERT(poll_mem.rx_pos == 0u);
     P1_ASSERT(rs_spice_channel_poll_msg(
         &pch, count_alloc, 5u, 100u, &hdr, &body) == PROVEN_OK);
     P1_ASSERT(hdr.type == RS_SPICE_MSG_PING && body.size == 8u);
     P1_ASSERT(rs_get_u32_le(body.ptr) == 0xabcdef01u);
     count_alloc.free_fn(count_alloc.ctx, body.ptr);
+
+    /* Mid-body timeout after partial read must return PROVEN_ERR_TIMEOUT (fatal to framing) */
+    poll_mem.rx_pos = 0u;
+    poll_mem.timeout_next = false;
+    poll_mem.timeout_at_pos_plus1 = 3u + 1u; /* time out inside header/body after 3 bytes read */
+    P1_ASSERT(rs_spice_channel_poll_msg(
+        &pch, count_alloc, 5u, 100u, &hdr, &body) == PROVEN_ERR_TIMEOUT);
     rs_spice_channel_close(&pch);
+    return 0;
+}
+
+typedef struct {
+    size_t   count;
+    uint16_t types[4];
+    size_t   sizes[4];
+    uint32_t first_u32[4];
+} msg_list_rec_t;
+
+static proven_err_t test_msg_list_cb(void *ctx, uint16_t sub_type, proven_mem_view_t sub_body) {
+    msg_list_rec_t *rec = ctx;
+    if (rec->count >= 4u) return PROVEN_ERR_OUT_OF_BOUNDS;
+    rec->types[rec->count] = sub_type;
+    rec->sizes[rec->count] = sub_body.size;
+    rec->first_u32[rec->count] = (sub_body.size >= 4u) ? rs_get_u32_le(sub_body.ptr) : 0u;
+    ++rec->count;
+    return PROVEN_OK;
+}
+
+static int test_msg_list_parser(void) {
+    /* Valid 2-submessage SpiceMsgList: count(2) + off0(4) + off1(4) + sub0(6+4) + sub1(6+0) = 26 */
+    uint8_t good[26] = { 0 };
+    rs_put_u16_le(good + 0, 2u);
+    rs_put_u32_le(good + 2, 10u);
+    rs_put_u32_le(good + 6, 20u);
+    rs_put_u16_le(good + 10, 314u);
+    rs_put_u32_le(good + 12, 4u);
+    rs_put_u32_le(good + 16, 0x11223344u);
+    rs_put_u16_le(good + 20, 102u);
+    rs_put_u32_le(good + 22, 0u);
+
+    msg_list_rec_t rec = { 0 };
+    P1_ASSERT(rs_spice_dispatch_msg_list(
+        (proven_mem_view_t){ .ptr = good, .size = sizeof(good) },
+        test_msg_list_cb, &rec) == PROVEN_OK);
+    P1_ASSERT(rec.count == 2u);
+    P1_ASSERT(rec.types[0] == 314u && rec.sizes[0] == 4u && rec.first_u32[0] == 0x11223344u);
+    P1_ASSERT(rec.types[1] == 102u && rec.sizes[1] == 0u);
+
+    /* Out-of-bounds offset */
+    uint8_t bad_off[16] = { 0 };
+    rs_put_u16_le(bad_off + 0, 1u);
+    rs_put_u32_le(bad_off + 2, 12u);
+    P1_ASSERT(rs_spice_dispatch_msg_list(
+        (proven_mem_view_t){ .ptr = bad_off, .size = sizeof(bad_off) },
+        test_msg_list_cb, &rec) == PROVEN_ERR_INVALID_FORMAT);
+
+    /* Truncated submessage payload */
+    uint8_t bad_sub[16] = { 0 };
+    rs_put_u16_le(bad_sub + 0, 1u);
+    rs_put_u32_le(bad_sub + 2, 6u);
+    rs_put_u16_le(bad_sub + 6, 101u);
+    rs_put_u32_le(bad_sub + 8, 8u);
+    P1_ASSERT(rs_spice_dispatch_msg_list(
+        (proven_mem_view_t){ .ptr = bad_sub, .size = sizeof(bad_sub) },
+        test_msg_list_cb, &rec) == PROVEN_ERR_INVALID_FORMAT);
+
+    return 0;
+}
+
+static int test_diag_stages_and_formatting(void) {
+    char msg[512];
+    rs_spice_channel_t ch = { 0 };
+    rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_OK;
+
+    /* 1. VNC/RFB banner at RedLink header */
+    {
+        const uint8_t rfb[16] = "RFB 003.008\n0000";
+        split_mem_transport_t mem_t = { .rx_buf = rfb, .rx_len = sizeof(rfb) };
+        proven_transport_t t = { .ctx = &mem_t, .read_fn = split_read_1b, .write_fn = split_write_1b };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_handshake_opts_t hs = {
+            .channel_type = RS_SPICE_CH_MAIN, .diag = &diag,
+        };
+        P1_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_PROTOCOL);
+        P1_ASSERT(diag.stage == RS_SPICE_STAGE_LINK_HEADER);
+        P1_ASSERT(diag.have_peer_header);
+        rs_spice_format_diag(&diag, "vm.local", 5900u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "VNC/RFB") != nullptr);
+        P1_ASSERT(strstr(msg, "RFB ") != nullptr);
+    }
+
+    /* 2. TLS ServerHello on plaintext connection */
+    {
+        const uint8_t tls_rec[16] = { 0x16u, 0x03u, 0x01u, 0x00u, 0x40u };
+        split_mem_transport_t mem_t = { .rx_buf = tls_rec, .rx_len = sizeof(tls_rec) };
+        proven_transport_t t = { .ctx = &mem_t, .read_fn = split_read_1b, .write_fn = split_write_1b };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_handshake_opts_t hs = {
+            .channel_type = RS_SPICE_CH_MAIN, .diag = &diag,
+        };
+        P1_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_PROTOCOL);
+        P1_ASSERT(diag.stage == RS_SPICE_STAGE_LINK_HEADER);
+        rs_spice_format_diag(&diag, "vm.local", 5901u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "TLS") != nullptr);
+    }
+
+    /* 3. Wrong SPICE version 1.0 */
+    {
+        uint8_t bad_ver[16] = { 0 };
+        rs_put_u32_le(bad_ver + 0, RS_SPICE_MAGIC);
+        rs_put_u32_le(bad_ver + 4, 1u);
+        rs_put_u32_le(bad_ver + 8, 0u);
+        rs_put_u32_le(bad_ver + 12, RS_SPICE_LINK_REPLY_MIN_BODY);
+        split_mem_transport_t mem_t = { .rx_buf = bad_ver, .rx_len = sizeof(bad_ver) };
+        proven_transport_t t = { .ctx = &mem_t, .read_fn = split_read_1b, .write_fn = split_write_1b };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_handshake_opts_t hs = {
+            .channel_type = RS_SPICE_CH_MAIN, .diag = &diag,
+        };
+        P1_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_UNSUPPORTED);
+        P1_ASSERT(diag.stage == RS_SPICE_STAGE_LINK_HEADER);
+        rs_spice_format_diag(&diag, "vm.local", 5900u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "1.0") != nullptr);
+    }
+
+    /* 4. SpiceLinkReply NEED_SECURED */
+    {
+        uint8_t rx[256];
+        size_t len = build_link_reply(rx, sizeof(rx), RS_SPICE_LINK_ERR_NEED_SECURED, 0x0bu, 0u);
+        split_mem_transport_t mem_t = { .rx_buf = rx, .rx_len = len };
+        proven_transport_t t = { .ctx = &mem_t, .read_fn = split_read_1b, .write_fn = split_write_1b };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_handshake_opts_t hs = {
+            .channel_type = RS_SPICE_CH_MAIN, .diag = &diag,
+        };
+        P1_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_PERMISSION);
+        P1_ASSERT(diag.stage == RS_SPICE_STAGE_LINK_REPLY);
+        P1_ASSERT(diag.link_err == RS_SPICE_LINK_ERR_NEED_SECURED);
+        rs_spice_format_diag(&diag, "vm.local", 5900u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "NEED_SECURED") != nullptr);
+        P1_ASSERT(strstr(msg, "TLS") != nullptr);
+    }
+
+    /* 5. SpiceLinkReply NEED_UNSECURED */
+    {
+        uint8_t rx[256];
+        size_t len = build_link_reply(rx, sizeof(rx), RS_SPICE_LINK_ERR_NEED_UNSECURED, 0x0bu, 0u);
+        split_mem_transport_t mem_t = { .rx_buf = rx, .rx_len = len };
+        proven_transport_t t = { .ctx = &mem_t, .read_fn = split_read_1b, .write_fn = split_write_1b };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_handshake_opts_t hs = {
+            .channel_type = RS_SPICE_CH_DISPLAY, .diag = &diag,
+        };
+        P1_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_PERMISSION);
+        P1_ASSERT(diag.stage == RS_SPICE_STAGE_LINK_REPLY);
+        P1_ASSERT(diag.link_err == RS_SPICE_LINK_ERR_NEED_UNSECURED);
+        rs_spice_format_diag(&diag, "vm.local", 5905u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "NEED_UNSECURED") != nullptr);
+    }
+
+    /* 6. Server offering only AUTH_SELECTION | AUTH_SASL */
+    {
+        uint8_t rx[256];
+        uint32_t sasl_caps = (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION) | (1u << RS_SPICE_COMMON_CAP_AUTH_SASL);
+        size_t len = build_link_reply(rx, sizeof(rx), RS_SPICE_LINK_ERR_OK, sasl_caps, 0u);
+        split_mem_transport_t mem_t = { .rx_buf = rx, .rx_len = len };
+        proven_transport_t t = { .ctx = &mem_t, .read_fn = split_read_1b, .write_fn = split_write_1b };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_handshake_opts_t hs = {
+            .channel_type = RS_SPICE_CH_MAIN, .diag = &diag,
+        };
+        P1_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_UNSUPPORTED);
+        P1_ASSERT(diag.stage == RS_SPICE_STAGE_AUTH_MECH);
+        rs_spice_format_diag(&diag, "vm.local", 5900u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "SASL") != nullptr);
+    }
+
+    /* 7. Auth result PERMISSION_DENIED */
+    {
+        uint8_t rx[256];
+        size_t pos = build_link_reply(rx, sizeof(rx), RS_SPICE_LINK_ERR_OK, 0x0bu, 0u);
+        rs_put_u32_le(rx + pos, RS_SPICE_LINK_ERR_PERMISSION_DENIED);
+        pos += 4u;
+        split_mem_transport_t mem_t = { .rx_buf = rx, .rx_len = pos };
+        proven_transport_t t = { .ctx = &mem_t, .read_fn = split_read_1b, .write_fn = split_write_1b };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_handshake_opts_t hs = {
+            .password = PROVEN_LIT("wrongpw"),
+            .channel_type = RS_SPICE_CH_MAIN,
+            .diag = &diag,
+        };
+        P1_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_PERMISSION);
+        P1_ASSERT(diag.stage == RS_SPICE_STAGE_AUTH_RESULT);
+        P1_ASSERT(diag.link_err == RS_SPICE_LINK_ERR_PERMISSION_DENIED);
+        rs_spice_format_diag(&diag, "vm.local", 5900u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "PERMISSION_DENIED") != nullptr);
+        P1_ASSERT(strstr(msg, "password") != nullptr);
+    }
+
+    /* 8. Transport-level formatters: DNS, TCP REFUSED, TLS UNTRUSTED/NAME_MISMATCH/PROTOCOL */
+    {
+        rs_spice_diag_t d = {
+            .stage = RS_SPICE_STAGE_DNS_RESOLVE,
+            .err = PROVEN_ERR_NOT_FOUND,
+            .channel_type = RS_SPICE_CH_MAIN,
+        };
+        rs_spice_format_diag(&d, "bad..host", 5900u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "dns_resolve") != nullptr);
+        P1_ASSERT(strstr(msg, "PROVEN_ERR_NOT_FOUND") != nullptr);
+
+        d.stage = RS_SPICE_STAGE_TCP_CONNECT;
+        d.err = PROVEN_ERR_REFUSED;
+        rs_spice_format_diag(&d, "127.0.0.1", 5999u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "refused") != nullptr);
+        P1_ASSERT(strstr(msg, "PROVEN_ERR_REFUSED") != nullptr);
+
+        d.stage = RS_SPICE_STAGE_TLS_HANDSHAKE;
+        d.err = PROVEN_ERR_UNTRUSTED;
+        rs_spice_format_diag(&d, "vm.local", 5901u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "untrusted") != nullptr);
+
+        d.err = PROVEN_ERR_NAME_MISMATCH;
+        rs_spice_format_diag(&d, "vm.local", 5901u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "hostname") != nullptr);
+
+        d.err = PROVEN_ERR_PROTOCOL;
+        rs_spice_format_diag(&d, "vm.local", 5905u, msg, sizeof(msg));
+        P1_ASSERT(strstr(msg, "plaintext") != nullptr);
+    }
+
     return 0;
 }
 
@@ -600,6 +834,8 @@ int test_p1_run_all(void) {
     if (test_rsa_oaep_kat_and_bounds() != 0) return 1;
     if (test_redlink_decode_and_bounds() != 0) return 1;
     if (test_split_read_handshake_and_oversized_guard() != 0) return 1;
+    if (test_msg_list_parser() != 0) return 1;
+    if (test_diag_stages_and_formatting() != 0) return 1;
 #ifndef _WIN32
     if (test_tls_verify_and_negative_cases() != 0) return 1;
 #endif

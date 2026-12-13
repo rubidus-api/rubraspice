@@ -6,12 +6,14 @@
 /* Plan theme-inanis (the workspace UI guide's default palette), as gates_gui_lib 0.17's theme
  * carries it; ring is accent2. */
 const slit__look slit__look_light = { {
-    [SLIT__C_BG] = RGB_(248, 246, 251), [SLIT__C_BG2] = RGB_(238, 234, 244), [SLIT__C_BG3] = RGB_(224, 216, 236),
+    [SLIT__C_BG] = RGB_(248, 246, 251), [SLIT__C_BG2] = RGB_(238, 234, 244),
+    [SLIT__C_BG3] = RGB_(224, 216, 236), [SLIT__C_EDIT_BG] = RGB_(255, 250, 232),
     [SLIT__C_FG] = RGB_(34, 30, 44), [SLIT__C_MUTED] = RGB_(89, 80, 102), [SLIT__C_LINE] = RGB_(147, 127, 176),
     [SLIT__C_ACCENT] = RGB_(88, 69, 118), [SLIT__C_ON_ACCENT] = RGB_(255, 255, 255),
     [SLIT__C_SELECT] = RGB_(208, 197, 224), [SLIT__C_DANGER] = RGB_(155, 27, 48), [SLIT__C_RING] = RGB_(150, 83, 15) } };
 const slit__look slit__look_dark = { {
-    [SLIT__C_BG] = RGB_(27, 24, 34), [SLIT__C_BG2] = RGB_(35, 31, 44), [SLIT__C_BG3] = RGB_(51, 44, 64),
+    [SLIT__C_BG] = RGB_(27, 24, 34), [SLIT__C_BG2] = RGB_(35, 31, 44),
+    [SLIT__C_BG3] = RGB_(51, 44, 64), [SLIT__C_EDIT_BG] = RGB_(56, 46, 36),
     [SLIT__C_FG] = RGB_(230, 225, 238), [SLIT__C_MUTED] = RGB_(170, 161, 184), [SLIT__C_LINE] = RGB_(114, 99, 147),
     [SLIT__C_ACCENT] = RGB_(196, 179, 230), [SLIT__C_ON_ACCENT] = RGB_(27, 24, 34),
     [SLIT__C_SELECT] = RGB_(74, 64, 99), [SLIT__C_DANGER] = RGB_(240, 122, 140), [SLIT__C_RING] = RGB_(212, 136, 59) } };

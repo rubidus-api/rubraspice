@@ -6,7 +6,7 @@ RubraSpice is a standalone, statically linked Windows x64 SPICE client written i
 
 - **OS**: Windows 10 or Windows 11 (x64).
 - **Network**: Reachable QEMU/KVM SPICE endpoint configured with either verified TLS or SPICE ticket authentication (`SPICE_COMMON_CAP_AUTH_SPICE`).
-- **Download**: Unpack `rubraspice-0.0.2-win-x64.zip` from the GitHub Releases page and run `rubraspice.exe` directly — no installer or separate DLLs are needed.
+- **Download**: Download the standalone Windows x64 executable (`rubraspice-0.0.3-win-x64.exe`) from the GitHub Releases page and run it directly — no archive extraction, installer, or separate DLLs are needed.
 
 ## Connections Panel
 
@@ -15,12 +15,12 @@ When launched, RubraSpice opens the **RubraSpice — Connections** window built 
 ![RubraSpice Connections panel showing saved profiles and editor dock](../../../../screenshots/connections-panel.png)
 
 1. Click **New** (or select an existing profile row) to edit connection fields at the bottom edit dock:
-   - **Name**: Friendly label stored as the INI section header in `profiles.ini`.
+   - **Name**: Friendly label stored as the INI section header in `rubraspice.ini`.
    - **Host**: Hostname or IPv4/IPv6 address of the SPICE server.
    - **Port**: SPICE TCP or TLS port (`1..65535`, default `5900`).
    - **CA PEM**: Optional path to the server CA PEM file used when **Verify TLS** is enabled.
    - **Verify TLS**: Checked by default. RubraSpice refuses implicit plaintext connections; uncheck this box explicitly only for trusted plaintext LAN endpoints.
-2. Click **Save Profile** to persist the profile to `%APPDATA%\RubraSpice\profiles.ini`. Passwords are never saved to disk.
+2. Click **Save Profile** to persist the profile to `rubraspice.ini` next to the executable. Passwords are never saved to disk.
 3. Click **Connect** to open the masked password prompt.
 
 ## Password Authentication

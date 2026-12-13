@@ -15,9 +15,9 @@ enum { SLIT__BF_DISABLED = 1, SLIT__BF_DEFAULT = 2, SLIT__BF_CANCEL = 4, SLIT__B
        SLIT__BF_RGB = 16 /* fill with rgb: a swatch */ };
 
 /* Look roles (D10): plan theme-inanis' values, as gates_gui_lib's theme carries them. */
-enum { SLIT__C_BG, SLIT__C_BG2, SLIT__C_BG3, SLIT__C_FG, SLIT__C_MUTED, SLIT__C_LINE,
-       SLIT__C_ACCENT, SLIT__C_ON_ACCENT, SLIT__C_SELECT, SLIT__C_DANGER, SLIT__C_RING,
-       SLIT__C_COUNT };
+enum { SLIT__C_BG, SLIT__C_BG2, SLIT__C_BG3, SLIT__C_EDIT_BG, SLIT__C_FG, SLIT__C_MUTED,
+       SLIT__C_LINE, SLIT__C_ACCENT, SLIT__C_ON_ACCENT, SLIT__C_SELECT, SLIT__C_DANGER,
+       SLIT__C_RING, SLIT__C_COUNT };
 typedef struct { unsigned c[SLIT__C_COUNT]; } slit__look;
 extern const slit__look slit__look_light, slit__look_dark;
 

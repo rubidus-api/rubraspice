@@ -7,10 +7,11 @@ static size_t align8_sz(size_t n) {
 
 int slit__desc_normalize(const slit__desc_spec *in, slit__desc_spec *out) {
     if (!in || !out || !in->has_describe) return -1;
-    if (in->kind < SLIT__K_PANEL || in->kind > SLIT__K_OVERLAY) return -1;
+    if (in->kind < SLIT__K_PANEL || in->kind > SLIT__K_CHILD) return -1;
     if (in->flags & ~SLIT__WIN_FLAGS_MASK) return -1;
     if ((in->flags & (SLIT__WF_COMPACT | SLIT__WF_TOUCH)) == (SLIT__WF_COMPACT | SLIT__WF_TOUCH)) return -1;
-    if (in->kind != SLIT__K_PANEL && !in->has_owner && !(in->flags & SLIT__WF_UNOWNED)) return -1;
+    if (in->kind == SLIT__K_CHILD && (!in->has_owner || (in->flags & SLIT__WF_UNOWNED))) return -1;
+    if ((in->kind == SLIT__K_POPUP || in->kind == SLIT__K_OVERLAY) && !in->has_owner && !(in->flags & SLIT__WF_UNOWNED)) return -1;
     if (in->font_dip < 0 || in->font_dip > SLIT__MAX_FONT_DIP) return -1;
     if (in->width_dip < 0 || in->width_dip > SLIT__MAX_DIM_DIP) return -1;
     if (in->height_dip < 0 || in->height_dip > SLIT__MAX_DIM_DIP) return -1;

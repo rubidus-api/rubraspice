@@ -279,14 +279,18 @@ void slit__panel_paint(const slit__panel *p, const slit__port *port) {
         port->text(port->ctx, p->sb.down, slit__glyph(p->unicode, SLIT__G_DOWN), 1, SLIT__FONT_NORMAL, k->c[SLIT__C_FG], SLIT__TEXT_CENTER);
     }
     if (p->edit_area.b > p->edit_area.t) {
-        port->fill(port->ctx, p->edit_area, k->c[SLIT__C_BG2]);
+        int active = p->editing >= 0;
+        port->fill(port->ctx, p->edit_area, k->c[active ? SLIT__C_EDIT_BG : SLIT__C_BG2]);
+        if (active) ring(port, p->edit_area, p->ring, k->c[SLIT__C_RING]);
+        else port->fill(port->ctx, (slit__rect){ p->edit_area.l, p->edit_area.t, p->edit_area.r, p->edit_area.t + 1 },
+                        k->c[SLIT__C_LINE]);
         slit__rect t = slit__inset(p->edit_area, p->m.pad);
         t.b = t.t + p->m.line_h - 2 * p->m.pad;
         if (t.b > p->edit_area.b) t.b = p->edit_area.b;
         if (t.b < t.t) t.b = t.t;
         int b = p->editing;
         if (b > 0 && p->box[b - 1].kind == SLIT__BOX && p->box[b - 1].behaviour == SLIT__B_NONE && p->box[b - 1].text)
-            port->text(port->ctx, t, p->box[b - 1].text, p->box[b - 1].len, SLIT__FONT_NORMAL, k->c[SLIT__C_MUTED], 0);
+            port->text(port->ctx, t, p->box[b - 1].text, p->box[b - 1].len, SLIT__FONT_NORMAL, k->c[SLIT__C_FG], 0);
         else if (b < 0 && p->status)
             port->text(port->ctx, t, p->status, p->status_len, SLIT__FONT_NORMAL, k->c[SLIT__C_MUTED], SLIT__TEXT_ELLIPSIS);
     }

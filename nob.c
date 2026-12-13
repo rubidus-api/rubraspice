@@ -253,7 +253,7 @@ static bool build(const Target *t, const char **test_exe_out) {
             for (size_t i = 0; i < win_objs.count; ++i) cmd_append(&cmd, win_objs.items[i]);
             cmd_append(&cmd, res_obj, libslit, libcore, libproven);
             cmd_append(&cmd, "-lgdi32", "-luser32", "-ladvapi32", "-lole32",
-                       "-lwindowscodecs", "-luuid", "-lmfuuid", "-lshell32",
+                       "-lwindowscodecs", "-luuid", "-lmfuuid",
                        "-lwinpthread", "-lbcrypt", "-lws2_32", "-lcrypt32");
             if (!cmd_run(&cmd)) return false;
         }

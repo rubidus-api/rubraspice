@@ -4,7 +4,7 @@ RubraSpice는 재사용 가능한 접속 설정과 휘발성 인증 비밀을 �
 
 ## 저장 프로필 형식
 
-접속 프로필은 `%APPDATA%\RubraSpice\profiles.ini`에 저장됩니다:
+접속 프로필은 실행 중인 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다:
 
 ```ini
 [office-vm]
@@ -27,6 +27,6 @@ ca_path=C:\certs\spice-ca.pem
 
 ## 현재 지원 범위 및 제한사항
 
-- **인증**: RedLink v2.2와 SPICE 티켓 비밀번호(`RSA-OAEP-SHA1`) 방식을 지원하며, `v0.0.2`에서는 SASL / Kerberos 인증은 지원하지 않습니다.
+- **인증**: RedLink v2.2와 SPICE 티켓 비밀번호(`RSA-OAEP-SHA1`) 방식을 지원하며, `v0.0.3`에서는 SASL / Kerberos 인증은 지원하지 않습니다.
 - **채널**: Main, Display, Cursor, Inputs를 구현했습니다. 게스트 에이전트(`vdagent` 클립보드·자동 해상도), 오디오(Playback/Record), USB 리디렉션, 스마트카드 채널은 이후 단계에서 다룹니다.
 - **코덱**: `BITMAP`, `LZ_RGB`, `LZ4`, `QUIC` 소프트웨어 디코더와 Windows WIC JPEG 디코딩을 검증했습니다. Media Foundation(`H.264`/`VP8`/`VP9`) 경로는 `mfplat.dll` / `mfuuid`와 컴파일·링크까지 확인했으며 실시간 비디오 스트림 서버 검증은 아직 남아 있습니다.

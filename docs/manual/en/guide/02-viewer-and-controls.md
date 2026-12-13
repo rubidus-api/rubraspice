@@ -10,10 +10,12 @@ An interactive `slit_gui_lib` child toolbar sits at the top edge of the viewer w
 
 | Control | Behaviour |
 |---|---|
-| **Pin Bar** | Pinned by default (`32` DIPs top inset). When unpinned, the viewer expands edge-to-edge and the compact bar floats centered only when the pointer moves to the top `12` pixels. |
-| **Ctrl+Alt+Del** | Sends the atomic XT make/break sequence (`Ctrl`, `Alt`, `Delete`) to the guest without triggering the local Windows Secure Attention Sequence. |
+| **Pin** | Pinned by default (`38` DIPs top inset). When unpinned, the viewer expands edge-to-edge and the compact bar floats centered when the pointer moves to the top `6` pixels. |
+| **Fullscreen** | Toggle borderless full-monitor fullscreen mode (`Ctrl+Alt+Enter`). Moving the pointer to the top edge reveals the floating bar. |
+| **Ctrl+Alt+Del** | Sends the atomic XT make/break sequence (`Ctrl`, `Alt`, `Delete`) to the guest without triggering the host Windows SAS. Shortcut: `Ctrl+Alt+End` or `Ctrl+Alt+Insert`. |
 | **Fit** | Scales the guest surface with aspect-ratio preservation (letterboxed or pillarboxed in dark charcoal); uncheck for unscaled `1:1` pixels. |
-| **Capture (Ctrl+Alt+F12)** | Confines the pointer to the viewer (`ClipCursor`) and keeps `Alt+F4` forwarded to the guest rather than closing the host window. |
+| **Capture** | Confines the pointer (`ClipCursor`) and installs a foreground `WH_KEYBOARD_LL` hook (`Ctrl+Alt+F12` toggles; active automatically in Fullscreen) to forward `Win`, `Alt+Tab`, `Alt+Esc`, `Alt+F4`, and other system keys to the guest. |
+| **Log** | Opens the resizable timestamped Log viewer (`[YY-MM-DD HH:MM:SS]`) backed by a read-only multiline `EDIT` control with **Copy All** and **Clear**. |
 | **Disconnect** | Sends release-all for pressed keys/buttons, joins worker threads, closes all SPICE channels, and returns to the Connections panel. |
 
 Beside the buttons, the status area displays the current guest surface dimensions and connection state (for example, `2560x1600 | Connected`).

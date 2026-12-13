@@ -12,6 +12,39 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef enum {
+    RS_SPICE_STAGE_NONE = 0,
+    RS_SPICE_STAGE_VALIDATE_ARGS,
+    RS_SPICE_STAGE_DNS_RESOLVE,
+    RS_SPICE_STAGE_TCP_CONNECT,
+    RS_SPICE_STAGE_TLS_STORE,
+    RS_SPICE_STAGE_TLS_CONFIG,
+    RS_SPICE_STAGE_TLS_HANDSHAKE,
+    RS_SPICE_STAGE_LINK_SEND,
+    RS_SPICE_STAGE_LINK_HEADER,
+    RS_SPICE_STAGE_LINK_BODY,
+    RS_SPICE_STAGE_LINK_REPLY,
+    RS_SPICE_STAGE_AUTH_MECH,
+    RS_SPICE_STAGE_AUTH_ENCRYPT,
+    RS_SPICE_STAGE_AUTH_SEND,
+    RS_SPICE_STAGE_AUTH_RESULT,
+} rs_spice_stage_t;
+
+typedef struct {
+    rs_spice_stage_t    stage;
+    proven_err_t        err;
+    rs_spice_link_err_t link_err;
+    uint8_t             channel_type;
+    bool                use_tls;
+    bool                have_peer_header;
+    uint8_t             peer_magic[4];
+    uint32_t            peer_major;
+    uint32_t            peer_minor;
+    uint32_t            peer_body_size;
+    uint32_t            peer_common_caps;
+    size_t              resolved_addrs;
+} rs_spice_diag_t;
+
 typedef struct {
     proven_u8str_view_t password;       /* optional; empty allowed only if server accepts */
     uint32_t            connection_id;  /* 0 for Main channel; Main session_id for others */
@@ -19,6 +52,7 @@ typedef struct {
     uint8_t             channel_id;
     uint32_t            channel_caps;   /* extra channel caps bitmask */
     size_t              max_msg_bytes;  /* 0 -> RS_SPICE_DEFAULT_MAX_MSG_BYTES */
+    rs_spice_diag_t    *diag;           /* optional failure stage diagnostics */
 } rs_spice_handshake_opts_t;
 
 typedef struct {
@@ -35,6 +69,7 @@ typedef struct {
     bool                allow_insecure_plaintext;/* explicit opt-in for non-TLS dev targets */
     proven_mem_view_t   ca_pem;                  /* empty -> system trust store */
     proven_u8str_view_t tls_hostname;            /* empty -> use host */
+    rs_spice_diag_t    *diag;                    /* optional failure stage diagnostics */
 } rs_spice_connect_options_t;
 
 typedef struct {
@@ -136,8 +171,10 @@ void rs_spice_channel_close(rs_spice_channel_t *ch);
 
 /**
  * @brief Non-destructive poll for one SPICE message: waits up to `poll_timeout_ms` for the
- *        first header byte; once at least 1 byte arrives, finishes reading the full message
- *        within `io_timeout_ms`. Never discards partial message framing on poll timeout.
+ *        first header byte. Returns PROVEN_ERR_AGAIN when idle (0 bytes arrived within
+ *        `poll_timeout_ms`, leaving stream framing intact). Once >= 1 byte arrives, finishes
+ *        reading the full message within `io_timeout_ms` (returning PROVEN_ERR_TIMEOUT on
+ *        mid-message timeout, which is fatal to stream framing).
  */
 [[nodiscard]] proven_err_t rs_spice_channel_poll_msg(
     rs_spice_channel_t *ch,
@@ -146,6 +183,19 @@ void rs_spice_channel_close(rs_spice_channel_t *ch);
     uint32_t io_timeout_ms,
     rs_spice_msg_hdr_t *out_hdr,
     proven_mem_t *out_body);
+
+typedef proven_err_t (*rs_spice_submsg_cb_t)(
+    void *ctx,
+    uint16_t sub_type,
+    proven_mem_view_t sub_body);
+
+/**
+ * @brief Parse and dispatch a SpiceMsgList (`type == RS_SPICE_MSG_LIST`) compound message.
+ */
+[[nodiscard]] proven_err_t rs_spice_dispatch_msg_list(
+    proven_mem_view_t list_body,
+    rs_spice_submsg_cb_t cb,
+    void *ctx);
 
 /**
  * @brief Write one SPICE message (mini or full header depending on negotiated caps).
@@ -207,5 +257,40 @@ void rs_spice_channel_close(rs_spice_channel_t *ch);
     rs_spice_channel_t *ch,
     uint8_t image_compression,
     proven_net_deadline_t until);
+
+/**
+ * @brief Human-readable SPICE channel name (e.g., "Main", "Display", "Cursor", "Inputs").
+ */
+const char *rs_spice_channel_name(uint8_t ch_type);
+
+/**
+ * @brief Symbolic name of a SpiceLinkErr code (e.g., "NEED_SECURED", "PERMISSION_DENIED").
+ */
+const char *rs_spice_link_err_name(rs_spice_link_err_t lerr);
+
+/**
+ * @brief Human-readable connection/handshake stage label.
+ */
+const char *rs_spice_stage_name(rs_spice_stage_t stage);
+
+/**
+ * @brief Symbolic SPICE message name for logging/diagnostics.
+ */
+const char *rs_spice_msg_name(uint8_t ch_type, uint16_t msg_type);
+
+/**
+ * @brief Symbolic SPICE image encoding name (BITMAP, QUIC, LZ_RGB, ...).
+ */
+const char *rs_spice_image_type_name(uint8_t img_type);
+
+/**
+ * @brief Format a stage-accurate diagnostic message explaining where and why a connect/handshake failed.
+ */
+void rs_spice_format_diag(
+    const rs_spice_diag_t *diag,
+    const char *host,
+    uint16_t port,
+    char *out,
+    size_t out_cap);
 
 #endif /* RUBRASPICE_SPICE_CONN_H */

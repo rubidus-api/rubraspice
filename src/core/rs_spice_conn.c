@@ -4,7 +4,19 @@
 #include "rs_rsa_oaep.h"
 #include "rs_wire.h"
 
+#include <stdio.h>
 #include <string.h>
+
+static void rs_diag_fail(
+    rs_spice_diag_t *diag,
+    rs_spice_stage_t stage,
+    proven_err_t err,
+    rs_spice_link_err_t lerr) {
+    if (diag == nullptr) return;
+    diag->stage = stage;
+    diag->err = err;
+    diag->link_err = lerr;
+}
 
 proven_err_t rs_read_exact(
     proven_transport_t t,
@@ -185,13 +197,20 @@ proven_err_t rs_spice_channel_handshake_transport(
     if (out_link_err != nullptr) {
         *out_link_err = RS_SPICE_LINK_ERR_ERROR;
     }
+    rs_spice_diag_t *diag = (opts != nullptr) ? opts->diag : nullptr;
+    if (diag != nullptr && diag->channel_type == 0u) {
+        diag->channel_type = opts->channel_type;
+    }
     if (!proven_transport_is_valid(t) || opts == nullptr || out == nullptr) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
     if (opts->password.size > RS_SPICE_MAX_PASSWORD_LEN) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
     if (opts->password.size > 0 && opts->password.ptr == nullptr) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
 
@@ -230,17 +249,20 @@ proven_err_t rs_spice_channel_handshake_transport(
         sizeof(mess_buf),
         &mess_len);
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_SEND, err, RS_SPICE_LINK_ERR_ERROR);
         return err;
     }
 
     err = rs_write_all(t, mess_buf, mess_len, until);
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_SEND, err, RS_SPICE_LINK_ERR_ERROR);
         return err;
     }
 
     uint8_t reply_buf[RS_SPICE_LINK_HEADER_SIZE + RS_SPICE_MAX_LINK_SIZE];
     err = rs_read_exact(t, reply_buf, RS_SPICE_LINK_HEADER_SIZE, until);
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_HEADER, err, RS_SPICE_LINK_ERR_ERROR);
         return err;
     }
 
@@ -248,18 +270,29 @@ proven_err_t rs_spice_channel_handshake_transport(
     uint32_t major = rs_get_u32_le(reply_buf + 4);
     uint32_t minor = rs_get_u32_le(reply_buf + 8);
     uint32_t size = rs_get_u32_le(reply_buf + 12);
+    if (diag != nullptr) {
+        diag->have_peer_header = true;
+        memcpy(diag->peer_magic, reply_buf, 4u);
+        diag->peer_major = major;
+        diag->peer_minor = minor;
+        diag->peer_body_size = size;
+    }
     if (magic != RS_SPICE_MAGIC) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_HEADER, PROVEN_ERR_PROTOCOL, RS_SPICE_LINK_ERR_INVALID_MAGIC);
         return PROVEN_ERR_PROTOCOL;
     }
     if (major != RS_SPICE_VERSION_MAJOR || minor != RS_SPICE_VERSION_MINOR) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_HEADER, PROVEN_ERR_UNSUPPORTED, RS_SPICE_LINK_ERR_VERSION_MISMATCH);
         return PROVEN_ERR_UNSUPPORTED;
     }
     if (size < RS_SPICE_LINK_REPLY_MIN_BODY || size > RS_SPICE_MAX_LINK_SIZE) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_HEADER, PROVEN_ERR_PROTOCOL, RS_SPICE_LINK_ERR_INVALID_DATA);
         return PROVEN_ERR_PROTOCOL;
     }
 
     err = rs_read_exact(t, reply_buf + RS_SPICE_LINK_HEADER_SIZE, size, until);
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_BODY, err, RS_SPICE_LINK_ERR_ERROR);
         return err;
     }
 
@@ -271,6 +304,7 @@ proven_err_t rs_spice_channel_handshake_transport(
         },
         &reply);
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_REPLY, PROVEN_ERR_PROTOCOL, RS_SPICE_LINK_ERR_INVALID_DATA);
         return PROVEN_ERR_PROTOCOL;
     }
 
@@ -278,18 +312,24 @@ proven_err_t rs_spice_channel_handshake_transport(
         *out_link_err = (rs_spice_link_err_t)reply.error;
     }
     if (reply.error != RS_SPICE_LINK_ERR_OK) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_LINK_REPLY, PROVEN_ERR_PERMISSION, (rs_spice_link_err_t)reply.error);
         return PROVEN_ERR_PERMISSION;
     }
 
     /* Send SpiceLinkAuthMechanism if server supports AUTH_SELECTION */
     if ((reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION)) != 0u) {
         if ((reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE)) == 0u) {
+            if (diag != nullptr) {
+                diag->peer_common_caps = reply.common_caps;
+            }
+            rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_MECH, PROVEN_ERR_UNSUPPORTED, RS_SPICE_LINK_ERR_OK);
             return PROVEN_ERR_UNSUPPORTED;
         }
         uint8_t mech[4];
         rs_put_u32_le(mech, RS_SPICE_COMMON_CAP_AUTH_SPICE);
         err = rs_write_all(t, mech, sizeof(mech), until);
         if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_MECH, err, RS_SPICE_LINK_ERR_OK);
             return err;
         }
     }
@@ -309,18 +349,21 @@ proven_err_t rs_spice_channel_handshake_transport(
         cipher);
     proven_mem_wipe((proven_mem_mut_t){ .ptr = pw_plain, .size = sizeof(pw_plain) });
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_ENCRYPT, err, RS_SPICE_LINK_ERR_OK);
         return err;
     }
 
     err = rs_write_all(t, cipher, sizeof(cipher), until);
     proven_mem_wipe((proven_mem_mut_t){ .ptr = cipher, .size = sizeof(cipher) });
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_SEND, err, RS_SPICE_LINK_ERR_OK);
         return err;
     }
 
     uint8_t auth_res_buf[4];
     err = rs_read_exact(t, auth_res_buf, sizeof(auth_res_buf), until);
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_RESULT, err, RS_SPICE_LINK_ERR_OK);
         return err;
     }
     uint32_t auth_res = rs_get_u32_le(auth_res_buf);
@@ -328,12 +371,18 @@ proven_err_t rs_spice_channel_handshake_transport(
         *out_link_err = (rs_spice_link_err_t)auth_res;
     }
     if (auth_res != RS_SPICE_LINK_ERR_OK) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_RESULT, PROVEN_ERR_PERMISSION, (rs_spice_link_err_t)auth_res);
         return PROVEN_ERR_PERMISSION;
     }
 
     out->common_caps = reply.common_caps;
     out->channel_caps = reply.channel_caps;
     out->mini_header = (reply.common_caps & (1u << RS_SPICE_COMMON_CAP_MINI_HEADER)) != 0u;
+    if (diag != nullptr) {
+        diag->stage = RS_SPICE_STAGE_NONE;
+        diag->err = PROVEN_OK;
+        diag->link_err = RS_SPICE_LINK_ERR_OK;
+    }
     return PROVEN_OK;
 }
 
@@ -345,10 +394,19 @@ proven_err_t rs_spice_channel_connect(
     if (out_link_err != nullptr) {
         *out_link_err = RS_SPICE_LINK_ERR_ERROR;
     }
+    rs_spice_diag_t *diag = (opts != nullptr) ? opts->diag : nullptr;
+    if (diag != nullptr) {
+        memset(diag, 0, sizeof(*diag));
+        diag->channel_type = opts->channel_type;
+        diag->use_tls = opts->use_tls;
+        diag->link_err = RS_SPICE_LINK_ERR_ERROR;
+    }
     if (opts == nullptr || out == nullptr || opts->host.size == 0 || opts->port == 0) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
     if (!opts->use_tls && !opts->allow_insecure_plaintext) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
 
@@ -360,10 +418,15 @@ proven_err_t rs_spice_channel_connect(
     proven_size_t addr_count = 0;
     proven_err_t err = proven_net_resolve(opts->host, opts->port, addrs, 8u, &addr_count);
     if (!proven_is_ok(err)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, err, RS_SPICE_LINK_ERR_ERROR);
         return err;
     }
     if (addr_count == 0) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, PROVEN_ERR_NOT_FOUND, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_NOT_FOUND;
+    }
+    if (diag != nullptr) {
+        diag->resolved_addrs = addr_count;
     }
 
     proven_err_t conn_err = PROVEN_ERR_REFUSED;
@@ -376,6 +439,7 @@ proven_err_t rs_spice_channel_connect(
         }
     }
     if (!connected) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_TCP_CONNECT, conn_err, RS_SPICE_LINK_ERR_ERROR);
         return conn_err;
     }
 
@@ -388,6 +452,7 @@ proven_err_t rs_spice_channel_connect(
         err = proven_cert_store_create(alloc, &store);
         if (!proven_is_ok(err)) {
             (void)proven_net_close(&out->tcp);
+            rs_diag_fail(diag, RS_SPICE_STAGE_TLS_STORE, err, RS_SPICE_LINK_ERR_ERROR);
             return err;
         }
         proven_size_t added = 0;
@@ -397,9 +462,11 @@ proven_err_t rs_spice_channel_connect(
             err = proven_cert_store_add_system(store, &added);
         }
         if (!proven_is_ok(err) || added == 0) {
+            proven_err_t store_err = proven_is_ok(err) ? PROVEN_ERR_UNTRUSTED : err;
             proven_cert_store_destroy(store);
             (void)proven_net_close(&out->tcp);
-            return proven_is_ok(err) ? PROVEN_ERR_UNTRUSTED : err;
+            rs_diag_fail(diag, RS_SPICE_STAGE_TLS_STORE, store_err, RS_SPICE_LINK_ERR_ERROR);
+            return store_err;
         }
 
         proven_tls_options_t tls_opts = {
@@ -413,6 +480,7 @@ proven_err_t rs_spice_channel_connect(
         if (!proven_is_ok(err)) {
             proven_cert_store_destroy(store);
             (void)proven_net_close(&out->tcp);
+            rs_diag_fail(diag, RS_SPICE_STAGE_TLS_CONFIG, err, RS_SPICE_LINK_ERR_ERROR);
             return err;
         }
 
@@ -423,6 +491,7 @@ proven_err_t rs_spice_channel_connect(
             proven_tls_config_destroy(tls_cfg);
             proven_cert_store_destroy(store);
             (void)proven_net_close(&out->tcp);
+            rs_diag_fail(diag, RS_SPICE_STAGE_TLS_HANDSHAKE, err, RS_SPICE_LINK_ERR_ERROR);
             return err;
         }
         transport = tls_transport;
@@ -435,6 +504,7 @@ proven_err_t rs_spice_channel_connect(
         .channel_id = opts->channel_id,
         .channel_caps = opts->channel_caps,
         .max_msg_bytes = opts->max_msg_bytes,
+        .diag = diag,
     };
 
     out->tls_store = store;
@@ -617,7 +687,7 @@ proven_err_t rs_spice_channel_poll_msg(
         (proven_mem_mut_t){ .ptr = hdr_buf, .size = hdr_len },
         proven_net_deadline_in(poll_timeout_ms));
     if (!proven_is_ok(r.err)) {
-        return r.err;
+        return (r.err == PROVEN_ERR_TIMEOUT) ? PROVEN_ERR_AGAIN : r.err;
     }
     if (r.value == 0u) {
         return PROVEN_ERR_EOF;
@@ -626,6 +696,47 @@ proven_err_t rs_spice_channel_poll_msg(
     return rs_spice_channel_finish_read_msg(
         ch, alloc, hdr_buf, r.value, hdr_len,
         proven_net_deadline_in(io_timeout_ms), out_hdr, out_body);
+}
+
+proven_err_t rs_spice_dispatch_msg_list(
+    proven_mem_view_t list_body,
+    rs_spice_submsg_cb_t cb,
+    void *ctx) {
+    if (cb == nullptr || list_body.ptr == nullptr || list_body.size < 2u) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+    uint16_t count = rs_get_u16_le(list_body.ptr);
+    if (count > 256u) {
+        return PROVEN_ERR_OVERFLOW;
+    }
+    size_t offsets_bytes = (size_t)count * 4u;
+    size_t hdr_bytes = 0;
+    if (PROVEN_CKD_ADD(&hdr_bytes, 2u, offsets_bytes) || list_body.size < hdr_bytes) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+
+    for (uint16_t i = 0; i < count; ++i) {
+        uint32_t off = rs_get_u32_le(list_body.ptr + 2u + (size_t)i * 4u);
+        size_t sub_hdr_end = 0;
+        if (PROVEN_CKD_ADD(&sub_hdr_end, (size_t)off, 6u) || sub_hdr_end > list_body.size) {
+            return PROVEN_ERR_INVALID_FORMAT;
+        }
+        uint16_t sub_type = rs_get_u16_le(list_body.ptr + (size_t)off + 0u);
+        uint32_t sub_size = rs_get_u32_le(list_body.ptr + (size_t)off + 2u);
+        size_t sub_end = 0;
+        if (PROVEN_CKD_ADD(&sub_end, sub_hdr_end, (size_t)sub_size) || sub_end > list_body.size) {
+            return PROVEN_ERR_INVALID_FORMAT;
+        }
+        proven_mem_view_t sub_body = {
+            .ptr = (sub_size > 0u) ? (list_body.ptr + sub_hdr_end) : nullptr,
+            .size = (size_t)sub_size,
+        };
+        proven_err_t err = cb(ctx, sub_type, sub_body);
+        if (!proven_is_ok(err)) {
+            return err;
+        }
+    }
+    return PROVEN_OK;
 }
 
 proven_err_t rs_spice_channel_handle_common(
@@ -761,4 +872,390 @@ proven_err_t rs_spice_display_send_preferred_compression(
         RS_SPICE_MSGC_DISPLAY_PREFERRED_COMPRESSION,
         (proven_mem_view_t){ .ptr = &image_compression, .size = 1u },
         until);
+}
+
+const char *rs_spice_channel_name(uint8_t ch_type) {
+    switch (ch_type) {
+    case RS_SPICE_CH_MAIN:     return "Main";
+    case RS_SPICE_CH_DISPLAY:  return "Display";
+    case RS_SPICE_CH_INPUTS:   return "Inputs";
+    case RS_SPICE_CH_CURSOR:   return "Cursor";
+    case RS_SPICE_CH_PLAYBACK: return "Playback";
+    case RS_SPICE_CH_RECORD:   return "Record";
+    default:                   return "Channel";
+    }
+}
+
+const char *rs_spice_link_err_name(rs_spice_link_err_t lerr) {
+    switch (lerr) {
+    case RS_SPICE_LINK_ERR_OK:                    return "OK";
+    case RS_SPICE_LINK_ERR_ERROR:                 return "ERROR";
+    case RS_SPICE_LINK_ERR_INVALID_MAGIC:         return "INVALID_MAGIC";
+    case RS_SPICE_LINK_ERR_INVALID_DATA:          return "INVALID_DATA";
+    case RS_SPICE_LINK_ERR_VERSION_MISMATCH:      return "VERSION_MISMATCH";
+    case RS_SPICE_LINK_ERR_NEED_SECURED:          return "NEED_SECURED";
+    case RS_SPICE_LINK_ERR_NEED_UNSECURED:        return "NEED_UNSECURED";
+    case RS_SPICE_LINK_ERR_PERMISSION_DENIED:     return "PERMISSION_DENIED";
+    case RS_SPICE_LINK_ERR_BAD_CONNECTION_ID:     return "BAD_CONNECTION_ID";
+    case RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE: return "CHANNEL_NOT_AVAILABLE";
+    default:                                      return "UNKNOWN";
+    }
+}
+
+const char *rs_spice_stage_name(rs_spice_stage_t stage) {
+    switch (stage) {
+    case RS_SPICE_STAGE_NONE:          return "none";
+    case RS_SPICE_STAGE_VALIDATE_ARGS: return "validate_args";
+    case RS_SPICE_STAGE_DNS_RESOLVE:   return "dns_resolve";
+    case RS_SPICE_STAGE_TCP_CONNECT:   return "tcp_connect";
+    case RS_SPICE_STAGE_TLS_STORE:     return "tls_store";
+    case RS_SPICE_STAGE_TLS_CONFIG:    return "tls_config";
+    case RS_SPICE_STAGE_TLS_HANDSHAKE: return "tls_handshake";
+    case RS_SPICE_STAGE_LINK_SEND:     return "link_send";
+    case RS_SPICE_STAGE_LINK_HEADER:   return "link_header";
+    case RS_SPICE_STAGE_LINK_BODY:     return "link_body";
+    case RS_SPICE_STAGE_LINK_REPLY:    return "link_reply";
+    case RS_SPICE_STAGE_AUTH_MECH:     return "auth_mech";
+    case RS_SPICE_STAGE_AUTH_ENCRYPT:  return "auth_encrypt";
+    case RS_SPICE_STAGE_AUTH_SEND:     return "auth_send";
+    case RS_SPICE_STAGE_AUTH_RESULT:   return "auth_result";
+    default:                           return "unknown";
+    }
+}
+
+const char *rs_spice_msg_name(uint8_t ch_type, uint16_t msg_type) {
+    switch (msg_type) {
+    case RS_SPICE_MSG_MIGRATE:           return "MIGRATE";
+    case RS_SPICE_MSG_MIGRATE_DATA:      return "MIGRATE_DATA";
+    case RS_SPICE_MSG_SET_ACK:           return "SET_ACK";
+    case RS_SPICE_MSG_PING:              return "PING";
+    case RS_SPICE_MSG_WAIT_FOR_CHANNELS: return "WAIT_FOR_CHANNELS";
+    case RS_SPICE_MSG_DISCONNECTING:     return "DISCONNECTING";
+    case RS_SPICE_MSG_NOTIFY:            return "NOTIFY";
+    case RS_SPICE_MSG_LIST:              return "LIST";
+    default: break;
+    }
+
+    switch (ch_type) {
+    case RS_SPICE_CH_MAIN:
+        switch (msg_type) {
+        case RS_SPICE_MSG_MAIN_MIGRATE_BEGIN:           return "MAIN_MIGRATE_BEGIN";
+        case RS_SPICE_MSG_MAIN_MIGRATE_CANCEL:          return "MAIN_MIGRATE_CANCEL";
+        case RS_SPICE_MSG_MAIN_INIT:                    return "MAIN_INIT";
+        case RS_SPICE_MSG_MAIN_CHANNELS_LIST:           return "MAIN_CHANNELS_LIST";
+        case RS_SPICE_MSG_MAIN_MOUSE_MODE:              return "MAIN_MOUSE_MODE";
+        case RS_SPICE_MSG_MAIN_MULTI_MEDIA_TIME:        return "MAIN_MULTI_MEDIA_TIME";
+        case RS_SPICE_MSG_MAIN_AGENT_CONNECTED:         return "MAIN_AGENT_CONNECTED";
+        case RS_SPICE_MSG_MAIN_AGENT_DISCONNECTED:      return "MAIN_AGENT_DISCONNECTED";
+        case RS_SPICE_MSG_MAIN_AGENT_DATA:              return "MAIN_AGENT_DATA";
+        case RS_SPICE_MSG_MAIN_AGENT_TOKEN:             return "MAIN_AGENT_TOKEN";
+        case RS_SPICE_MSG_MAIN_NAME:                    return "MAIN_NAME";
+        case RS_SPICE_MSG_MAIN_UUID:                    return "MAIN_UUID";
+        case RS_SPICE_MSG_MAIN_AGENT_CONNECTED_TOKENS:  return "MAIN_AGENT_CONNECTED_TOKENS";
+        default: break;
+        }
+        break;
+    case RS_SPICE_CH_DISPLAY:
+        switch (msg_type) {
+        case RS_SPICE_MSG_DISPLAY_MODE:               return "DISPLAY_MODE";
+        case RS_SPICE_MSG_DISPLAY_MARK:               return "DISPLAY_MARK";
+        case RS_SPICE_MSG_DISPLAY_RESET:              return "DISPLAY_RESET";
+        case RS_SPICE_MSG_DISPLAY_COPY_BITS:          return "DISPLAY_COPY_BITS";
+        case RS_SPICE_MSG_DISPLAY_INVAL_LIST:         return "DISPLAY_INVAL_LIST";
+        case RS_SPICE_MSG_DISPLAY_INVAL_ALL_PIXMAPS:  return "DISPLAY_INVAL_ALL_PIXMAPS";
+        case RS_SPICE_MSG_DISPLAY_INVAL_PALETTE:      return "DISPLAY_INVAL_PALETTE";
+        case RS_SPICE_MSG_DISPLAY_INVAL_ALL_PALETTES: return "DISPLAY_INVAL_ALL_PALETTES";
+        case RS_SPICE_MSG_DISPLAY_STREAM_CREATE:      return "DISPLAY_STREAM_CREATE";
+        case RS_SPICE_MSG_DISPLAY_STREAM_DATA:        return "DISPLAY_STREAM_DATA";
+        case RS_SPICE_MSG_DISPLAY_STREAM_CLIP:        return "DISPLAY_STREAM_CLIP";
+        case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY:     return "DISPLAY_STREAM_DESTROY";
+        case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY_ALL: return "DISPLAY_STREAM_DESTROY_ALL";
+        case RS_SPICE_MSG_DISPLAY_DRAW_FILL:          return "DISPLAY_DRAW_FILL";
+        case RS_SPICE_MSG_DISPLAY_DRAW_OPAQUE:        return "DISPLAY_DRAW_OPAQUE";
+        case RS_SPICE_MSG_DISPLAY_DRAW_COPY:          return "DISPLAY_DRAW_COPY";
+        case RS_SPICE_MSG_DISPLAY_DRAW_BLEND:         return "DISPLAY_DRAW_BLEND";
+        case RS_SPICE_MSG_DISPLAY_DRAW_BLACKNESS:     return "DISPLAY_DRAW_BLACKNESS";
+        case RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS:     return "DISPLAY_DRAW_WHITENESS";
+        case RS_SPICE_MSG_DISPLAY_DRAW_INVERS:        return "DISPLAY_DRAW_INVERS";
+        case RS_SPICE_MSG_DISPLAY_DRAW_ROP3:          return "DISPLAY_DRAW_ROP3";
+        case RS_SPICE_MSG_DISPLAY_DRAW_STROKE:        return "DISPLAY_DRAW_STROKE";
+        case RS_SPICE_MSG_DISPLAY_DRAW_TEXT:          return "DISPLAY_DRAW_TEXT";
+        case RS_SPICE_MSG_DISPLAY_DRAW_TRANSPARENT:   return "DISPLAY_DRAW_TRANSPARENT";
+        case RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND:   return "DISPLAY_DRAW_ALPHA_BLEND";
+        case RS_SPICE_MSG_DISPLAY_SURFACE_CREATE:     return "DISPLAY_SURFACE_CREATE";
+        case RS_SPICE_MSG_DISPLAY_SURFACE_DESTROY:    return "DISPLAY_SURFACE_DESTROY";
+        case RS_SPICE_MSG_DISPLAY_STREAM_DATA_SIZED:  return "DISPLAY_STREAM_DATA_SIZED";
+        case RS_SPICE_MSG_DISPLAY_MONITORS_CONFIG:    return "DISPLAY_MONITORS_CONFIG";
+        case RS_SPICE_MSG_DISPLAY_DRAW_COMPOSITE:     return "DISPLAY_DRAW_COMPOSITE";
+        default: break;
+        }
+        break;
+    case RS_SPICE_CH_CURSOR:
+        switch (msg_type) {
+        case RS_SPICE_MSG_CURSOR_INIT:      return "CURSOR_INIT";
+        case RS_SPICE_MSG_CURSOR_RESET:     return "CURSOR_RESET";
+        case RS_SPICE_MSG_CURSOR_SET:       return "CURSOR_SET";
+        case RS_SPICE_MSG_CURSOR_MOVE:      return "CURSOR_MOVE";
+        case RS_SPICE_MSG_CURSOR_HIDE:      return "CURSOR_HIDE";
+        case RS_SPICE_MSG_CURSOR_TRAIL:     return "CURSOR_TRAIL";
+        case RS_SPICE_MSG_CURSOR_INVAL_ONE: return "CURSOR_INVAL_ONE";
+        case RS_SPICE_MSG_CURSOR_INVAL_ALL: return "CURSOR_INVAL_ALL";
+        default: break;
+        }
+        break;
+    case RS_SPICE_CH_INPUTS:
+        switch (msg_type) {
+        case RS_SPICE_MSG_INPUTS_INIT:          return "INPUTS_INIT";
+        case RS_SPICE_MSG_INPUTS_KEY_MODIFIERS: return "INPUTS_KEY_MODIFIERS";
+        case RS_SPICE_MSG_INPUTS_MOUSE_MOTION_ACK: return "INPUTS_MOUSE_MOTION_ACK";
+        default: break;
+        }
+        break;
+    default:
+        break;
+    }
+    return "MSG_UNKNOWN";
+}
+
+const char *rs_spice_image_type_name(uint8_t img_type) {
+    switch (img_type) {
+    case RS_SPICE_IMAGE_TYPE_BITMAP:              return "BITMAP";
+    case RS_SPICE_IMAGE_TYPE_QUIC:                return "QUIC";
+    case RS_SPICE_IMAGE_TYPE_LZ_PLT:              return "LZ_PLT";
+    case RS_SPICE_IMAGE_TYPE_LZ_RGB:              return "LZ_RGB";
+    case RS_SPICE_IMAGE_TYPE_GLZ_RGB:             return "GLZ_RGB";
+    case RS_SPICE_IMAGE_TYPE_FROM_CACHE:          return "FROM_CACHE";
+    case RS_SPICE_IMAGE_TYPE_SURFACE:             return "SURFACE";
+    case RS_SPICE_IMAGE_TYPE_JPEG:                return "JPEG";
+    case RS_SPICE_IMAGE_TYPE_FROM_CACHE_LOSSLESS: return "FROM_CACHE_LOSSLESS";
+    case RS_SPICE_IMAGE_TYPE_ZLIB_GLZ_RGB:        return "ZLIB_GLZ_RGB";
+    case RS_SPICE_IMAGE_TYPE_JPEG_ALPHA:          return "JPEG_ALPHA";
+    case RS_SPICE_IMAGE_TYPE_LZ4:                 return "LZ4";
+    default:                                      return "UNKNOWN";
+    }
+}
+
+static void rs_format_magic_preview(const uint8_t m[4], char *ascii_out) {
+    for (size_t i = 0; i < 4u; ++i) {
+        uint8_t c = m[i];
+        ascii_out[i] = (c >= 0x20u && c <= 0x7eu) ? (char)c : '.';
+    }
+    ascii_out[4] = '\0';
+}
+
+void rs_spice_format_diag(
+    const rs_spice_diag_t *diag,
+    const char *host,
+    uint16_t port,
+    char *out,
+    size_t out_cap) {
+    if (out == nullptr || out_cap == 0u) return;
+    if (diag == nullptr) {
+        snprintf(out, out_cap, "Connection failed (no diagnostics)");
+        out[out_cap - 1u] = '\0';
+        return;
+    }
+
+    const char *ch_name = rs_spice_channel_name(diag->channel_type);
+    const char *st_name = rs_spice_stage_name(diag->stage);
+    const char *err_name = proven_err_name(diag->err);
+    const char *tgt_host = (host != nullptr && host[0] != '\0') ? host : "<empty>";
+
+    char detail[256];
+    detail[0] = '\0';
+
+    switch (diag->stage) {
+    case RS_SPICE_STAGE_VALIDATE_ARGS:
+        snprintf(detail, sizeof(detail),
+                 "invalid connection parameters (check host, port 1..65535, or TLS setting)");
+        break;
+
+    case RS_SPICE_STAGE_DNS_RESOLVE:
+        if (diag->err == PROVEN_ERR_NOT_FOUND || diag->err == PROVEN_ERR_INVALID_FORMAT) {
+            snprintf(detail, sizeof(detail),
+                     "invalid address or hostname could not be resolved");
+        } else {
+            snprintf(detail, sizeof(detail), "DNS lookup failed (%s)", proven_err_message(diag->err));
+        }
+        break;
+
+    case RS_SPICE_STAGE_TCP_CONNECT:
+        if (diag->err == PROVEN_ERR_REFUSED) {
+            snprintf(detail, sizeof(detail),
+                     "TCP connection refused (port %u closed or SPICE not listening)", (unsigned)port);
+        } else if (diag->err == PROVEN_ERR_TIMEOUT) {
+            snprintf(detail, sizeof(detail),
+                     "TCP connect timed out (host unreachable or blocked by firewall)");
+        } else if (diag->err == PROVEN_ERR_UNREACHABLE) {
+            snprintf(detail, sizeof(detail), "network/host unreachable (no route to host)");
+        } else if (diag->err == PROVEN_ERR_RESET) {
+            snprintf(detail, sizeof(detail), "TCP connection reset by peer");
+        } else {
+            snprintf(detail, sizeof(detail), "TCP connect failed (%s)", proven_err_message(diag->err));
+        }
+        break;
+
+    case RS_SPICE_STAGE_TLS_STORE:
+    case RS_SPICE_STAGE_TLS_CONFIG:
+        snprintf(detail, sizeof(detail),
+                 "failed to load TLS CA certificate/trust store (%s)", proven_err_message(diag->err));
+        break;
+
+    case RS_SPICE_STAGE_TLS_HANDSHAKE:
+        if (diag->err == PROVEN_ERR_UNTRUSTED) {
+            snprintf(detail, sizeof(detail),
+                     "TLS certificate untrusted by CA/system store (provide CA PEM or check server cert)");
+        } else if (diag->err == PROVEN_ERR_NAME_MISMATCH) {
+            snprintf(detail, sizeof(detail),
+                     "TLS certificate hostname does not match \"%s\"", tgt_host);
+        } else if (diag->err == PROVEN_ERR_EXPIRED || diag->err == PROVEN_ERR_NOT_YET_VALID) {
+            snprintf(detail, sizeof(detail),
+                     "TLS certificate date invalid (%s)", proven_err_message(diag->err));
+        } else if (diag->err == PROVEN_ERR_PROTOCOL) {
+            snprintf(detail, sizeof(detail),
+                     "non-TLS server response during TLS handshake (port may use plaintext SPICE; try unchecking Verify TLS)");
+        } else if (diag->err == PROVEN_ERR_EOF || diag->err == PROVEN_ERR_RESET) {
+            snprintf(detail, sizeof(detail),
+                     "server closed connection during TLS handshake (port may expect plaintext SPICE)");
+        } else if (diag->err == PROVEN_ERR_TIMEOUT) {
+            snprintf(detail, sizeof(detail),
+                     "TLS handshake timed out waiting for server ServerHello");
+        } else {
+            snprintf(detail, sizeof(detail),
+                     "TLS handshake failed (%s)", proven_err_message(diag->err));
+        }
+        break;
+
+    case RS_SPICE_STAGE_LINK_SEND:
+    case RS_SPICE_STAGE_AUTH_SEND:
+        snprintf(detail, sizeof(detail),
+                 "failed writing SPICE handshake packet (%s)", proven_err_message(diag->err));
+        break;
+
+    case RS_SPICE_STAGE_LINK_HEADER:
+        if (diag->have_peer_header) {
+            uint32_t m = rs_get_u32_le(diag->peer_magic);
+            if (m != RS_SPICE_MAGIC) {
+                char ascii[8];
+                rs_format_magic_preview(diag->peer_magic, ascii);
+                if (memcmp(diag->peer_magic, "RFB ", 4u) == 0) {
+                    snprintf(detail, sizeof(detail),
+                             "peer answered with VNC/RFB banner \"RFB \" instead of SPICE \"REDQ\" (wrong protocol/port)");
+                } else if (memcmp(diag->peer_magic, "HTTP", 4u) == 0) {
+                    snprintf(detail, sizeof(detail),
+                             "peer answered with HTTP banner \"HTTP\" instead of SPICE \"REDQ\"");
+                } else if (memcmp(diag->peer_magic, "SSH-", 4u) == 0) {
+                    snprintf(detail, sizeof(detail),
+                             "peer answered with SSH banner \"SSH-\" instead of SPICE \"REDQ\"");
+                } else if (diag->peer_magic[0] == 0x16u && diag->peer_magic[1] == 0x03u) {
+                    snprintf(detail, sizeof(detail),
+                             "peer sent a TLS record (%02X %02X %02X %02X) on plaintext connection (enable Verify TLS)",
+                             diag->peer_magic[0], diag->peer_magic[1], diag->peer_magic[2], diag->peer_magic[3]);
+                } else {
+                    snprintf(detail, sizeof(detail),
+                             "unexpected server response magic \"%s\" [%02X %02X %02X %02X], expected \"REDQ\"",
+                             ascii, diag->peer_magic[0], diag->peer_magic[1], diag->peer_magic[2], diag->peer_magic[3]);
+                }
+            } else if (diag->peer_major != RS_SPICE_VERSION_MAJOR ||
+                       diag->peer_minor != RS_SPICE_VERSION_MINOR) {
+                snprintf(detail, sizeof(detail),
+                         "SPICE protocol version mismatch (server version %u.%u, expected %u.%u)",
+                         (unsigned)diag->peer_major, (unsigned)diag->peer_minor,
+                         (unsigned)RS_SPICE_VERSION_MAJOR, (unsigned)RS_SPICE_VERSION_MINOR);
+            } else {
+                snprintf(detail, sizeof(detail),
+                         "invalid SPICE RedLink reply body size %u bytes (expected %u..%u)",
+                         (unsigned)diag->peer_body_size,
+                         (unsigned)RS_SPICE_LINK_REPLY_MIN_BODY,
+                         (unsigned)RS_SPICE_MAX_LINK_SIZE);
+            }
+        } else if (diag->err == PROVEN_ERR_EOF) {
+            snprintf(detail, sizeof(detail),
+                     "server closed connection before sending SPICE RedLink greeting");
+        } else if (diag->err == PROVEN_ERR_TIMEOUT) {
+            snprintf(detail, sizeof(detail),
+                     "timed out waiting for SPICE RedLink greeting (if port requires TLS, enable Verify TLS)");
+        } else {
+            snprintf(detail, sizeof(detail),
+                     "failed reading SPICE RedLink header (%s)", proven_err_message(diag->err));
+        }
+        break;
+
+    case RS_SPICE_STAGE_LINK_BODY:
+        snprintf(detail, sizeof(detail),
+                 "incomplete SPICE RedLink body (%u bytes advertised, %s)",
+                 (unsigned)diag->peer_body_size, proven_err_message(diag->err));
+        break;
+
+    case RS_SPICE_STAGE_LINK_REPLY:
+        if (diag->link_err == RS_SPICE_LINK_ERR_NEED_SECURED) {
+            snprintf(detail, sizeof(detail),
+                     "server rejected plaintext link (SpiceLinkErr=NEED_SECURED; enable Verify TLS)");
+        } else if (diag->link_err == RS_SPICE_LINK_ERR_NEED_UNSECURED) {
+            snprintf(detail, sizeof(detail),
+                     "server rejected TLS on this channel (SpiceLinkErr=NEED_UNSECURED; uncheck Verify TLS)");
+        } else if (diag->link_err == RS_SPICE_LINK_ERR_PERMISSION_DENIED) {
+            snprintf(detail, sizeof(detail),
+                     "server denied link setup (SpiceLinkErr=PERMISSION_DENIED)");
+        } else if (diag->link_err == RS_SPICE_LINK_ERR_BAD_CONNECTION_ID) {
+            snprintf(detail, sizeof(detail),
+                     "server rejected session connection ID (SpiceLinkErr=BAD_CONNECTION_ID)");
+        } else if (diag->link_err == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
+            snprintf(detail, sizeof(detail),
+                     "%s channel unavailable on server (SpiceLinkErr=CHANNEL_NOT_AVAILABLE)", ch_name);
+        } else if (diag->link_err != RS_SPICE_LINK_ERR_OK) {
+            snprintf(detail, sizeof(detail),
+                     "server returned SpiceLinkErr=%s (%u)",
+                     rs_spice_link_err_name(diag->link_err), (unsigned)diag->link_err);
+        } else {
+            snprintf(detail, sizeof(detail),
+                     "malformed SpiceLinkReply packet (%s)", proven_err_message(diag->err));
+        }
+        break;
+
+    case RS_SPICE_STAGE_AUTH_MECH:
+        if (diag->err == PROVEN_ERR_UNSUPPORTED) {
+            if ((diag->peer_common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SASL)) != 0u) {
+                snprintf(detail, sizeof(detail),
+                         "server only offers SASL authentication; SPICE ticket auth unsupported (common_caps=0x%x)",
+                         (unsigned)diag->peer_common_caps);
+            } else {
+                snprintf(detail, sizeof(detail),
+                         "server does not support SPICE ticket auth (common_caps=0x%x)",
+                         (unsigned)diag->peer_common_caps);
+            }
+        } else {
+            snprintf(detail, sizeof(detail),
+                     "failed sending auth mechanism selection (%s)", proven_err_message(diag->err));
+        }
+        break;
+
+    case RS_SPICE_STAGE_AUTH_ENCRYPT:
+        snprintf(detail, sizeof(detail),
+                 "failed encrypting SPICE password with server RSA key (%s)",
+                 proven_err_message(diag->err));
+        break;
+
+    case RS_SPICE_STAGE_AUTH_RESULT:
+        if (diag->link_err == RS_SPICE_LINK_ERR_PERMISSION_DENIED) {
+            snprintf(detail, sizeof(detail),
+                     "wrong SPICE password or ticket rejected (SpiceLinkErr=PERMISSION_DENIED)");
+        } else if (diag->link_err != RS_SPICE_LINK_ERR_OK) {
+            snprintf(detail, sizeof(detail),
+                     "authentication rejected by server (SpiceLinkErr=%s (%u))",
+                     rs_spice_link_err_name(diag->link_err), (unsigned)diag->link_err);
+        } else {
+            snprintf(detail, sizeof(detail),
+                     "failed reading authentication result (%s)", proven_err_message(diag->err));
+        }
+        break;
+
+    default:
+        snprintf(detail, sizeof(detail), "%s", proven_err_message(diag->err));
+        break;
+    }
+
+    snprintf(out, out_cap, "[%s] %s:%u (%s): %s [%s]",
+             ch_name, tgt_host, (unsigned)port, st_name, detail, err_name);
+    out[out_cap - 1u] = '\0';
 }

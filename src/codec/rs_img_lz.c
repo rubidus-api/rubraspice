@@ -236,6 +236,199 @@ static proven_err_t rs_lz_decode_rgb_stream(
     return PROVEN_OK;
 }
 
+/* Decode SPICE ONE_BYTE LZ stream (A8 alpha or PLT byte stream): min match len = 2 + 1?
+ * Wait: in spice-common lz_compress/decompress for ONE_BYTE (A8/PLT8), match len = (ctrl >> 5) + 2
+ * when bytes are copied 1-byte-at-a-time. */
+static proven_err_t rs_lz_decode_byte_stream(
+    const uint8_t *src,
+    size_t src_len,
+    size_t out_offset,
+    size_t out_step,
+    size_t total_elems,
+    uint8_t *out_buf) {
+    size_t pos = 0;
+    size_t elem_out = 0;
+    while (elem_out < total_elems) {
+        if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
+        uint8_t ctrl = src[pos++];
+        if (ctrl < 32u) {
+            size_t run = (size_t)ctrl + 1u;
+            if (run > total_elems - elem_out || src_len - pos < run) {
+                return PROVEN_ERR_INVALID_FORMAT;
+            }
+            for (size_t i = 0; i < run; ++i) {
+                out_buf[(elem_out + i) * out_step + out_offset] = src[pos + i];
+            }
+            pos += run;
+            elem_out += run;
+        } else {
+            size_t len = (size_t)(ctrl >> 5);
+            size_t ofs = (size_t)(ctrl & 0x1fu) << 8;
+            if (len == 7u) {
+                uint8_t extra = 0;
+                do {
+                    if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
+                    extra = src[pos++];
+                    if (PROVEN_CKD_ADD(&len, len, (size_t)extra)) {
+                        return PROVEN_ERR_OVERFLOW;
+                    }
+                } while (extra == 255u);
+            }
+            len += 2u;
+
+            if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
+            ofs += (size_t)src[pos++];
+            if (ofs == ((31u << 8) | 255u)) {
+                if (src_len - pos < 2u) return PROVEN_ERR_INVALID_FORMAT;
+                ofs += (size_t)rs_get_u16_be(src + pos);
+                pos += 2u;
+            }
+            ofs += 1u;
+
+            if (ofs == 0u || ofs > elem_out || len > total_elems - elem_out) {
+                return PROVEN_ERR_INVALID_FORMAT;
+            }
+            for (size_t i = 0; i < len; ++i) {
+                out_buf[(elem_out + i) * out_step + out_offset] =
+                    out_buf[(elem_out + i - ofs) * out_step + out_offset];
+            }
+            elem_out += len;
+        }
+    }
+    return PROVEN_OK;
+}
+
+static void rs_flip_bgra_top_down(uint8_t *out_bgra, uint32_t w, uint32_t h) {
+    if (h <= 1u) return;
+    size_t row_bytes = (size_t)w * 4u;
+    for (uint32_t y = 0; y < h / 2u; ++y) {
+        uint8_t *top_row = out_bgra + (size_t)y * row_bytes;
+        uint8_t *bot_row = out_bgra + (size_t)(h - 1u - y) * row_bytes;
+        for (size_t x = 0; x < row_bytes; ++x) {
+            uint8_t tmp = top_row[x];
+            top_row[x] = bot_row[x];
+            bot_row[x] = tmp;
+        }
+    }
+}
+
+static proven_err_t rs_decode_lz_plt_payload(
+    proven_allocator_t alloc,
+    proven_mem_view_t msg,
+    size_t payload_off,
+    uint32_t expected_w,
+    uint32_t expected_h,
+    uint8_t *out_bgra,
+    size_t out_size) {
+    size_t rem = msg.size - payload_off;
+    const uint8_t *p = msg.ptr + payload_off;
+    /* flags(1) + data_size(4) = 5 bytes minimum */
+    if (rem < 5u) return PROVEN_ERR_INVALID_FORMAT;
+    uint8_t flags = p[0];
+    uint32_t data_size = rs_get_u32_le(p + 1);
+    size_t cur = 5u;
+
+    uint32_t pal_ents[256] = { 0 };
+    uint16_t num_pal = 0u;
+    if ((flags & RS_SPICE_BITMAP_FLAG_PAL_FROM_CACHE) != 0u) {
+        return PROVEN_ERR_UNSUPPORTED;
+    }
+    if (rem - cur < 4u) return PROVEN_ERR_INVALID_FORMAT;
+    uint32_t pal_off = rs_get_u32_le(p + cur);
+    cur += 4u;
+    if (rem - cur < (size_t)data_size) return PROVEN_ERR_INVALID_FORMAT;
+
+    if (pal_off != 0u) {
+        if ((size_t)pal_off > msg.size || msg.size - (size_t)pal_off < 10u) {
+            return PROVEN_ERR_INVALID_FORMAT;
+        }
+        const uint8_t *pp = msg.ptr + pal_off;
+        num_pal = rs_get_u16_le(pp + 8);
+        if (num_pal > 256u) return PROVEN_ERR_INVALID_FORMAT;
+        size_t pal_bytes = (size_t)num_pal * 4u;
+        if (msg.size - ((size_t)pal_off + 10u) < pal_bytes) {
+            return PROVEN_ERR_INVALID_FORMAT;
+        }
+        for (uint16_t i = 0; i < num_pal; ++i) {
+            pal_ents[i] = rs_get_u32_le(pp + 10u + (size_t)i * 4u);
+        }
+    }
+
+    const uint8_t *blob = p + cur;
+    if (data_size < 28u) return PROVEN_ERR_INVALID_FORMAT;
+    uint32_t magic = rs_get_u32_le(blob + 0);
+    uint32_t ver = rs_get_u32_be(blob + 4);
+    uint32_t lz_type_u32 = rs_get_u32_be(blob + 8);
+    uint32_t w = rs_get_u32_be(blob + 12);
+    uint32_t h = rs_get_u32_be(blob + 16);
+    uint32_t stride = rs_get_u32_be(blob + 20);
+    uint32_t top_down = rs_get_u32_be(blob + 24);
+    if (magic != RS_LZ_MAGIC_LE || (ver >> 16) != 1u || w != expected_w || h != expected_h || stride == 0u) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+
+    rs_surface_spec_t spec = {
+        .width = expected_w,
+        .height = expected_h,
+        .stride = (int32_t)(expected_w * 4u),
+        .bytes_per_pixel = 4u,
+    };
+    size_t needed_out = 0;
+    proven_err_t err = rs_surface_validate(&spec, out_size, &needed_out);
+    if (!proven_is_ok(err)) return err;
+
+    size_t min_row = 0u;
+    switch (lz_type_u32) {
+    case RS_LZ_TYPE_PLT8: min_row = (size_t)w; break;
+    case RS_LZ_TYPE_PLT4_LE:
+    case RS_LZ_TYPE_PLT4_BE: min_row = ((size_t)w + 1u) / 2u; break;
+    case RS_LZ_TYPE_PLT1_LE:
+    case RS_LZ_TYPE_PLT1_BE: min_row = ((size_t)w + 7u) / 8u; break;
+    default: return PROVEN_ERR_UNSUPPORTED;
+    }
+    if ((size_t)stride < min_row) return PROVEN_ERR_INVALID_FORMAT;
+
+    size_t raw_bytes = 0;
+    if (PROVEN_CKD_MUL(&raw_bytes, (size_t)stride, (size_t)h) || raw_bytes > (64u * 1024u * 1024u)) {
+        return PROVEN_ERR_OVERFLOW;
+    }
+    if (!proven_alloc_is_valid(alloc)) return PROVEN_ERR_INVALID_ARG;
+    proven_result_mem_mut_t idx_mem = alloc.alloc_fn(alloc.ctx, raw_bytes, 16u);
+    if (!proven_is_ok(idx_mem.err)) return idx_mem.err;
+
+    err = rs_lz_decode_byte_stream(blob + 28u, (size_t)data_size - 28u, 0u, 1u, raw_bytes, idx_mem.value.ptr);
+    if (proven_is_ok(err)) {
+        size_t dst_stride = (size_t)w * 4u;
+        for (uint32_t y = 0; y < h; ++y) {
+            uint32_t dst_y = (top_down != 0u) ? y : (h - 1u - y);
+            const uint8_t *srow = idx_mem.value.ptr + (size_t)y * (size_t)stride;
+            uint8_t *drow = out_bgra + (size_t)dst_y * dst_stride;
+            for (uint32_t x = 0; x < w; ++x) {
+                uint8_t idx = 0u;
+                if (lz_type_u32 == RS_LZ_TYPE_PLT8) {
+                    idx = srow[x];
+                } else if (lz_type_u32 == RS_LZ_TYPE_PLT4_BE) {
+                    uint8_t b = srow[x >> 1];
+                    idx = ((x & 1u) == 0u) ? (b >> 4) : (b & 0x0fu);
+                } else if (lz_type_u32 == RS_LZ_TYPE_PLT4_LE) {
+                    uint8_t b = srow[x >> 1];
+                    idx = ((x & 1u) == 0u) ? (b & 0x0fu) : (b >> 4);
+                } else if (lz_type_u32 == RS_LZ_TYPE_PLT1_BE) {
+                    uint8_t b = srow[x >> 3];
+                    idx = (b >> (7u - (x & 7u))) & 1u;
+                } else {
+                    uint8_t b = srow[x >> 3];
+                    idx = (b >> (x & 7u)) & 1u;
+                }
+                uint32_t c = (idx < num_pal) ? pal_ents[idx] : 0u;
+                rs_put_u32_le(drow + (size_t)x * 4u, c | 0xff000000u);
+            }
+        }
+    }
+    alloc.free_fn(alloc.ctx, idx_mem.value.ptr);
+    return err;
+}
+
 static proven_err_t rs_decode_lz_blob(
     proven_allocator_t alloc,
     bool is_glz,
@@ -291,24 +484,41 @@ static proven_err_t rs_decode_lz_blob(
     proven_err_t err = rs_surface_validate(&spec, out_size, &needed_out);
     if (!proven_is_ok(err)) return err;
 
-    if (lz_type != RS_LZ_TYPE_RGB32 && lz_type != RS_LZ_TYPE_RGB24 && lz_type != RS_LZ_TYPE_RGB16) {
+    if (lz_type != RS_LZ_TYPE_RGB32 &&
+        lz_type != RS_LZ_TYPE_RGB24 &&
+        lz_type != RS_LZ_TYPE_RGB16 &&
+        lz_type != RS_LZ_TYPE_RGBA) {
         return PROVEN_ERR_UNSUPPORTED;
     }
 
     size_t consumed = 0;
+    bool is_rgba = (lz_type == RS_LZ_TYPE_RGBA);
     err = rs_lz_decode_rgb_stream(
         blob.ptr + pos,
         blob.size - pos,
         &consumed,
-        lz_type,
+        is_rgba ? RS_LZ_TYPE_RGB32 : lz_type,
         w,
         h,
-        top_down != 0u,
+        is_rgba ? true : (top_down != 0u), /* defer vertical flip until alpha is decoded */
         is_glz ? glz_dict : nullptr,
         glz_id,
         out_bgra);
     if (!proven_is_ok(err)) {
         return err;
+    }
+    if (is_rgba) {
+        size_t total_px = (size_t)w * (size_t)h;
+        err = rs_lz_decode_byte_stream(
+            blob.ptr + pos + consumed,
+            blob.size - pos - consumed,
+            3u, 4u, total_px, out_bgra);
+        if (!proven_is_ok(err)) {
+            return err;
+        }
+        if (top_down == 0u) {
+            rs_flip_bgra_top_down(out_bgra, w, h);
+        }
     }
     if (is_glz && glz_dict != nullptr) {
         rs_glz_dict_insert(alloc, glz_dict, glz_id, out_bgra, needed_out, w, h);
@@ -332,6 +542,11 @@ proven_err_t rs_decode_lz(
     }
     size_t rem = msg.size - payload_off;
     const uint8_t *p = msg.ptr + payload_off;
+
+    if (image_type == RS_SPICE_IMAGE_TYPE_LZ_PLT) {
+        return rs_decode_lz_plt_payload(
+            alloc, msg, payload_off, expected_w, expected_h, out_bgra, out_size);
+    }
 
     if (image_type == RS_SPICE_IMAGE_TYPE_LZ_RGB || image_type == RS_SPICE_IMAGE_TYPE_GLZ_RGB) {
         if (rem < 4u) return PROVEN_ERR_INVALID_FORMAT;

@@ -63,15 +63,24 @@ uint32_t rs_xt_make_to_break(uint32_t make_scancode) {
 }
 
 uint32_t rs_win_lparam_to_xt_scancode(uint32_t vk, uint32_t lparam) {
+    return rs_win_llhook_to_xt_scancode(
+        vk, (lparam >> 16) & 0xffu, (lparam & (1u << 24)) != 0u);
+}
+
+uint32_t rs_win_llhook_to_xt_scancode(uint32_t vk, uint32_t scan_code, bool is_extended) {
     if (vk == 0x15u) return 0xf2u; /* VK_HANGUL / VK_KANA */
     if (vk == 0x19u) return 0xf1u; /* VK_HANJA / VK_KANJI */
+    if (vk == 0x90u) return 0x45u; /* VK_NUMLOCK (non-extended XT 0x45) */
+    if (vk == 0xa1u) return 0x36u; /* VK_RSHIFT (non-extended XT 0x36) */
+    if (vk == 0x5bu) return 0x5be0u; /* VK_LWIN */
+    if (vk == 0x5cu) return 0x5ce0u; /* VK_RWIN */
+    if (vk == 0x5du) return 0x5de0u; /* VK_APPS */
+    if (vk == 0x2cu) return 0x37e0u; /* VK_SNAPSHOT (PrintScreen) */
+    if (vk == 0x13u) return 0x1d45e1u; /* VK_PAUSE */
 
-    uint32_t sc = (lparam >> 16) & 0xffu;
+    uint32_t sc = scan_code & 0xffu;
     if (sc == 0u) return 0u;
-
-    /* Windows sets bit 24 on VK_NUMLOCK (0x90), whereas XT Set 1 0x45 is non-extended. */
-    bool ext = ((lparam & (1u << 24)) != 0u) && (vk != 0x90u);
-    return ext ? (0xe0u | (sc << 8)) : sc;
+    return is_extended ? (0xe0u | (sc << 8)) : sc;
 }
 
 void rs_inputs_encode_key_down(uint32_t make_scancode, uint8_t out4[4]) {

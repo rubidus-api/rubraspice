@@ -6,7 +6,7 @@ RubraSpice는 `proven_c_lib`, `slit_gui_lib`, 직접적인 Win32/WinAPI만을 �
 
 - **운영체제**: Windows 10 또는 Windows 11 (x64).
 - **네트워크**: 검증된 TLS 또는 SPICE 티켓 인증(`SPICE_COMMON_CAP_AUTH_SPICE`)으로 설정된 QEMU/KVM SPICE 서버.
-- **다운로드**: GitHub 릴리즈 페이지에서 `rubraspice-0.0.2-win-x64.zip` 압축을 풀고 `rubraspice.exe`를 바로 실행하세요. 별도 설치 프로그램이나 외부 DLL이 필요 없습니다.
+- **다운로드**: GitHub 릴리즈 페이지에서 단일 Windows x64 실행 파일(`rubraspice-0.0.3-win-x64.exe`)을 내려받아 바로 실행하세요. 압축 해제, 별도 설치 프로그램, 외부 DLL이 모두 필요 없습니다.
 
 ## 접속 목록 창
 
@@ -15,12 +15,12 @@ RubraSpice는 `proven_c_lib`, `slit_gui_lib`, 직접적인 Win32/WinAPI만을 �
 ![저장된 프로필 목록과 편집 영역을 보여 주는 RubraSpice 접속 목록 창](../../../../screenshots/connections-panel.png)
 
 1. **New**를 누르거나 저장된 프로필 줄을 선택해 하단 편집 영역에서 연결 정보를 입력·수정합니다:
-   - **Name**: `profiles.ini`의 INI 섹션 이름으로 저장되는 프로필 이름.
+   - **Name**: `rubraspice.ini`의 INI 섹션 이름으로 저장되는 프로필 이름.
    - **Host**: SPICE 서버의 호스트 이름 또는 IPv4/IPv6 주소.
    - **Port**: SPICE TCP/TLS 포트 (`1..65535`, 기본 `5900`).
    - **CA PEM**: **Verify TLS** 사용 시 검증할 CA PEM 인증서 파일 경로(선택).
    - **Verify TLS**: 기본 선택 상태입니다. 암묵적 평문 접속을 거부하므로 신뢰된 내부망 평문 서버에 접속할 때만 직접 체크를 해제하세요.
-2. **Save Profile**을 누르면 `%APPDATA%\RubraSpice\profiles.ini`에 저장됩니다. 비밀번호는 디스크에 절대 저장되지 않습니다.
+2. **Save Profile**을 누르면 실행 파일 옆의 `rubraspice.ini`에 저장됩니다. 비밀번호는 디스크에 절대 저장되지 않습니다.
 3. **Connect**를 눌러 마스킹된 비밀번호 입력 창을 엽니다.
 
 ## 비밀번호 인증

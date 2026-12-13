@@ -42,4 +42,10 @@ proven_err_t rs_profiles_format(
     proven_allocator_t alloc,
     proven_u8str_t *out);
 
+[[nodiscard]] proven_err_t rs_profiles_sibling_path(
+    proven_u8str_view_t exe_path,
+    proven_u8str_view_t ini_name,
+    char *out,
+    size_t out_cap);
+
 #endif /* RUBRASPICE_PROFILES_H */

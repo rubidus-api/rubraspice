@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.0.3] - 2026-12-14
+
+### Added
+
+- Fullscreen mode (`Fullscreen` toolbar toggle and `Ctrl+Alt+Enter` borderless monitor coverage with top-edge hover toolbar reveal) and low-level `WH_KEYBOARD_LL` capture (`rs_win_llhook_to_xt_scancode`, forwarding system keys such as `Win`, `Alt+Tab`, `Alt+Esc`, `Alt+F4`, `PrintScreen`, and Hangul/Hanja; `Ctrl+Alt+End` / `Ctrl+Alt+Insert` and toolbar `Ctrl+Alt+Del` button send guest SAS; `Ctrl+Alt+F12` toggles capture).
+- Stage-accurate SPICE and transport error diagnostics (`rs_spice_diag_t`, `rs_spice_format_diag`, `rs_spice_channel_name`, `rs_spice_link_err_name`, `rs_spice_msg_name`, `rs_spice_image_type_name`) distinguishing DNS lookup failures, TCP refused/timeout, TLS cert/hostname/plaintext mismatches, non-SPICE peer banners (`RFB `/VNC, `HTTP`, `SSH-`, TLS-on-plain), version mismatches, `SpiceLinkErr`, SASL-only servers, rejected tickets, and Display/Channel decode errors.
+- Thread-safe timestamped Log store (`[YY-MM-DD HH:MM:SS]`) and resizable read-only multiline Win32 `EDIT` Log window (`src/win/win_log.{h,c}`, `Copy All` / `Clear`, accessible from `Log` buttons in both Connections and Viewer toolbar).
+- Portable single-file `.exe` distribution (`scripts/dist.sh` emitting stripped `rubraspice-<ver>-win-x64.exe` + `SHA256SUMS`) and beside-executable `rubraspice.ini` (`rs_profiles_sibling_path`, removing `%APPDATA%` / `-lshell32` dependency).
+
+### Changed
+
+- Re-vendored `slit_gui_lib` to `v0.0.3` (`cbc1838`), switched the viewer top toolbar to `SLIT_GUI_CHILD`, and compacted toolbar labels onto a single line without wrapping scrollbars.
+
+### Fixed
+
+- Fixed blank/black screen against live QEMU/TrueNAS SPICE VMs: request `RS_SPICE_IMAGE_COMPRESSION_LZ`, add `DISPLAY_MODE` (`101`), `RS_SPICE_MSG_LIST` (`8`), 16bpp surfaces, `DRAW_TRANSPARENT` (`312`), `LZ_RGBA` / `LZ_PLT` / `JPEG_ALPHA`, 2048-slot pixmap cache, `PROVEN_ERR_AGAIN` idle polling + 15s Display payload timeout, `MAIN_ATTACH_CHANNELS`, and always render fatal `RS_SESS_ERROR` diagnostics on the viewer canvas instead of black surfaces.
+
 ## [0.0.2] - 2026-12-13
 
 ### Added

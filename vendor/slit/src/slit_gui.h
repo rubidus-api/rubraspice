@@ -1,9 +1,10 @@
 /* SlitGUI: a minimal Win32 UI library. The public header of the core (RFC-0001, RFC-0002).
  *
  * A window is a flow of equal-height boxes that wrap by width, with breaks and fills; text is
- * typed only in the edit area at the bottom. Create your own HWND and WndProc and bind SlitGUI
- * with slit_gui_attach + slit_gui_handle_msg to mix freely with standard WinAPI, or use
- * slit_gui_create as a convenience helper for standalone panels, popups, and overlays.
+ * typed only in the edit area at the bottom. Every SlitGUI surface — top-level PANEL, embedded
+ * CHILD pane/control, POPUP, or OVERLAY — is an ordinary Win32 HWND: use slit_gui_create_* +
+ * slit_gui_run for zero-boilerplate creation, or create your own HWND and WndProc and bind with
+ * slit_gui_attach + slit_gui_handle_msg to mix freely with WinAPI.
  * One thread: call everything on the window's thread. */
 #ifndef SLIT_GUI_H
 #define SLIT_GUI_H
@@ -11,7 +12,7 @@
 #include <stdbool.h>
 
 typedef struct slit_gui_win slit_gui_win;
-typedef enum { SLIT_GUI_PANEL, SLIT_GUI_POPUP, SLIT_GUI_OVERLAY } slit_gui_kind;
+typedef enum { SLIT_GUI_PANEL, SLIT_GUI_POPUP, SLIT_GUI_OVERLAY, SLIT_GUI_CHILD } slit_gui_kind;
 typedef enum { SLIT_GUI_OK, SLIT_GUI_E_ARG, SLIT_GUI_E_THREAD, SLIT_GUI_E_STATE,
                SLIT_GUI_E_FULL, SLIT_GUI_E_SYSTEM } slit_gui_status;
 
@@ -46,7 +47,8 @@ typedef struct slit_gui_event {
     const wchar_t *text;            /* EDIT: the buffer after commit */
 } slit_gui_event;
 
-enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, SLIT_GUI_TOUCH = 8 };
+enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, SLIT_GUI_TOUCH = 8,
+       SLIT_GUI_QUIT_ON_CLOSE = 16 };
 typedef struct slit_gui_desc {
     slit_gui_kind kind;
     const wchar_t *title;
@@ -54,12 +56,12 @@ typedef struct slit_gui_desc {
     bool (*on_event)(slit_gui_win *w, const slit_gui_event *e, void *user); /* true: describe again */
     void (*on_close)(slit_gui_win *w, void *user);
     void *user;
-    HWND owner;
+    HWND owner;                     /* parent HWND for CHILD; owner HWND for POPUP/OVERLAY (optional if UNOWNED) */
     unsigned flags;
     int font_dip;                   /* 0: 12 DIPs (9 pt) */
-    int width_dip, height_dip;      /* client area; 0: 360 x 240 for PANEL, fit for POPUP/OVERLAY */
+    int width_dip, height_dip;      /* client area; 0: 360x240 for PANEL, fit for POPUP/OVERLAY, parent-sized for CHILD */
     int max_boxes, text_units;      /* the arena; 0: 128 boxes, 4096 UTF-16 units of text */
-    int edit_lines, multi_lines;    /* the edit area; 0, 0: one line, six for a MULTILINE box */
+    int edit_lines, multi_lines;    /* the edit area; 0, 0: 1/6 for PANEL, 0/0 (none) for CHILD/POPUP/OVERLAY */
 } slit_gui_desc;
 
 /* ---- windows ---- */
@@ -67,6 +69,61 @@ slit_gui_status slit_gui_attach(HWND hwnd, const slit_gui_desc *d, slit_gui_win 
 bool            slit_gui_handle_msg(slit_gui_win *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *out);
 slit_gui_status slit_gui_detach(slit_gui_win *w);
 slit_gui_status slit_gui_create(const slit_gui_desc *d, slit_gui_win **out);   /* convenience wrapper: PANEL shown; POPUP/OVERLAY hidden */
+
+/* Symmetric 4-role syntactic sugar over slit_gui_create. */
+static inline slit_gui_status slit_gui_create_panel(
+    const wchar_t *title,
+    void (*describe)(slit_gui_win *w, void *user),
+    bool (*on_event)(slit_gui_win *w, const slit_gui_event *e, void *user),
+    void *user, int width_dip, int height_dip, slit_gui_win **out) {
+    slit_gui_desc d = {
+        .kind = SLIT_GUI_PANEL, .title = title,
+        .describe = describe, .on_event = on_event, .user = user,
+        .flags = SLIT_GUI_QUIT_ON_CLOSE,
+        .width_dip = width_dip, .height_dip = height_dip,
+    };
+    return slit_gui_create(&d, out);
+}
+static inline slit_gui_status slit_gui_create_child(
+    HWND parent,
+    void (*describe)(slit_gui_win *w, void *user),
+    bool (*on_event)(slit_gui_win *w, const slit_gui_event *e, void *user),
+    void *user, slit_gui_win **out) {
+    slit_gui_desc d = {
+        .kind = SLIT_GUI_CHILD, .owner = parent,
+        .describe = describe, .on_event = on_event, .user = user,
+    };
+    return slit_gui_create(&d, out);
+}
+static inline slit_gui_status slit_gui_create_popup(
+    HWND owner,
+    void (*describe)(slit_gui_win *w, void *user),
+    bool (*on_event)(slit_gui_win *w, const slit_gui_event *e, void *user),
+    void *user, slit_gui_win **out) {
+    slit_gui_desc d = {
+        .kind = SLIT_GUI_POPUP, .owner = owner,
+        .describe = describe, .on_event = on_event, .user = user,
+    };
+    return slit_gui_create(&d, out);
+}
+static inline slit_gui_status slit_gui_create_overlay(
+    HWND owner,
+    void (*describe)(slit_gui_win *w, void *user),
+    void *user, slit_gui_win **out) {
+    slit_gui_desc d = {
+        .kind = SLIT_GUI_OVERLAY, .owner = owner,
+        .describe = describe, .user = user,
+    };
+    return slit_gui_create(&d, out);
+}
+static inline int slit_gui_run(void) {
+    MSG msg = { 0 };
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return (int)msg.wParam;
+}
 slit_gui_status slit_gui_show_at(slit_gui_win *w, RECT anchor); /* screen pixels (D11); POPUP/OVERLAY */
 slit_gui_status slit_gui_show(slit_gui_win *w);
 slit_gui_status slit_gui_hide(slit_gui_win *w);

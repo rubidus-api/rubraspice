@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 #define RS_DISPLAY_MAX_SURFACES     16u
-#define RS_DISPLAY_MAX_CACHE_ITEMS  256u
+#define RS_DISPLAY_MAX_CACHE_ITEMS  2048u
 #define RS_DISPLAY_DEFAULT_QUOTA    (64u * 1024u * 1024u)
 #define RS_DISPLAY_MAX_STREAMS      8u
 #define RS_DISPLAY_MAX_CLIP_RECTS   256u
@@ -91,6 +91,9 @@ typedef struct {
     uint64_t img_cache_hits;
     uint64_t unhandled_msgs;
     uint16_t last_unhandled_type;
+    uint16_t last_error_msg_type;
+    uint8_t  last_error_img_type;
+    proven_err_t last_error;
 } rs_display_stats_t;
 
 typedef struct {

@@ -64,6 +64,7 @@ void rs_win_session_enqueue_input(rs_win_session_t *sess, const rs_win_input_cmd
 
 bool rs_win_session_paint_surface(rs_win_session_t *sess, HDC hdc, RECT dst_rect);
 bool rs_win_session_get_surface_size(rs_win_session_t *sess, uint32_t *out_w, uint32_t *out_h);
+bool rs_win_session_has_frame(rs_win_session_t *sess);
 rs_win_session_phase_t rs_win_session_get_status(
     rs_win_session_t *sess,
     wchar_t *out_msg,

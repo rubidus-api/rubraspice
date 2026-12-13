@@ -60,6 +60,7 @@ proven_err_t rs_inputs_handle_msg(
 
 uint32_t rs_xt_make_to_break(uint32_t make_scancode);
 uint32_t rs_win_lparam_to_xt_scancode(uint32_t vk, uint32_t lparam);
+uint32_t rs_win_llhook_to_xt_scancode(uint32_t vk, uint32_t scan_code, bool is_extended);
 
 void rs_inputs_encode_key_down(uint32_t make_scancode, uint8_t out4[4]);
 void rs_inputs_encode_key_up(uint32_t make_scancode, uint8_t out4[4]);

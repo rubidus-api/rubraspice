@@ -2,6 +2,7 @@
 #include "rs_display.h"
 
 #include "rs_core.h"
+#include "rs_spice_conn.h"
 #include "rs_wire.h"
 
 #include <limits.h>
@@ -52,6 +53,7 @@ void rs_display_init(
     st->alloc = alloc;
     st->max_surface_bytes = max_surface_bytes > 0 ? max_surface_bytes : RS_DISPLAY_DEFAULT_QUOTA;
     st->cache.max_bytes = RS_DISPLAY_DEFAULT_QUOTA;
+    st->stats.last_error_img_type = 0xffu;
     rs_glz_dict_init(&st->glz_dict, 32u * 1024u * 1024u);
 }
 
@@ -359,7 +361,9 @@ static void rs_blit_clipped(
     rs_spice_rect_t src_area,
     uint16_t rop,
     bool alpha_blend,
-    uint8_t global_alpha) {
+    uint8_t global_alpha,
+    bool has_colorkey,
+    uint32_t transparent_rgb) {
     rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
     rs_spice_rect_t base_r = rs_intersect_rect(box, surf_r);
     if (base_r.left >= base_r.right || base_r.top >= base_r.bottom) return;
@@ -370,6 +374,7 @@ static void rs_blit_clipped(
     int32_t sa_h = src_area.bottom - src_area.top;
     if (box_w <= 0 || box_h <= 0 || sa_w <= 0 || sa_h <= 0) return;
 
+    uint32_t key_rgb = transparent_rgb & 0x00ffffffu;
     size_t n_clips = clip->has_clip ? clip->count : 1u;
     for (size_t ci = 0; ci < n_clips; ++ci) {
         rs_spice_rect_t cr = clip->has_clip ? rs_intersect_rect(base_r, clip->rects[ci]) : base_r;
@@ -387,7 +392,14 @@ static void rs_blit_clipped(
                 const uint8_t *sp = srow + (size_t)sx * 4u;
                 uint8_t *dp = drow + (size_t)x * 4u;
 
-                if (alpha_blend) {
+                if (has_colorkey) {
+                    uint32_t spx = rs_get_u32_le(sp);
+                    if ((spx & 0x00ffffffu) == key_rgb) continue;
+                    dp[0] = sp[0];
+                    dp[1] = sp[1];
+                    dp[2] = sp[2];
+                    dp[3] = 0xffu;
+                } else if (alpha_blend) {
                     uint32_t a = ((uint32_t)sp[3] * (uint32_t)global_alpha) / 255u;
                     uint32_t inv = 255u - a;
                     dp[0] = (uint8_t)((sp[0] * a + dp[0] * inv) / 255u);
@@ -531,16 +543,29 @@ static proven_err_t rs_decode_spice_image(
             w, h, mem.value.ptr, px_bytes);
         break;
     }
-    case RS_SPICE_IMAGE_TYPE_JPEG: {
+    case RS_SPICE_IMAGE_TYPE_JPEG:
+    case RS_SPICE_IMAGE_TYPE_JPEG_ALPHA: {
         ++st->stats.img_jpeg;
-        if (msg.size - payload_off < 4u) {
+        size_t hdr_bytes = (img_type == RS_SPICE_IMAGE_TYPE_JPEG_ALPHA) ? 9u : 4u;
+        if (msg.size - payload_off < hdr_bytes) {
             err = PROVEN_ERR_INVALID_FORMAT;
             break;
         }
-        uint32_t jsize = rs_get_u32_le(msg.ptr + payload_off);
-        if (msg.size - payload_off - 4u < (size_t)jsize) {
-            err = PROVEN_ERR_INVALID_FORMAT;
-            break;
+        uint32_t jsize = 0u;
+        size_t joff = payload_off + hdr_bytes;
+        if (img_type == RS_SPICE_IMAGE_TYPE_JPEG_ALPHA) {
+            uint32_t data_size = rs_get_u32_le(msg.ptr + payload_off + 1u);
+            jsize = rs_get_u32_le(msg.ptr + payload_off + 5u);
+            if (msg.size - joff < (size_t)data_size || jsize > data_size) {
+                err = PROVEN_ERR_INVALID_FORMAT;
+                break;
+            }
+        } else {
+            jsize = rs_get_u32_le(msg.ptr + payload_off);
+            if (msg.size - joff < (size_t)jsize) {
+                err = PROVEN_ERR_INVALID_FORMAT;
+                break;
+            }
         }
         if (st->decode_jpeg_fn == nullptr) {
             err = PROVEN_ERR_UNSUPPORTED;
@@ -548,7 +573,7 @@ static proven_err_t rs_decode_spice_image(
         }
         err = st->decode_jpeg_fn(
             st->cb_ctx,
-            (proven_mem_view_t){ .ptr = msg.ptr + payload_off + 4u, .size = jsize },
+            (proven_mem_view_t){ .ptr = msg.ptr + joff, .size = jsize },
             w, h, mem.value.ptr, px_bytes);
         break;
     }
@@ -558,6 +583,7 @@ static proven_err_t rs_decode_spice_image(
     }
 
     if (!proven_is_ok(err)) {
+        st->stats.last_error_img_type = img_type;
         st->alloc.free_fn(st->alloc.ctx, mem.value.ptr);
         return err;
     }
@@ -574,15 +600,17 @@ static proven_err_t rs_decode_spice_image(
     return PROVEN_OK;
 }
 
-static proven_err_t rs_handle_surface_create(rs_display_state_t *st, proven_mem_view_t msg) {
-    if (msg.size < 20u) return PROVEN_ERR_INVALID_FORMAT;
-    uint32_t sid = rs_get_u32_le(msg.ptr + 0);
-    uint32_t w = rs_get_u32_le(msg.ptr + 4);
-    uint32_t h = rs_get_u32_le(msg.ptr + 8);
-    uint32_t fmt = rs_get_u32_le(msg.ptr + 12);
-    uint32_t flags = rs_get_u32_le(msg.ptr + 16);
-
-    if (fmt != RS_SPICE_SURFACE_FMT_32_xRGB && fmt != RS_SPICE_SURFACE_FMT_32_ARGB) {
+static proven_err_t rs_handle_surface_create_params(
+    rs_display_state_t *st,
+    uint32_t sid,
+    uint32_t w,
+    uint32_t h,
+    uint32_t fmt,
+    uint32_t flags) {
+    if (fmt != RS_SPICE_SURFACE_FMT_32_xRGB &&
+        fmt != RS_SPICE_SURFACE_FMT_32_ARGB &&
+        fmt != RS_SPICE_SURFACE_FMT_16_555 &&
+        fmt != RS_SPICE_SURFACE_FMT_16_565) {
         return PROVEN_ERR_UNSUPPORTED;
     }
     if (w > (uint32_t)(INT32_MAX / 4)) return PROVEN_ERR_OVERFLOW;
@@ -632,6 +660,33 @@ static proven_err_t rs_handle_surface_create(rs_display_state_t *st, proven_mem_
     return PROVEN_OK;
 }
 
+static proven_err_t rs_handle_surface_create(rs_display_state_t *st, proven_mem_view_t msg) {
+    if (msg.size < 20u) return PROVEN_ERR_INVALID_FORMAT;
+    uint32_t sid = rs_get_u32_le(msg.ptr + 0);
+    uint32_t w = rs_get_u32_le(msg.ptr + 4);
+    uint32_t h = rs_get_u32_le(msg.ptr + 8);
+    uint32_t fmt = rs_get_u32_le(msg.ptr + 12);
+    uint32_t flags = rs_get_u32_le(msg.ptr + 16);
+    return rs_handle_surface_create_params(st, sid, w, h, fmt, flags);
+}
+
+static proven_err_t rs_handle_display_mode(rs_display_state_t *st, proven_mem_view_t msg) {
+    if (msg.size < 12u) return PROVEN_ERR_INVALID_FORMAT;
+    uint32_t w = rs_get_u32_le(msg.ptr + 0);
+    uint32_t h = rs_get_u32_le(msg.ptr + 4);
+    uint32_t bits = rs_get_u32_le(msg.ptr + 8);
+    uint32_t fmt = RS_SPICE_SURFACE_FMT_INVALID;
+    if (bits == 16u) {
+        fmt = RS_SPICE_SURFACE_FMT_16_565;
+    } else if (bits == 24u || bits == 32u) {
+        fmt = RS_SPICE_SURFACE_FMT_32_xRGB;
+    } else {
+        return PROVEN_ERR_UNSUPPORTED;
+    }
+    return rs_handle_surface_create_params(
+        st, 0u, w, h, fmt, RS_SPICE_SURFACE_FLAG_PRIMARY);
+}
+
 static proven_err_t rs_handle_draw_copy_like(
     rs_display_state_t *st,
     proven_mem_view_t msg,
@@ -672,7 +727,9 @@ static proven_err_t rs_handle_draw_copy_like(
         return err;
     }
 
-    rs_blit_clipped(st, dst, base.box, &base.clip, src_px, sw, sh, src_area, rop, false, 255u);
+    rs_blit_clipped(
+        st, dst, base.box, &base.clip, src_px, sw, sh, src_area, rop,
+        false, 255u, false, 0u);
     if (owned && src_px != nullptr) {
         st->alloc.free_fn(st->alloc.ctx, src_px);
     }
@@ -708,7 +765,46 @@ static proven_err_t rs_handle_draw_alpha_blend(rs_display_state_t *st, proven_me
         return err;
     }
 
-    rs_blit_clipped(st, dst, base.box, &base.clip, src_px, sw, sh, src_area, 0u, true, alpha);
+    rs_blit_clipped(
+        st, dst, base.box, &base.clip, src_px, sw, sh, src_area, 0u,
+        true, alpha, false, 0u);
+    if (owned && src_px != nullptr) {
+        st->alloc.free_fn(st->alloc.ctx, src_px);
+    }
+    return PROVEN_OK;
+}
+
+static proven_err_t rs_handle_draw_transparent(rs_display_state_t *st, proven_mem_view_t msg) {
+    size_t pos = 0;
+    rs_display_base_t base;
+    proven_err_t err = rs_parse_display_base(msg, &pos, &base);
+    if (!proven_is_ok(err)) return err;
+
+    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
+    if (dst == nullptr) return PROVEN_ERR_NOT_FOUND;
+
+    /* src_bitmap(4) + src_area(16) + src_color(4) + true_color(4) = 28 bytes */
+    if (msg.size - pos < 28u) return PROVEN_ERR_INVALID_FORMAT;
+    uint32_t src_bitmap_off = rs_get_u32_le(msg.ptr + pos);
+    rs_spice_rect_t src_area = rs_read_rect(msg.ptr + pos + 4u);
+    uint32_t true_color = rs_get_u32_le(msg.ptr + pos + 24u);
+
+    uint8_t *src_px = nullptr;
+    size_t src_sz = 0;
+    uint32_t sw = 0, sh = 0;
+    bool owned = false;
+    err = rs_decode_spice_image(st, msg, src_bitmap_off, &src_px, &src_sz, &sw, &sh, &owned);
+    if (!proven_is_ok(err)) {
+        if (err == PROVEN_ERR_UNSUPPORTED) {
+            ++st->stats.unhandled_msgs;
+            return PROVEN_OK;
+        }
+        return err;
+    }
+
+    rs_blit_clipped(
+        st, dst, base.box, &base.clip, src_px, sw, sh, src_area,
+        RS_SPICE_ROPD_OP_PUT, false, 255u, true, true_color);
     if (owned && src_px != nullptr) {
         st->alloc.free_fn(st->alloc.ctx, src_px);
     }
@@ -903,7 +999,7 @@ static proven_err_t rs_handle_stream_data(
         rs_spice_rect_t src_area = { 0, 0, (int32_t)h, (int32_t)w };
         rs_blit_clipped(
             st, dst, dest, &no_clip, frame_mem.value.ptr, w, h, src_area,
-            RS_SPICE_ROPD_OP_PUT, false, 255u);
+            RS_SPICE_ROPD_OP_PUT, false, 255u, false, 0u);
         ++st->stats.stream_frames;
     } else {
         ++st->stats.unhandled_msgs;
@@ -912,21 +1008,45 @@ static proven_err_t rs_handle_stream_data(
     return PROVEN_OK;
 }
 
-proven_err_t rs_display_handle_msg(
+static proven_err_t rs_display_handle_msg_depth(
     rs_display_state_t *st,
     uint16_t msg_type,
-    proven_mem_view_t msg) {
+    proven_mem_view_t msg,
+    int depth);
+
+static proven_err_t rs_display_list_cb(
+    void *ctx,
+    uint16_t sub_type,
+    proven_mem_view_t sub_body) {
+    rs_display_state_t *st = ctx;
+    return rs_display_handle_msg_depth(st, sub_type, sub_body, 1);
+}
+
+static proven_err_t rs_display_handle_msg_depth(
+    rs_display_state_t *st,
+    uint16_t msg_type,
+    proven_mem_view_t msg,
+    int depth) {
     if (st == nullptr) return PROVEN_ERR_INVALID_ARG;
     if (msg.size > 0 && msg.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
 
+    if (depth == 0) {
+        st->stats.last_error_img_type = 0xffu;
+    }
     ++st->stats.msgs_total;
 
+    proven_err_t err = PROVEN_OK;
     switch (msg_type) {
+    case RS_SPICE_MSG_LIST:
+        if (depth > 0) return PROVEN_ERR_INVALID_FORMAT;
+        err = rs_spice_dispatch_msg_list(msg, rs_display_list_cb, st);
+        break;
     case RS_SPICE_MSG_DISPLAY_MODE:
-        return PROVEN_OK;
+        err = rs_handle_display_mode(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_MARK:
         st->marked = true;
-        return PROVEN_OK;
+        break;
     case RS_SPICE_MSG_DISPLAY_RESET:
         for (size_t i = 0; i < RS_DISPLAY_MAX_SURFACES; ++i) {
             rs_destroy_surface_slot(st, &st->surfaces[i]);
@@ -934,74 +1054,88 @@ proven_err_t rs_display_handle_msg(
         rs_cache_clear(st);
         rs_glz_dict_reset(st->alloc, &st->glz_dict);
         memset(st->streams, 0, sizeof(st->streams));
-        return PROVEN_OK;
+        break;
     case RS_SPICE_MSG_DISPLAY_SURFACE_CREATE:
-        return rs_handle_surface_create(st, msg);
+        err = rs_handle_surface_create(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_SURFACE_DESTROY: {
-        if (msg.size < 4u) return PROVEN_ERR_INVALID_FORMAT;
+        if (msg.size < 4u) { err = PROVEN_ERR_INVALID_FORMAT; break; }
         uint32_t sid = rs_get_u32_le(msg.ptr);
         rs_surface_t *s = rs_find_surface_mut(st, sid);
         if (s != nullptr) rs_destroy_surface_slot(st, s);
-        return PROVEN_OK;
+        break;
     }
     case RS_SPICE_MSG_DISPLAY_INVAL_ALL_PIXMAPS:
         rs_cache_clear(st);
-        return PROVEN_OK;
+        break;
     case RS_SPICE_MSG_DISPLAY_INVAL_LIST: {
-        if (msg.size < 2u) return PROVEN_ERR_INVALID_FORMAT;
+        if (msg.size < 2u) { err = PROVEN_ERR_INVALID_FORMAT; break; }
         uint16_t cnt = rs_get_u16_le(msg.ptr);
         size_t need = 0;
         if (PROVEN_CKD_MUL(&need, (size_t)cnt, 9u) || msg.size - 2u < need) {
-            return PROVEN_ERR_INVALID_FORMAT;
+            err = PROVEN_ERR_INVALID_FORMAT;
+            break;
         }
         for (uint16_t i = 0; i < cnt; ++i) {
             uint64_t id = rs_get_u64_le(msg.ptr + 2u + (size_t)i * 9u + 1u);
             rs_cache_remove(st, id);
         }
-        return PROVEN_OK;
+        break;
     }
     case RS_SPICE_MSG_DISPLAY_INVAL_PALETTE:
     case RS_SPICE_MSG_DISPLAY_INVAL_ALL_PALETTES:
     case RS_SPICE_MSG_DISPLAY_MONITORS_CONFIG:
-        return PROVEN_OK;
+        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_COPY:
-        ++st->stats.draw_copy;
-        return rs_handle_draw_copy_like(st, msg, false);
+        err = rs_handle_draw_copy_like(st, msg, false);
+        if (proven_is_ok(err)) ++st->stats.draw_copy;
+        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_OPAQUE:
-        return rs_handle_draw_copy_like(st, msg, true);
+        err = rs_handle_draw_copy_like(st, msg, true);
+        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_BLEND:
-        return rs_handle_draw_copy_like(st, msg, false);
+        err = rs_handle_draw_copy_like(st, msg, false);
+        break;
+    case RS_SPICE_MSG_DISPLAY_DRAW_TRANSPARENT:
+        err = rs_handle_draw_transparent(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND:
-        return rs_handle_draw_alpha_blend(st, msg);
+        err = rs_handle_draw_alpha_blend(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_FILL:
-        return rs_handle_draw_fill(st, msg);
+        err = rs_handle_draw_fill(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_BLACKNESS:
     case RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS:
     case RS_SPICE_MSG_DISPLAY_DRAW_INVERS: {
         size_t pos = 0;
         rs_display_base_t base;
-        proven_err_t err = rs_parse_display_base(msg, &pos, &base);
-        if (!proven_is_ok(err)) return err;
+        err = rs_parse_display_base(msg, &pos, &base);
+        if (!proven_is_ok(err)) break;
         rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-        if (dst == nullptr) return PROVEN_ERR_NOT_FOUND;
+        if (dst == nullptr) { err = PROVEN_ERR_NOT_FOUND; break; }
         uint16_t rop = RS_SPICE_ROPD_OP_BLACKNESS;
         if (msg_type == RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS) rop = RS_SPICE_ROPD_OP_WHITENESS;
         if (msg_type == RS_SPICE_MSG_DISPLAY_DRAW_INVERS) rop = RS_SPICE_ROPD_OP_INVERS;
         rs_fill_rect_clipped(st, dst, base.box, &base.clip, 0u, rop);
-        return PROVEN_OK;
+        break;
     }
     case RS_SPICE_MSG_DISPLAY_COPY_BITS:
-        return rs_handle_copy_bits(st, msg);
+        err = rs_handle_copy_bits(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_STREAM_CREATE:
-        return rs_handle_stream_create(st, msg);
+        err = rs_handle_stream_create(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_STREAM_DATA:
-        return rs_handle_stream_data(st, msg, false);
+        err = rs_handle_stream_data(st, msg, false);
+        break;
     case RS_SPICE_MSG_DISPLAY_STREAM_DATA_SIZED:
-        return rs_handle_stream_data(st, msg, true);
+        err = rs_handle_stream_data(st, msg, true);
+        break;
     case RS_SPICE_MSG_DISPLAY_STREAM_CLIP:
-        return PROVEN_OK;
+        break;
     case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY: {
-        if (msg.size < 4u) return PROVEN_ERR_INVALID_FORMAT;
+        if (msg.size < 4u) { err = PROVEN_ERR_INVALID_FORMAT; break; }
         uint32_t id = rs_get_u32_le(msg.ptr);
         for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS; ++i) {
             if (st->streams[i].active && st->streams[i].id == id) {
@@ -1009,14 +1143,27 @@ proven_err_t rs_display_handle_msg(
                 break;
             }
         }
-        return PROVEN_OK;
+        break;
     }
     case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY_ALL:
         memset(st->streams, 0, sizeof(st->streams));
-        return PROVEN_OK;
+        break;
     default:
         ++st->stats.unhandled_msgs;
         st->stats.last_unhandled_type = msg_type;
-        return PROVEN_OK;
+        break;
     }
+
+    if (!proven_is_ok(err)) {
+        st->stats.last_error_msg_type = msg_type;
+        st->stats.last_error = err;
+    }
+    return err;
+}
+
+proven_err_t rs_display_handle_msg(
+    rs_display_state_t *st,
+    uint16_t msg_type,
+    proven_mem_view_t msg) {
+    return rs_display_handle_msg_depth(st, msg_type, msg, 0);
 }

@@ -1,0 +1,211 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef RUBRASPICE_SPICE_CONN_H
+#define RUBRASPICE_SPICE_CONN_H
+
+#include "proven.h"
+#include "proven_crypto.h"
+#include "proven_net.h"
+
+#include "rs_spice_proto.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    proven_u8str_view_t password;       /* optional; empty allowed only if server accepts */
+    uint32_t            connection_id;  /* 0 for Main channel; Main session_id for others */
+    uint8_t             channel_type;   /* RS_SPICE_CH_* */
+    uint8_t             channel_id;
+    uint32_t            channel_caps;   /* extra channel caps bitmask */
+    size_t              max_msg_bytes;  /* 0 -> RS_SPICE_DEFAULT_MAX_MSG_BYTES */
+} rs_spice_handshake_opts_t;
+
+typedef struct {
+    proven_u8str_view_t host;
+    uint16_t            port;
+    proven_u8str_view_t password;
+    uint32_t            connection_id;
+    uint8_t             channel_type;
+    uint8_t             channel_id;
+    uint32_t            channel_caps;
+    uint32_t            timeout_ms;              /* 0 -> 5000 ms */
+    size_t              max_msg_bytes;           /* 0 -> RS_SPICE_DEFAULT_MAX_MSG_BYTES */
+    bool                use_tls;                 /* must be true unless allow_insecure_plaintext */
+    bool                allow_insecure_plaintext;/* explicit opt-in for non-TLS dev targets */
+    proven_mem_view_t   ca_pem;                  /* empty -> system trust store */
+    proven_u8str_view_t tls_hostname;            /* empty -> use host */
+} rs_spice_connect_options_t;
+
+typedef struct {
+    proven_net_conn_t    tcp;
+    proven_transport_t   transport;
+    proven_cert_store_t *tls_store;
+    proven_tls_config_t *tls_config;
+    bool                 owns_transport;
+    bool                 mini_header;
+    uint64_t             tx_serial;
+    uint32_t             ack_window;
+    uint32_t             ack_count;
+    uint32_t             ack_generation;
+    uint32_t             common_caps;
+    uint32_t             channel_caps;
+    uint32_t             connection_id;
+    uint8_t              channel_type;
+    uint8_t              channel_id;
+    size_t               max_msg_bytes;
+} rs_spice_channel_t;
+
+/**
+ * @brief Read exactly `len` bytes from `t` (handling split reads) until `until`.
+ */
+[[nodiscard]] proven_err_t rs_read_exact(
+    proven_transport_t t,
+    uint8_t *dst,
+    size_t len,
+    proven_net_deadline_t until);
+
+/**
+ * @brief Write all `len` bytes to `t` until `until`.
+ */
+[[nodiscard]] proven_err_t rs_write_all(
+    proven_transport_t t,
+    const uint8_t *src,
+    size_t len,
+    proven_net_deadline_t until);
+
+/**
+ * @brief Encode a SpiceLinkHeader + SpiceLinkMess into caller buffer `out` (`out_cap >= 38`).
+ */
+[[nodiscard]] proven_err_t rs_spice_link_encode_mess(
+    uint32_t connection_id,
+    uint8_t channel_type,
+    uint8_t channel_id,
+    uint32_t common_caps,
+    const uint32_t *channel_caps,
+    uint32_t num_channel_caps,
+    uint8_t *out,
+    size_t out_cap,
+    size_t *out_len);
+
+/**
+ * @brief Validate and decode a complete SpiceLinkHeader + SpiceLinkReply buffer.
+ */
+[[nodiscard]] proven_err_t rs_spice_link_decode_reply(
+    proven_mem_view_t frame,
+    rs_spice_link_reply_t *out);
+
+/**
+ * @brief Perform RedLink + RSA-OAEP-SHA1 SPICE authentication over an open transport.
+ *
+ * Caller retains ownership of `t` (`out->owns_transport = false`).
+ */
+[[nodiscard]] proven_err_t rs_spice_channel_handshake_transport(
+    proven_transport_t t,
+    const rs_spice_handshake_opts_t *opts,
+    proven_net_deadline_t until,
+    rs_spice_channel_t *out,
+    rs_spice_link_err_t *out_link_err);
+
+/**
+ * @brief Connect TCP (+ mandatory TLS unless `allow_insecure_plaintext`) and complete SPICE RedLink auth.
+ */
+[[nodiscard]] proven_err_t rs_spice_channel_connect(
+    proven_allocator_t alloc,
+    const rs_spice_connect_options_t *opts,
+    rs_spice_channel_t *out,
+    rs_spice_link_err_t *out_link_err);
+
+/**
+ * @brief Close transport/TLS resources owned by `ch`. Safe on zero-initialized channels.
+ */
+void rs_spice_channel_close(rs_spice_channel_t *ch);
+
+/**
+ * @brief Read one SPICE message (mini or full header) and enforce `max_msg_bytes` before allocating.
+ *
+ * Caller must free `out_body->ptr` with `alloc.free_fn(alloc.ctx, out_body->ptr)`
+ * when `out_body->size > 0`. Automatically sends SPICE_MSGC_ACK when `ack_window` is reached.
+ */
+[[nodiscard]] proven_err_t rs_spice_channel_read_msg(
+    rs_spice_channel_t *ch,
+    proven_allocator_t alloc,
+    proven_net_deadline_t until,
+    rs_spice_msg_hdr_t *out_hdr,
+    proven_mem_t *out_body);
+
+/**
+ * @brief Non-destructive poll for one SPICE message: waits up to `poll_timeout_ms` for the
+ *        first header byte; once at least 1 byte arrives, finishes reading the full message
+ *        within `io_timeout_ms`. Never discards partial message framing on poll timeout.
+ */
+[[nodiscard]] proven_err_t rs_spice_channel_poll_msg(
+    rs_spice_channel_t *ch,
+    proven_allocator_t alloc,
+    uint32_t poll_timeout_ms,
+    uint32_t io_timeout_ms,
+    rs_spice_msg_hdr_t *out_hdr,
+    proven_mem_t *out_body);
+
+/**
+ * @brief Write one SPICE message (mini or full header depending on negotiated caps).
+ */
+[[nodiscard]] proven_err_t rs_spice_channel_write_msg(
+    rs_spice_channel_t *ch,
+    uint16_t type,
+    proven_mem_view_t body,
+    proven_net_deadline_t until);
+
+/**
+ * @brief Handle common SPICE server messages (SET_ACK, PING, DISCONNECTING, NOTIFY).
+ */
+[[nodiscard]] proven_err_t rs_spice_channel_handle_common(
+    rs_spice_channel_t *ch,
+    const rs_spice_msg_hdr_t *hdr,
+    proven_mem_view_t body,
+    proven_net_deadline_t until,
+    bool *out_handled);
+
+/**
+ * @brief Parse SPICE_MSG_MAIN_INIT (32 bytes).
+ */
+[[nodiscard]] proven_err_t rs_spice_parse_main_init(
+    proven_mem_view_t body,
+    rs_spice_main_init_t *out);
+
+/**
+ * @brief Parse SPICE_MSG_MAIN_CHANNELS_LIST (`num_of_channels` + `(type, id)` pairs).
+ */
+[[nodiscard]] proven_err_t rs_spice_parse_channels_list(
+    proven_mem_view_t body,
+    rs_spice_channel_id_t *out_list,
+    size_t cap,
+    size_t *out_count);
+
+/**
+ * @brief Send SPICE_MSGC_MAIN_ATTACH_CHANNELS.
+ */
+[[nodiscard]] proven_err_t rs_spice_main_send_attach_channels(
+    rs_spice_channel_t *ch,
+    proven_net_deadline_t until);
+
+/**
+ * @brief Send SPICE_MSGC_DISPLAY_INIT (14 bytes).
+ */
+[[nodiscard]] proven_err_t rs_spice_display_send_init(
+    rs_spice_channel_t *ch,
+    uint8_t pixmap_cache_id,
+    int64_t pixmap_cache_size,
+    uint8_t glz_dict_id,
+    int32_t glz_dict_window_size,
+    proven_net_deadline_t until);
+
+/**
+ * @brief Send SPICE_MSGC_DISPLAY_PREFERRED_COMPRESSION (1 byte).
+ */
+[[nodiscard]] proven_err_t rs_spice_display_send_preferred_compression(
+    rs_spice_channel_t *ch,
+    uint8_t image_compression,
+    proven_net_deadline_t until);
+
+#endif /* RUBRASPICE_SPICE_CONN_H */

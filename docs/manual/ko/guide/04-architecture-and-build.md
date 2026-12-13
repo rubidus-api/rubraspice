@@ -1,0 +1,38 @@
+# 구조와 빌드
+
+RubraSpice는 플랫폼 비의존 C23 프로토콜 로직과 Win32 플랫폼 코드를 분리하여, 코어 전체를 Linux ASan+UBSan 환경과 MinGW-w64 Windows x64 환경 모두에서 빌드하고 시험합니다.
+
+## 디렉터리 구성
+
+| 경로 | 역할 |
+|---|---|
+| `src/core/` | 이식 가능한 ISO C23 SPICE 코어: RedLink, RSA-OAEP-SHA1, TLS/TCP 프레이밍(`rs_spice_conn`), Display 상태·픽스맵 캐시(`rs_display`), Inputs·XT 스캔코드(`rs_inputs`), Cursor 상태(`rs_cursor`), INI 프로필(`rs_profiles`). `<windows.h>` 미포함. |
+| `src/codec/` | 코덱 라우팅(`rs_codec.h`) 및 클린룸 MIT 소프트웨어 디코더(`rs_img_bitmap.c`, `rs_img_lz.c`, `rs_img_quic.c`). |
+| `src/win/` | 직접 Win32/WinAPI 프론트엔드: WIC·동적 Media Foundation 디코더(`win_codec.c`), 채널별 워커 엔진(`win_session.c`), SlitGUI 접속 목록·뷰어 툴바(`win_ui.c`), DPI 진입점(`win_main.c`). |
+| `vendor/proven/` | 벤더링된 `proven_c_lib` `v0.136.0` (MIT): 검사 산술, 명시적 할당자, 길이 포함 문자열, inflate, 암호, 소켓, TLS. |
+| `vendor/slit/` | 벤더링된 `slit_gui_lib` (`cd11ed7`, MIT): 가벼운 텍스트 스팬 기반 Win32 GDI UI 라이브러리. |
+| `tests/` | 오프라인 단위 시험, TLS 부정 시험, 선택적 라이브 SPICE 시험(`--live-p1`, `--live-p2`, `--live-soak`). |
+
+## 채널별 스레드 모델
+
+`proven_tls_transport` 상태를 여러 스레드에서 동시에 읽고 쓰지 않도록, `win_session.c`는 연결된 SPICE 채널(`Main`, `Display`, `Cursor`, `Inputs`)마다 전담 워커 스레드를 하나씩 둡니다:
+
+```c
+// Inputs 스레드가 inp_ch를 단독 소유하고, UI 스레드는 input_lock 아래 명령만 큐에 넣습니다.
+rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_KEY_DOWN, .u1 = scancode };
+rs_win_session_enqueue_input(sess, &cmd);
+```
+
+## 소스에서 빌드하기
+
+모든 대상은 `nob.c`를 통해 `-std=c23 -Wall -Wextra -Werror`로 경고 없이 빌드됩니다:
+
+```sh
+cc nob.c -o nob
+./nob test                   # Linux ASan+UBSan 코어·코덱·입력·커서·TLS 시험
+./nob build -target windows  # x86_64-w64-mingw32-gcc로 Windows x64 빌드
+./nob test -target windows   # build/windows/rubraspice-tests.exe 생성
+sh scripts/dist.sh           # dist/rubraspice-<ver>-win-x64.zip 및 SHA256SUMS 생성
+```
+
+C23 컴파일러가 필요합니다(Linux는 `gcc` 또는 `clang`, Windows 교차 빌드는 `x86_64-w64-mingw32-gcc`; `proven_c_lib`는 MSVC를 지원하지 않습니다).

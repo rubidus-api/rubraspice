@@ -1,0 +1,664 @@
+/* SPDX-License-Identifier: MIT */
+#include "test_p3.h"
+
+#include "rs_cursor.h"
+#include "rs_display.h"
+#include "rs_inputs.h"
+#include "rs_profiles.h"
+#include "rs_spice_conn.h"
+#include "rs_wire.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include "win_codec.h"
+#endif
+
+#define P3_ASSERT(expr)                                                            \
+    do {                                                                           \
+        if (!(expr)) {                                                             \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr);        \
+            return 1;                                                              \
+        }                                                                          \
+    } while (0)
+
+static int test_inputs_wire_scancodes_and_tracker(void) {
+    /* XT break scancode conversion */
+    P3_ASSERT(rs_xt_make_to_break(0u) == 0u);
+    P3_ASSERT(rs_xt_make_to_break(0x1eu) == 0x9eu);
+    P3_ASSERT(rs_xt_make_to_break(0x53e0u) == 0xd3e0u);
+    P3_ASSERT(rs_xt_make_to_break(0xf2u) == 0xf2u);
+    P3_ASSERT(rs_xt_make_to_break(0xf1u) == 0xf1u);
+
+    /* Windows lParam -> XT Set 1 scancode mapping */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode('A', 0x001e0001u) == 0x1eu);
+    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x2eu, 0x01530001u) == 0x53e0u); /* VK_DELETE */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x90u, 0x01450001u) == 0x45u);   /* VK_NUMLOCK */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x15u, 0x00000001u) == 0xf2u);   /* Hangul */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x19u, 0x00000001u) == 0xf1u);   /* Hanja */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode('A', 0u) == 0u);
+
+    /* Wire encoders */
+    uint8_t b4[4];
+    rs_inputs_encode_key_down(0x53e0u, b4);
+    P3_ASSERT(b4[0] == 0xe0u && b4[1] == 0x53u && b4[2] == 0u && b4[3] == 0u);
+    rs_inputs_encode_key_up(0x53e0u, b4);
+    P3_ASSERT(b4[0] == 0xe0u && b4[1] == 0xd3u && b4[2] == 0u && b4[3] == 0u);
+    rs_inputs_encode_key_modifiers(0x07u, b4);
+    P3_ASSERT(rs_get_u32_le(b4) == 7u);
+
+    uint8_t b12[12];
+    rs_inputs_encode_mouse_motion(-5, 12, RS_SPICE_MOUSE_BUTTON_MASK_LEFT, b12);
+    P3_ASSERT(rs_get_i32_le(b12 + 0) == -5);
+    P3_ASSERT(rs_get_i32_le(b12 + 4) == 12);
+    P3_ASSERT(rs_get_u32_le(b12 + 8) == RS_SPICE_MOUSE_BUTTON_MASK_LEFT);
+
+    uint8_t b13[13];
+    rs_inputs_encode_mouse_position(1024u, 768u, RS_SPICE_MOUSE_BUTTON_MASK_RIGHT, 2u, b13);
+    P3_ASSERT(rs_get_u32_le(b13 + 0) == 1024u);
+    P3_ASSERT(rs_get_u32_le(b13 + 4) == 768u);
+    P3_ASSERT(rs_get_u32_le(b13 + 8) == RS_SPICE_MOUSE_BUTTON_MASK_RIGHT);
+    P3_ASSERT(b13[12] == 2u);
+
+    uint8_t b5[5];
+    rs_inputs_encode_mouse_button(RS_SPICE_MOUSE_BUTTON_LEFT, RS_SPICE_MOUSE_BUTTON_MASK_LEFT, b5);
+    P3_ASSERT(b5[0] == RS_SPICE_MOUSE_BUTTON_LEFT);
+    P3_ASSERT(rs_get_u32_le(b5 + 1) == RS_SPICE_MOUSE_BUTTON_MASK_LEFT);
+
+    /* Inputs server message handler (wire flags16 = 2 bytes per spice.proto) */
+    rs_inputs_state_t ist;
+    rs_inputs_state_init(&ist);
+    uint8_t mod_wire[4];
+    rs_put_u16_le(mod_wire, RS_SPICE_MOD_NUM_LOCK);
+    P3_ASSERT(rs_inputs_handle_msg(
+        &ist, RS_SPICE_MSG_INPUTS_INIT,
+        (proven_mem_view_t){ .ptr = mod_wire, .size = 2u }) == PROVEN_OK);
+    P3_ASSERT(ist.initialized && ist.server_modifiers == RS_SPICE_MOD_NUM_LOCK);
+
+    rs_put_u32_le(mod_wire, RS_SPICE_MOD_CAPS_LOCK | RS_SPICE_MOD_NUM_LOCK);
+    P3_ASSERT(rs_inputs_handle_msg(
+        &ist, RS_SPICE_MSG_INPUTS_KEY_MODIFIERS,
+        (proven_mem_view_t){ .ptr = mod_wire, .size = 4u }) == PROVEN_OK);
+    P3_ASSERT(ist.server_modifiers == (RS_SPICE_MOD_CAPS_LOCK | RS_SPICE_MOD_NUM_LOCK));
+
+    ist.motions_in_flight = 7u;
+    P3_ASSERT(rs_inputs_handle_msg(
+        &ist, RS_SPICE_MSG_INPUTS_MOUSE_MOTION_ACK,
+        (proven_mem_view_t){ 0 }) == PROVEN_OK);
+    P3_ASSERT(ist.motions_in_flight == 3u);
+    P3_ASSERT(rs_inputs_handle_msg(
+        &ist, RS_SPICE_MSG_INPUTS_MOUSE_MOTION_ACK,
+        (proven_mem_view_t){ 0 }) == PROVEN_OK);
+    P3_ASSERT(ist.motions_in_flight == 0u);
+    P3_ASSERT(rs_inputs_handle_msg(
+        &ist, RS_SPICE_MSG_INPUTS_INIT,
+        (proven_mem_view_t){ .ptr = mod_wire, .size = 1u }) == PROVEN_ERR_INVALID_FORMAT);
+
+    /* Input tracker & release drain */
+    rs_input_tracker_t trk;
+    rs_input_tracker_init(&trk);
+    rs_input_tracker_on_key(&trk, 0x1du, true);
+    rs_input_tracker_on_key(&trk, 0x1eu, true);
+    rs_input_tracker_on_key(&trk, 0x1eu, false);
+    rs_input_tracker_on_key(&trk, 0x53e0u, true);
+    rs_input_tracker_on_mouse_button(&trk, RS_SPICE_MOUSE_BUTTON_LEFT, true);
+    rs_input_tracker_on_mouse_button(&trk, RS_SPICE_MOUSE_BUTTON_RIGHT, true);
+    rs_input_tracker_on_mouse_button(&trk, RS_SPICE_MOUSE_BUTTON_RIGHT, false);
+
+    uint32_t drained[8] = { 0 };
+    uint32_t bmask = 0u;
+    size_t dcount = rs_input_tracker_drain(&trk, drained, 8u, &bmask);
+    P3_ASSERT(dcount == 2u);
+    P3_ASSERT(bmask == RS_SPICE_MOUSE_BUTTON_MASK_LEFT);
+    P3_ASSERT((drained[0] == 0x1du && drained[1] == 0x53e0u) ||
+              (drained[0] == 0x53e0u && drained[1] == 0x1du));
+    P3_ASSERT(rs_input_tracker_drain(&trk, drained, 8u, &bmask) == 0u);
+    P3_ASSERT(bmask == 0u);
+
+    /* Release-all with null channel resets cleanly without error */
+    rs_input_tracker_on_key(&trk, 0x38u, true);
+    P3_ASSERT(rs_input_tracker_release_all(&trk, nullptr, proven_net_deadline_in(100)) == PROVEN_OK);
+    P3_ASSERT(rs_input_tracker_drain(&trk, drained, 8u, &bmask) == 0u);
+
+    /* Fit rect and client->guest mapping with 40px top toolbar inset */
+    rs_rect_i32_t fit = rs_compute_fit_rect(1280, 800, 2560u, 1600u, 40);
+    P3_ASSERT(fit.left == 32 && fit.top == 40 && fit.right == 1248 && fit.bottom == 800);
+
+    uint32_t gx = 0u, gy = 0u;
+    P3_ASSERT(!rs_map_client_to_guest(640, 10, fit, 2560u, 1600u, &gx, &gy));  /* toolbar */
+    P3_ASSERT(!rs_map_client_to_guest(10, 400, fit, 2560u, 1600u, &gx, &gy)); /* pillarbox left */
+    P3_ASSERT(!rs_map_client_to_guest(1260, 400, fit, 2560u, 1600u, &gx, &gy));
+    P3_ASSERT(rs_map_client_to_guest(32, 40, fit, 2560u, 1600u, &gx, &gy));
+    P3_ASSERT(gx == 0u && gy == 0u);
+    P3_ASSERT(rs_map_client_to_guest(640, 420, fit, 2560u, 1600u, &gx, &gy));
+    P3_ASSERT(gx == 1280u && gy == 800u);
+
+    return 0;
+}
+
+static size_t build_cursor_blob(
+    uint8_t *dst,
+    uint16_t flags,
+    uint64_t unique,
+    uint8_t ctype,
+    uint16_t w,
+    uint16_t h,
+    uint16_t hx,
+    uint16_t hy,
+    const uint8_t *data,
+    size_t data_len) {
+    rs_put_u16_le(dst + 0, flags);
+    if ((flags & RS_SPICE_CURSOR_FLAG_NONE) != 0u) return 2u;
+    rs_put_u64_le(dst + 2, unique);
+    dst[10] = ctype;
+    rs_put_u16_le(dst + 11, w);
+    rs_put_u16_le(dst + 13, h);
+    rs_put_u16_le(dst + 15, hx);
+    rs_put_u16_le(dst + 17, hy);
+    if (data_len > 0u && data != nullptr) {
+        memcpy(dst + 19u, data, data_len);
+    }
+    return 19u + data_len;
+}
+
+static int test_cursor_decode_cache_and_bounds(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    rs_cursor_state_t st;
+    rs_cursor_init(&st, alloc);
+
+    /* CURSOR_INIT with 2x2 ALPHA + CACHE_ME */
+    uint8_t msg[128];
+    memset(msg, 0, sizeof(msg));
+    rs_put_u16_le(msg + 0, 100u);
+    rs_put_u16_le(msg + 2, 200u);
+    rs_put_u16_le(msg + 4, 0u);
+    rs_put_u16_le(msg + 6, 0u);
+    msg[8] = 1u; /* visible */
+    uint8_t alpha_px[16] = {
+        0x10, 0x20, 0x30, 0xff,  0x40, 0x50, 0x60, 0x80,
+        0x70, 0x80, 0x90, 0xff,  0xa0, 0xb0, 0xc0, 0xff,
+    };
+    size_t clen = build_cursor_blob(
+        msg + 9u, RS_SPICE_CURSOR_FLAG_CACHE_ME, 77u,
+        RS_SPICE_CURSOR_TYPE_ALPHA, 2u, 2u, 1u, 1u, alpha_px, sizeof(alpha_px));
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_INIT,
+        (proven_mem_view_t){ .ptr = msg, .size = 9u + clen }) == PROVEN_OK);
+    P3_ASSERT(st.visible && st.x == 100 && st.y == 200);
+    P3_ASSERT(st.has_image && st.generation == 1u);
+    P3_ASSERT(st.current.width == 2u && st.current.height == 2u && st.current.hot_x == 1u);
+    P3_ASSERT(memcmp(st.current.bgra, alpha_px, 16u) == 0);
+
+    /* CURSOR_SET MONO 4x1 covering all 4 (AND, XOR) bit combinations */
+    uint8_t mono_data[2] = {
+        0x30u, /* AND bits: 0,0,1,1 */
+        0x50u, /* XOR bits: 0,1,0,1 */
+    };
+    rs_put_u16_le(msg + 0, 12u);
+    rs_put_u16_le(msg + 2, 34u);
+    msg[4] = 1u;
+    clen = build_cursor_blob(
+        msg + 5u, 0u, 88u,
+        RS_SPICE_CURSOR_TYPE_MONO, 4u, 1u, 0u, 0u, mono_data, sizeof(mono_data));
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+    P3_ASSERT(st.generation == 2u && st.current.width == 4u && st.current.height == 1u);
+    P3_ASSERT(rs_get_u32_le(st.current.bgra + 0) == 0xff000000u);  /* AND=0,XOR=0 -> black */
+    P3_ASSERT(rs_get_u32_le(st.current.bgra + 4) == 0xffffffffu);  /* AND=0,XOR=1 -> white */
+    P3_ASSERT(rs_get_u32_le(st.current.bgra + 8) == 0x00000000u);  /* AND=1,XOR=0 -> transparent */
+    P3_ASSERT(rs_get_u32_le(st.current.bgra + 12) == 0xff000000u); /* AND=1,XOR=1 -> opaque dark */
+
+    /* CURSOR_SET COLOR32 2x1: px0 opaque (alpha 0->ff), px1 masked out (alpha=0) */
+    uint8_t color32_data[9] = {
+        0x11, 0x22, 0x33, 0x00,
+        0x44, 0x55, 0x66, 0xff,
+        0x40, /* mask bit0=0 (opaque), bit1=1 (transparent) */
+    };
+    clen = build_cursor_blob(
+        msg + 5u, 0u, 89u,
+        RS_SPICE_CURSOR_TYPE_COLOR32, 2u, 1u, 0u, 0u, color32_data, sizeof(color32_data));
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+    P3_ASSERT(rs_get_u32_le(st.current.bgra + 0) == 0xff332211u);
+    P3_ASSERT(rs_get_u32_le(st.current.bgra + 4) == 0x00000000u);
+
+    /* Fetch cached id=77 via FROM_CACHE */
+    clen = build_cursor_blob(
+        msg + 5u, RS_SPICE_CURSOR_FLAG_FROM_CACHE, 77u,
+        RS_SPICE_CURSOR_TYPE_ALPHA, 2u, 2u, 1u, 1u, nullptr, 0u);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+    P3_ASSERT(st.current.unique == 77u && memcmp(st.current.bgra, alpha_px, 16u) == 0);
+
+    /* MOVE & HIDE */
+    uint8_t mv[4];
+    rs_put_u16_le(mv + 0, 500u);
+    rs_put_u16_le(mv + 2, 600u);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_MOVE,
+        (proven_mem_view_t){ .ptr = mv, .size = 4u }) == PROVEN_OK);
+    P3_ASSERT(st.x == 500 && st.y == 600 && st.visible);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_HIDE, (proven_mem_view_t){ 0 }) == PROVEN_OK);
+    P3_ASSERT(!st.visible);
+
+    /* INVAL_ONE removes 77 -> FROM_CACHE fails with NOT_FOUND */
+    uint8_t inv[8];
+    rs_put_u64_le(inv, 77u);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_INVAL_ONE,
+        (proven_mem_view_t){ .ptr = inv, .size = 8u }) == PROVEN_OK);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_ERR_NOT_FOUND);
+
+    /* CURSOR_FLAG_NONE clears image */
+    clen = build_cursor_blob(
+        msg + 5u, RS_SPICE_CURSOR_FLAG_NONE, 0u, 0u, 0u, 0u, 0u, 0u, nullptr, 0u);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+    P3_ASSERT(!st.has_image);
+
+    /* Dimension bounds rejected (w=0, w=257) */
+    clen = build_cursor_blob(
+        msg + 5u, 0u, 90u, RS_SPICE_CURSOR_TYPE_ALPHA, 0u, 4u, 0u, 0u, nullptr, 0u);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_ERR_INVALID_FORMAT);
+    clen = build_cursor_blob(
+        msg + 5u, 0u, 91u, RS_SPICE_CURSOR_TYPE_ALPHA, 257u, 1u, 0u, 0u, nullptr, 0u);
+    P3_ASSERT(rs_cursor_handle_msg(
+        &st, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_ERR_INVALID_FORMAT);
+
+    /* INVAL_ALL and RESET */
+    P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_INVAL_ALL, (proven_mem_view_t){ 0 }) == PROVEN_OK);
+    P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_RESET, (proven_mem_view_t){ 0 }) == PROVEN_OK);
+    P3_ASSERT(!st.visible && !st.has_image && st.cache_bytes == 0u);
+
+    rs_cursor_destroy(&st);
+    return 0;
+}
+
+static int test_profiles_roundtrip_and_privacy(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    rs_profile_list_t list;
+    rs_profile_list_init(&list);
+
+    /* Parse INI containing comments, CRLF, unknown keys, and a stray password= key */
+    const char *raw_ini =
+        "# RubraSpice profiles\r\n"
+        "[win-office]\r\n"
+        "host = 10.20.30.40\r\n"
+        "port = 5902\r\n"
+        "tls = 1\r\n"
+        "ca_path = certs\\ca.pem\r\n"
+        "password = stray_secret_must_be_ignored\r\n"
+        "unknown_opt = 123\r\n"
+        "\r\n"
+        "[linux-lab]\r\n"
+        "host=spice.lab.local\r\n"
+        "port=5900\r\n"
+        "tls=false\r\n";
+
+    P3_ASSERT(rs_profiles_parse(&list, proven_u8str_view_from_cstr(raw_ini)) == PROVEN_OK);
+    P3_ASSERT(list.count == 2u);
+    const rs_profile_t *p0 = rs_profile_list_find(&list, PROVEN_LIT("win-office"));
+    P3_ASSERT(p0 != nullptr);
+    P3_ASSERT(strcmp(p0->host, "10.20.30.40") == 0);
+    P3_ASSERT(p0->port == 5902u && p0->use_tls);
+    P3_ASSERT(strcmp(p0->ca_path, "certs\\ca.pem") == 0);
+
+    const rs_profile_t *p1 = rs_profile_list_find(&list, PROVEN_LIT("linux-lab"));
+    P3_ASSERT(p1 != nullptr && !p1->use_tls && p1->port == 5900u);
+
+    /* Format back to INI and verify password/secret never serialized */
+    proven_u8str_t formatted = { 0 };
+    P3_ASSERT(rs_profiles_format(&list, alloc, &formatted) == PROVEN_OK);
+    proven_u8str_view_t fv = proven_u8str_as_view(&formatted);
+    P3_ASSERT(proven_u8str_view_find(fv, 0u, PROVEN_LIT("password")) == PROVEN_INDEX_NOT_FOUND);
+    P3_ASSERT(proven_u8str_view_find(fv, 0u, PROVEN_LIT("stray_secret")) == PROVEN_INDEX_NOT_FOUND);
+
+    rs_profile_list_t roundtrip;
+    P3_ASSERT(rs_profiles_parse(&roundtrip, fv) == PROVEN_OK);
+    P3_ASSERT(roundtrip.count == 2u);
+    P3_ASSERT(strcmp(roundtrip.items[0].name, "win-office") == 0);
+    P3_ASSERT(roundtrip.items[0].port == 5902u && roundtrip.items[0].use_tls);
+    proven_u8str_destroy(alloc, &formatted);
+
+    /* Add/update/remove & validation negative cases */
+    rs_profile_t upd = {
+        .name = "linux-lab",
+        .host = "spice2.lab.local",
+        .port = 5901u,
+        .use_tls = true,
+        .ca_path = "",
+    };
+    P3_ASSERT(rs_profile_list_add_or_update(&list, &upd) == PROVEN_OK);
+    P3_ASSERT(list.count == 2u);
+    P3_ASSERT(strcmp(rs_profile_list_find(&list, PROVEN_LIT("linux-lab"))->host, "spice2.lab.local") == 0);
+    P3_ASSERT(rs_profile_list_remove(&list, PROVEN_LIT("win-office")) == PROVEN_OK);
+    P3_ASSERT(list.count == 1u);
+    P3_ASSERT(rs_profile_list_remove(&list, PROVEN_LIT("missing")) == PROVEN_ERR_NOT_FOUND);
+
+    rs_profile_t bad = { .name = "bad=name", .host = "h", .port = 5900u };
+    P3_ASSERT(rs_profile_validate(&bad) == PROVEN_ERR_INVALID_ARG);
+    rs_profile_t bad_port = { .name = "ok", .host = "h", .port = 0u };
+    P3_ASSERT(rs_profile_validate(&bad_port) == PROVEN_ERR_INVALID_ARG);
+    P3_ASSERT(rs_profiles_parse(&roundtrip, PROVEN_LIT("[unclosed\nhost=a\n")) == PROVEN_ERR_INVALID_FORMAT);
+
+    return 0;
+}
+
+#ifdef _WIN32
+static int test_win_wic_jpeg_decode(void) {
+    /* Valid 2x2 baseline JPEG of uniform (R=0x20, G=0x80, B=0xd0) */
+    static const uint8_t k_jpeg_2x2[634] = {
+        0xffu, 0xd8u, 0xffu, 0xe0u, 0x00u, 0x10u, 0x4au, 0x46u, 0x49u, 0x46u, 0x00u, 0x01u, 0x01u, 0x00u, 0x00u, 0x01u,
+        0x00u, 0x01u, 0x00u, 0x00u, 0xffu, 0xdbu, 0x00u, 0x43u, 0x00u, 0x02u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x02u,
+        0x01u, 0x01u, 0x01u, 0x02u, 0x02u, 0x02u, 0x02u, 0x02u, 0x04u, 0x03u, 0x02u, 0x02u, 0x02u, 0x02u, 0x05u, 0x04u,
+        0x04u, 0x03u, 0x04u, 0x06u, 0x05u, 0x06u, 0x06u, 0x06u, 0x05u, 0x06u, 0x06u, 0x06u, 0x07u, 0x09u, 0x08u, 0x06u,
+        0x07u, 0x09u, 0x07u, 0x06u, 0x06u, 0x08u, 0x0bu, 0x08u, 0x09u, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x06u, 0x08u,
+        0x0bu, 0x0cu, 0x0bu, 0x0au, 0x0cu, 0x09u, 0x0au, 0x0au, 0x0au, 0xffu, 0xdbu, 0x00u, 0x43u, 0x01u, 0x02u, 0x02u,
+        0x02u, 0x02u, 0x02u, 0x02u, 0x05u, 0x03u, 0x03u, 0x05u, 0x0au, 0x07u, 0x06u, 0x07u, 0x0au, 0x0au, 0x0au, 0x0au,
+        0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au,
+        0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au,
+        0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0x0au, 0xffu, 0xc0u,
+        0x00u, 0x11u, 0x08u, 0x00u, 0x02u, 0x00u, 0x02u, 0x03u, 0x01u, 0x22u, 0x00u, 0x02u, 0x11u, 0x01u, 0x03u, 0x11u,
+        0x01u, 0xffu, 0xc4u, 0x00u, 0x1fu, 0x00u, 0x00u, 0x01u, 0x05u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u, 0x09u,
+        0x0au, 0x0bu, 0xffu, 0xc4u, 0x00u, 0xb5u, 0x10u, 0x00u, 0x02u, 0x01u, 0x03u, 0x03u, 0x02u, 0x04u, 0x03u, 0x05u,
+        0x05u, 0x04u, 0x04u, 0x00u, 0x00u, 0x01u, 0x7du, 0x01u, 0x02u, 0x03u, 0x00u, 0x04u, 0x11u, 0x05u, 0x12u, 0x21u,
+        0x31u, 0x41u, 0x06u, 0x13u, 0x51u, 0x61u, 0x07u, 0x22u, 0x71u, 0x14u, 0x32u, 0x81u, 0x91u, 0xa1u, 0x08u, 0x23u,
+        0x42u, 0xb1u, 0xc1u, 0x15u, 0x52u, 0xd1u, 0xf0u, 0x24u, 0x33u, 0x62u, 0x72u, 0x82u, 0x09u, 0x0au, 0x16u, 0x17u,
+        0x18u, 0x19u, 0x1au, 0x25u, 0x26u, 0x27u, 0x28u, 0x29u, 0x2au, 0x34u, 0x35u, 0x36u, 0x37u, 0x38u, 0x39u, 0x3au,
+        0x43u, 0x44u, 0x45u, 0x46u, 0x47u, 0x48u, 0x49u, 0x4au, 0x53u, 0x54u, 0x55u, 0x56u, 0x57u, 0x58u, 0x59u, 0x5au,
+        0x63u, 0x64u, 0x65u, 0x66u, 0x67u, 0x68u, 0x69u, 0x6au, 0x73u, 0x74u, 0x75u, 0x76u, 0x77u, 0x78u, 0x79u, 0x7au,
+        0x83u, 0x84u, 0x85u, 0x86u, 0x87u, 0x88u, 0x89u, 0x8au, 0x92u, 0x93u, 0x94u, 0x95u, 0x96u, 0x97u, 0x98u, 0x99u,
+        0x9au, 0xa2u, 0xa3u, 0xa4u, 0xa5u, 0xa6u, 0xa7u, 0xa8u, 0xa9u, 0xaau, 0xb2u, 0xb3u, 0xb4u, 0xb5u, 0xb6u, 0xb7u,
+        0xb8u, 0xb9u, 0xbau, 0xc2u, 0xc3u, 0xc4u, 0xc5u, 0xc6u, 0xc7u, 0xc8u, 0xc9u, 0xcau, 0xd2u, 0xd3u, 0xd4u, 0xd5u,
+        0xd6u, 0xd7u, 0xd8u, 0xd9u, 0xdau, 0xe1u, 0xe2u, 0xe3u, 0xe4u, 0xe5u, 0xe6u, 0xe7u, 0xe8u, 0xe9u, 0xeau, 0xf1u,
+        0xf2u, 0xf3u, 0xf4u, 0xf5u, 0xf6u, 0xf7u, 0xf8u, 0xf9u, 0xfau, 0xffu, 0xc4u, 0x00u, 0x1fu, 0x01u, 0x00u, 0x03u,
+        0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u,
+        0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u, 0x09u, 0x0au, 0x0bu, 0xffu, 0xc4u, 0x00u, 0xb5u, 0x11u, 0x00u,
+        0x02u, 0x01u, 0x02u, 0x04u, 0x04u, 0x03u, 0x04u, 0x07u, 0x05u, 0x04u, 0x04u, 0x00u, 0x01u, 0x02u, 0x77u, 0x00u,
+        0x01u, 0x02u, 0x03u, 0x11u, 0x04u, 0x05u, 0x21u, 0x31u, 0x06u, 0x12u, 0x41u, 0x51u, 0x07u, 0x61u, 0x71u, 0x13u,
+        0x22u, 0x32u, 0x81u, 0x08u, 0x14u, 0x42u, 0x91u, 0xa1u, 0xb1u, 0xc1u, 0x09u, 0x23u, 0x33u, 0x52u, 0xf0u, 0x15u,
+        0x62u, 0x72u, 0xd1u, 0x0au, 0x16u, 0x24u, 0x34u, 0xe1u, 0x25u, 0xf1u, 0x17u, 0x18u, 0x19u, 0x1au, 0x26u, 0x27u,
+        0x28u, 0x29u, 0x2au, 0x35u, 0x36u, 0x37u, 0x38u, 0x39u, 0x3au, 0x43u, 0x44u, 0x45u, 0x46u, 0x47u, 0x48u, 0x49u,
+        0x4au, 0x53u, 0x54u, 0x55u, 0x56u, 0x57u, 0x58u, 0x59u, 0x5au, 0x63u, 0x64u, 0x65u, 0x66u, 0x67u, 0x68u, 0x69u,
+        0x6au, 0x73u, 0x74u, 0x75u, 0x76u, 0x77u, 0x78u, 0x79u, 0x7au, 0x82u, 0x83u, 0x84u, 0x85u, 0x86u, 0x87u, 0x88u,
+        0x89u, 0x8au, 0x92u, 0x93u, 0x94u, 0x95u, 0x96u, 0x97u, 0x98u, 0x99u, 0x9au, 0xa2u, 0xa3u, 0xa4u, 0xa5u, 0xa6u,
+        0xa7u, 0xa8u, 0xa9u, 0xaau, 0xb2u, 0xb3u, 0xb4u, 0xb5u, 0xb6u, 0xb7u, 0xb8u, 0xb9u, 0xbau, 0xc2u, 0xc3u, 0xc4u,
+        0xc5u, 0xc6u, 0xc7u, 0xc8u, 0xc9u, 0xcau, 0xd2u, 0xd3u, 0xd4u, 0xd5u, 0xd6u, 0xd7u, 0xd8u, 0xd9u, 0xdau, 0xe2u,
+        0xe3u, 0xe4u, 0xe5u, 0xe6u, 0xe7u, 0xe8u, 0xe9u, 0xeau, 0xf2u, 0xf3u, 0xf4u, 0xf5u, 0xf6u, 0xf7u, 0xf8u, 0xf9u,
+        0xfau, 0xffu, 0xdau, 0x00u, 0x0cu, 0x03u, 0x01u, 0x00u, 0x02u, 0x11u, 0x03u, 0x11u, 0x00u, 0x3fu, 0x00u, 0xf2u,
+        0xfau, 0x28u, 0xa2u, 0xbfu, 0xb8u, 0x0fu, 0xe2u, 0x33u, 0xffu, 0xd9u,
+    };
+
+    rs_win_codec_ctx_t *codec = nullptr;
+    P3_ASSERT(rs_win_codec_create(&codec) == PROVEN_OK);
+    P3_ASSERT(codec != nullptr);
+
+    uint8_t bgra[16] = { 0 };
+    P3_ASSERT(rs_win_decode_jpeg(
+        codec, (proven_mem_view_t){ .ptr = k_jpeg_2x2, .size = sizeof(k_jpeg_2x2) },
+        2u, 2u, bgra, sizeof(bgra)) == PROVEN_OK);
+    /* B (~0xd0) > G (~0x80) > R (~0x20), alpha = 0xff */
+    P3_ASSERT(bgra[0] > 180u && bgra[1] > 100u && bgra[1] < 160u && bgra[2] < 60u && bgra[3] == 255u);
+
+    /* Dimension mismatch rejected by WIC GetSize */
+    uint8_t bgra64[64] = { 0 };
+    P3_ASSERT(rs_win_decode_jpeg(
+        codec, (proven_mem_view_t){ .ptr = k_jpeg_2x2, .size = sizeof(k_jpeg_2x2) },
+        4u, 4u, bgra64, sizeof(bgra64)) == PROVEN_ERR_INVALID_FORMAT);
+
+    rs_win_codec_destroy(codec);
+    return 0;
+}
+#endif
+
+int test_p3_run_all(void) {
+    if (test_inputs_wire_scancodes_and_tracker() != 0) return 1;
+    if (test_cursor_decode_cache_and_bounds() != 0) return 1;
+    if (test_profiles_roundtrip_and_privacy() != 0) return 1;
+#ifdef _WIN32
+    if (test_win_wic_jpeg_decode() != 0) return 1;
+#endif
+    printf("rubraspice test_p3: all Inputs, Cursor, and Profiles tests passed\n");
+    return 0;
+}
+
+static int parse_env_file_p3(
+    char *host, size_t host_cap,
+    uint16_t *out_port,
+    char *pw, size_t pw_cap) {
+    FILE *f = fopen("secrets/spice-test.env", "rb");
+    if (!f) return 1;
+    host[0] = '\0';
+    pw[0] = '\0';
+    *out_port = 0;
+
+    char line[256];
+    while (fgets(line, (int)sizeof(line), f) != nullptr) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (strncmp(line, "SPICE_HOST=", 11) == 0) {
+            size_t vlen = strlen(line + 11);
+            if (vlen >= host_cap) { fclose(f); return 1; }
+            memcpy(host, line + 11, vlen + 1u);
+        } else if (strncmp(line, "SPICE_PORT=", 11) == 0) {
+            long p = strtol(line + 11, nullptr, 10);
+            if (p > 0 && p <= 65535) *out_port = (uint16_t)p;
+        } else if (strncmp(line, "SPICE_PASSWORD=", 15) == 0) {
+            size_t vlen = strlen(line + 15);
+            if (vlen >= pw_cap) { fclose(f); return 1; }
+            memcpy(pw, line + 15, vlen + 1u);
+        }
+    }
+    fclose(f);
+    return (host[0] != '\0' && *out_port != 0 && pw[0] != '\0') ? 0 : 1;
+}
+
+int test_p3_run_live_soak(void) {
+    char host[128];
+    char pw[128];
+    uint16_t port = 0;
+    if (parse_env_file_p3(host, sizeof(host), &port, pw, sizeof(pw)) != 0) {
+        fprintf(stderr, "live-soak: failed to read secrets/spice-test.env\n");
+        return 1;
+    }
+
+    proven_allocator_t alloc = proven_heap_allocator();
+    rs_spice_connect_options_t opt_main = {
+        .host = proven_u8str_view_from_cstr(host),
+        .port = port,
+        .password = proven_u8str_view_from_cstr(pw),
+        .connection_id = 0u,
+        .channel_type = RS_SPICE_CH_MAIN,
+        .channel_id = 0u,
+        .timeout_ms = 5000u,
+        .use_tls = false,
+        .allow_insecure_plaintext = true,
+    };
+
+    rs_spice_channel_t main_ch = { 0 };
+    rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_main, &main_ch, &lerr) == PROVEN_OK);
+
+    rs_spice_main_init_t minit = { 0 };
+    proven_net_deadline_t dl = proven_net_deadline_in(5000);
+    for (int step = 0; step < 16; ++step) {
+        rs_spice_msg_hdr_t hdr;
+        proven_mem_t body;
+        P3_ASSERT(rs_spice_channel_read_msg(&main_ch, alloc, dl, &hdr, &body) == PROVEN_OK);
+        bool handled = false;
+        P3_ASSERT(rs_spice_channel_handle_common(
+            &main_ch, &hdr, proven_mem_view_from_owned(body), dl, &handled) == PROVEN_OK);
+        if (!handled && hdr.type == RS_SPICE_MSG_MAIN_INIT) {
+            P3_ASSERT(rs_spice_parse_main_init(proven_mem_view_from_owned(body), &minit) == PROVEN_OK);
+            if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+            break;
+        }
+        if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+    }
+    P3_ASSERT(minit.session_id != 0u);
+
+    rs_spice_connect_options_t opt_disp = opt_main;
+    opt_disp.connection_id = minit.session_id;
+    opt_disp.channel_type = RS_SPICE_CH_DISPLAY;
+    opt_disp.channel_caps = (1u << RS_SPICE_DISPLAY_CAP_LZ4_COMPRESSION)
+                          | (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION);
+    rs_spice_channel_t disp_ch = { 0 };
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_disp, &disp_ch, &lerr) == PROVEN_OK);
+
+    rs_spice_connect_options_t opt_cur = opt_main;
+    opt_cur.connection_id = minit.session_id;
+    opt_cur.channel_type = RS_SPICE_CH_CURSOR;
+    rs_spice_channel_t cur_ch = { 0 };
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_cur, &cur_ch, &lerr) == PROVEN_OK);
+
+    rs_spice_connect_options_t opt_inp = opt_main;
+    opt_inp.connection_id = minit.session_id;
+    opt_inp.channel_type = RS_SPICE_CH_INPUTS;
+    rs_spice_channel_t inp_ch = { 0 };
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_inp, &inp_ch, &lerr) == PROVEN_OK);
+
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw, .size = sizeof(pw) });
+
+    proven_net_deadline_t disp_dl = proven_net_deadline_in(4000);
+    if ((disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION)) != 0u) {
+        P3_ASSERT(rs_spice_display_send_preferred_compression(
+            &disp_ch, RS_SPICE_IMAGE_COMPRESSION_LZ, disp_dl) == PROVEN_OK);
+    }
+    P3_ASSERT(rs_spice_display_send_init(
+        &disp_ch, 0u, 16u * 1024u * 1024u, 0u, 8u * 1024u * 1024u, disp_dl) == PROVEN_OK);
+
+    rs_display_state_t disp;
+    rs_display_init(&disp, alloc, 64u * 1024u * 1024u);
+    rs_cursor_state_t cursor;
+    rs_cursor_init(&cursor, alloc);
+    rs_inputs_state_t inputs;
+    rs_inputs_state_init(&inputs);
+
+    uint64_t main_msgs = 0u, disp_msgs = 0u, cur_msgs = 0u, inp_msgs = 0u;
+    int soak_ok = 0;
+
+    /* ~8 seconds multi-channel polling soak (each cycle <= 80ms across the 4 channels) */
+    for (int iter = 0; iter < 200; ++iter) {
+        rs_spice_msg_hdr_t hdr;
+        proven_mem_t body;
+        proven_err_t err;
+
+        for (int burst = 0; burst < 8; ++burst) {
+            err = rs_spice_channel_poll_msg(&disp_ch, alloc, 10u, 4000u, &hdr, &body);
+            if (err == PROVEN_ERR_TIMEOUT) break;
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak disp poll err=%d\n", (int)err); soak_ok = 1; goto done; }
+            ++disp_msgs;
+            bool handled = false;
+            err = rs_spice_channel_handle_common(
+                &disp_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(4000), &handled);
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak disp common err=%d\n", (int)err); if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr); soak_ok = 1; goto done; }
+            if (!handled) {
+                err = rs_display_handle_msg(&disp, hdr.type, proven_mem_view_from_owned(body));
+                if (!proven_is_ok(err)) {
+                    fprintf(stderr, "live-soak disp error=%d msg_type=%u size=%u\n",
+                            (int)err, (unsigned)hdr.type, (unsigned)hdr.size);
+                    if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+                    soak_ok = 1;
+                    goto done;
+                }
+            }
+            if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+        }
+
+        for (int burst = 0; burst < 4; ++burst) {
+            err = rs_spice_channel_poll_msg(&cur_ch, alloc, 10u, 2000u, &hdr, &body);
+            if (err == PROVEN_ERR_TIMEOUT) break;
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak cur poll err=%d\n", (int)err); soak_ok = 1; goto done; }
+            ++cur_msgs;
+            bool handled = false;
+            err = rs_spice_channel_handle_common(
+                &cur_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak cur common err=%d\n", (int)err); if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr); soak_ok = 1; goto done; }
+            if (!handled) {
+                err = rs_cursor_handle_msg(&cursor, hdr.type, proven_mem_view_from_owned(body));
+                if (!proven_is_ok(err)) {
+                    fprintf(stderr, "live-soak cursor error=%d msg_type=%u size=%u head=",
+                            (int)err, (unsigned)hdr.type, (unsigned)hdr.size);
+                    size_t n = body.size < 48u ? body.size : 48u;
+                    for (size_t di = 0u; di < n; ++di) fprintf(stderr, "%02x", body.ptr[di]);
+                    fprintf(stderr, "\n");
+                    if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+                    soak_ok = 1;
+                    goto done;
+                }
+            }
+            if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+        }
+
+        for (int burst = 0; burst < 4; ++burst) {
+            err = rs_spice_channel_poll_msg(&inp_ch, alloc, 10u, 2000u, &hdr, &body);
+            if (err == PROVEN_ERR_TIMEOUT) break;
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak inp poll err=%d\n", (int)err); soak_ok = 1; goto done; }
+            ++inp_msgs;
+            bool handled = false;
+            err = rs_spice_channel_handle_common(
+                &inp_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak inp common err=%d\n", (int)err); if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr); soak_ok = 1; goto done; }
+            if (!handled) {
+                err = rs_inputs_handle_msg(&inputs, hdr.type, proven_mem_view_from_owned(body));
+                if (!proven_is_ok(err)) {
+                    fprintf(stderr, "live-soak inp handle err=%d type=%u size=%u\n", (int)err, (unsigned)hdr.type, (unsigned)hdr.size);
+                    if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+                    soak_ok = 1;
+                    goto done;
+                }
+            }
+            if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+        }
+
+        err = rs_spice_channel_poll_msg(&main_ch, alloc, 10u, 2000u, &hdr, &body);
+        if (err != PROVEN_ERR_TIMEOUT) {
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak main poll err=%d\n", (int)err); soak_ok = 1; goto done; }
+            ++main_msgs;
+            bool handled = false;
+            err = rs_spice_channel_handle_common(
+                &main_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
+            if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak main common err=%d\n", (int)err); soak_ok = 1; goto done; }
+        }
+    }
+
+done:
+    rs_display_stats_t dstats = disp.stats;
+    int disp_marked_snap = disp.marked ? 1 : 0;
+    int inp_init_snap = inputs.initialized ? 1 : 0;
+    uint64_t cursor_gen_snap = cursor.generation;
+    rs_cursor_destroy(&cursor);
+    rs_display_destroy(&disp);
+    rs_spice_channel_close(&inp_ch);
+    rs_spice_channel_close(&cur_ch);
+    rs_spice_channel_close(&disp_ch);
+    rs_spice_channel_close(&main_ch);
+
+    printf("live-soak summary: main=%llu disp=%llu cur=%llu inp=%llu surf=%llu draw=%llu marked=%d inp_init=%d cursor_gen=%llu\n",
+           (unsigned long long)main_msgs, (unsigned long long)disp_msgs,
+           (unsigned long long)cur_msgs, (unsigned long long)inp_msgs,
+           (unsigned long long)dstats.surface_creates,
+           (unsigned long long)dstats.draw_copy,
+           disp_marked_snap, inp_init_snap,
+           (unsigned long long)cursor_gen_snap);
+    if (soak_ok != 0) return 1;
+    P3_ASSERT(disp_marked_snap);
+    P3_ASSERT(inp_init_snap);
+    return 0;
+}

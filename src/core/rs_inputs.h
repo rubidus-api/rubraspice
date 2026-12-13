@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef RUBRASPICE_INPUTS_H
+#define RUBRASPICE_INPUTS_H
+
+#include "rs_spice_conn.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    RS_SPICE_MOD_SCROLL_LOCK = (1u << 0),
+    RS_SPICE_MOD_NUM_LOCK = (1u << 1),
+    RS_SPICE_MOD_CAPS_LOCK = (1u << 2),
+};
+
+enum {
+    RS_SPICE_MOUSE_BUTTON_INVALID = 0,
+    RS_SPICE_MOUSE_BUTTON_LEFT = 1,
+    RS_SPICE_MOUSE_BUTTON_MIDDLE = 2,
+    RS_SPICE_MOUSE_BUTTON_RIGHT = 3,
+    RS_SPICE_MOUSE_BUTTON_UP = 4,
+    RS_SPICE_MOUSE_BUTTON_DOWN = 5,
+    RS_SPICE_MOUSE_BUTTON_SIDE = 6,
+    RS_SPICE_MOUSE_BUTTON_EXTRA = 7,
+};
+
+enum {
+    RS_SPICE_MOUSE_BUTTON_MASK_LEFT = (1u << 0),
+    RS_SPICE_MOUSE_BUTTON_MASK_MIDDLE = (1u << 1),
+    RS_SPICE_MOUSE_BUTTON_MASK_RIGHT = (1u << 2),
+    RS_SPICE_MOUSE_BUTTON_MASK_UP = (1u << 3),
+    RS_SPICE_MOUSE_BUTTON_MASK_DOWN = (1u << 4),
+};
+
+typedef struct {
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+} rs_rect_i32_t;
+
+typedef struct {
+    bool     initialized;
+    uint32_t server_modifiers;
+    uint32_t motions_in_flight;
+} rs_inputs_state_t;
+
+typedef struct {
+    uint64_t normal_bits[4];
+    uint64_t ext_bits[4];
+    uint32_t mouse_buttons_mask;
+} rs_input_tracker_t;
+
+void rs_inputs_state_init(rs_inputs_state_t *st);
+proven_err_t rs_inputs_handle_msg(
+    rs_inputs_state_t *st,
+    uint16_t msg_type,
+    proven_mem_view_t body);
+
+uint32_t rs_xt_make_to_break(uint32_t make_scancode);
+uint32_t rs_win_lparam_to_xt_scancode(uint32_t vk, uint32_t lparam);
+
+void rs_inputs_encode_key_down(uint32_t make_scancode, uint8_t out4[4]);
+void rs_inputs_encode_key_up(uint32_t make_scancode, uint8_t out4[4]);
+void rs_inputs_encode_key_modifiers(uint32_t modifiers, uint8_t out4[4]);
+void rs_inputs_encode_mouse_motion(int32_t dx, int32_t dy, uint32_t buttons, uint8_t out12[12]);
+void rs_inputs_encode_mouse_position(
+    uint32_t x,
+    uint32_t y,
+    uint32_t buttons,
+    uint8_t display_id,
+    uint8_t out13[13]);
+void rs_inputs_encode_mouse_button(uint8_t button, uint32_t buttons, uint8_t out5[5]);
+
+proven_err_t rs_inputs_send_key_down(
+    rs_spice_channel_t *ch,
+    uint32_t make_scancode,
+    proven_net_deadline_t until);
+proven_err_t rs_inputs_send_key_up(
+    rs_spice_channel_t *ch,
+    uint32_t make_scancode,
+    proven_net_deadline_t until);
+proven_err_t rs_inputs_send_key_modifiers(
+    rs_spice_channel_t *ch,
+    uint32_t modifiers,
+    proven_net_deadline_t until);
+proven_err_t rs_inputs_send_mouse_motion(
+    rs_spice_channel_t *ch,
+    int32_t dx,
+    int32_t dy,
+    uint32_t buttons,
+    proven_net_deadline_t until);
+proven_err_t rs_inputs_send_mouse_position(
+    rs_spice_channel_t *ch,
+    uint32_t x,
+    uint32_t y,
+    uint32_t buttons,
+    uint8_t display_id,
+    proven_net_deadline_t until);
+proven_err_t rs_inputs_send_mouse_press(
+    rs_spice_channel_t *ch,
+    uint8_t button,
+    uint32_t buttons,
+    proven_net_deadline_t until);
+proven_err_t rs_inputs_send_mouse_release(
+    rs_spice_channel_t *ch,
+    uint8_t button,
+    uint32_t buttons,
+    proven_net_deadline_t until);
+proven_err_t rs_inputs_send_ctrl_alt_del(
+    rs_spice_channel_t *ch,
+    proven_net_deadline_t until);
+
+void rs_input_tracker_init(rs_input_tracker_t *t);
+void rs_input_tracker_on_key(rs_input_tracker_t *t, uint32_t make_scancode, bool down);
+void rs_input_tracker_on_mouse_button(rs_input_tracker_t *t, uint8_t button, bool down);
+size_t rs_input_tracker_drain(
+    rs_input_tracker_t *t,
+    uint32_t *out_scancodes,
+    size_t max_scancodes,
+    uint32_t *out_buttons_mask);
+proven_err_t rs_input_tracker_release_all(
+    rs_input_tracker_t *t,
+    rs_spice_channel_t *ch,
+    proven_net_deadline_t until);
+
+rs_rect_i32_t rs_compute_fit_rect(
+    int32_t client_w,
+    int32_t client_h,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t top_inset);
+bool rs_map_client_to_guest(
+    int32_t cx,
+    int32_t cy,
+    rs_rect_i32_t fit,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    uint32_t *out_gx,
+    uint32_t *out_gy);
+
+#endif /* RUBRASPICE_INPUTS_H */

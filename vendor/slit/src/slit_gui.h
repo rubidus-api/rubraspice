@@ -1,0 +1,116 @@
+/* SlitGUI: a minimal Win32 UI library. The public header of the core (RFC-0001, RFC-0002).
+ *
+ * A window is a flow of equal-height boxes that wrap by width, with breaks and fills; text is
+ * typed only in the edit area at the bottom. Create your own HWND and WndProc and bind SlitGUI
+ * with slit_gui_attach + slit_gui_handle_msg to mix freely with standard WinAPI, or use
+ * slit_gui_create as a convenience helper for standalone panels, popups, and overlays.
+ * One thread: call everything on the window's thread. */
+#ifndef SLIT_GUI_H
+#define SLIT_GUI_H
+#include <windows.h>
+#include <stdbool.h>
+
+typedef struct slit_gui_win slit_gui_win;
+typedef enum { SLIT_GUI_PANEL, SLIT_GUI_POPUP, SLIT_GUI_OVERLAY } slit_gui_kind;
+typedef enum { SLIT_GUI_OK, SLIT_GUI_E_ARG, SLIT_GUI_E_THREAD, SLIT_GUI_E_STATE,
+               SLIT_GUI_E_FULL, SLIT_GUI_E_SYSTEM } slit_gui_status;
+
+/* What a box does. NONE is text: a label, a heading, a note. */
+typedef enum { SLIT_GUI_B_NONE, SLIT_GUI_B_PRESS, SLIT_GUI_B_TOGGLE, SLIT_GUI_B_PICK,
+               SLIT_GUI_B_RANGE, SLIT_GUI_B_EDIT } slit_gui_behaviour;
+enum { SLIT_GUI_RADIO, SLIT_GUI_CHOICE, SLIT_GUI_TAB };                       /* PICK's form */
+enum { SLIT_GUI_NORMAL, SLIT_GUI_MUTED, SLIT_GUI_HEADING, SLIT_GUI_ERROR, SLIT_GUI_KEY,
+       SLIT_GUI_BOLD = 0x10 };                                                /* style */
+enum { SLIT_GUI_DISABLED = 1, SLIT_GUI_DEFAULT = 2, SLIT_GUI_CANCEL = 4,      /* box flags */
+       SLIT_GUI_MULTILINE = 8, SLIT_GUI_SWATCH = 16 };
+
+typedef struct slit_gui_box {
+    int id, index;                  /* identity across rebuilds; plain text may leave both 0 */
+    const wchar_t *text; int len;   /* len -1: up to the terminating 0 */
+    int behaviour;                  /* slit_gui_behaviour */
+    int form;                       /* PICK: RADIO, CHOICE or TAB */
+    int style;                      /* NORMAL MUTED HEADING ERROR KEY, | BOLD */
+    unsigned flags;                 /* DISABLED DEFAULT CANCEL MULTILINE SWATCH */
+    COLORREF swatch;                /* the fill with SWATCH; the text turns black or white */
+    int value, min, max, step;      /* TOGGLE, RADIO, TAB: 0 or 1; CHOICE: min..max; RANGE */
+    int group;                      /* RADIO and TAB: one chosen per group */
+    const wchar_t *const *choices;  /* CHOICE: the texts of min..max */
+    wchar_t *buf; int cap;          /* EDIT: the program's buffer, 0-terminated */
+    int width;                      /* DIPs; 0: the text's width. Fixed widths make columns */
+} slit_gui_box;
+
+typedef struct slit_gui_event {
+    int id, index;
+    int kind;                       /* the box's behaviour */
+    int value;                      /* TOGGLE, PICK, RANGE: the new value */
+    const wchar_t *text;            /* EDIT: the buffer after commit */
+} slit_gui_event;
+
+enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, SLIT_GUI_TOUCH = 8 };
+typedef struct slit_gui_desc {
+    slit_gui_kind kind;
+    const wchar_t *title;
+    void (*describe)(slit_gui_win *w, void *user);                          /* puts boxes only */
+    bool (*on_event)(slit_gui_win *w, const slit_gui_event *e, void *user); /* true: describe again */
+    void (*on_close)(slit_gui_win *w, void *user);
+    void *user;
+    HWND owner;
+    unsigned flags;
+    int font_dip;                   /* 0: 12 DIPs (9 pt) */
+    int width_dip, height_dip;      /* client area; 0: 360 x 240 for PANEL, fit for POPUP/OVERLAY */
+    int max_boxes, text_units;      /* the arena; 0: 128 boxes, 4096 UTF-16 units of text */
+    int edit_lines, multi_lines;    /* the edit area; 0, 0: one line, six for a MULTILINE box */
+} slit_gui_desc;
+
+/* ---- windows ---- */
+slit_gui_status slit_gui_attach(HWND hwnd, const slit_gui_desc *d, slit_gui_win **out); /* bind to caller HWND (GWLP_USERDATA untouched) */
+bool            slit_gui_handle_msg(slit_gui_win *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *out);
+slit_gui_status slit_gui_detach(slit_gui_win *w);
+slit_gui_status slit_gui_create(const slit_gui_desc *d, slit_gui_win **out);   /* convenience wrapper: PANEL shown; POPUP/OVERLAY hidden */
+slit_gui_status slit_gui_show_at(slit_gui_win *w, RECT anchor); /* screen pixels (D11); POPUP/OVERLAY */
+slit_gui_status slit_gui_show(slit_gui_win *w);
+slit_gui_status slit_gui_hide(slit_gui_win *w);
+bool            slit_gui_visible(const slit_gui_win *w);
+slit_gui_status slit_gui_close(slit_gui_win *w);       /* on_close runs; w is gone after */
+slit_gui_status slit_gui_invalidate(slit_gui_win *w);  /* state changed elsewhere: describe again */
+slit_gui_status slit_gui_set_status(slit_gui_win *w, const wchar_t *text);   /* the idle edit line */
+slit_gui_status slit_gui_edit_open(slit_gui_win *w, int id, int index);      /* as a click on it */
+HWND slit_gui_hwnd(const slit_gui_win *w);
+int  slit_gui_px(const slit_gui_win *w, int dip);      /* the one DIP conversion (D11) */
+
+/* ---- inside describe ---- */
+slit_gui_status slit_gui_put(slit_gui_win *w, const slit_gui_box *b);   /* copies b and its text */
+slit_gui_status slit_gui_break(slit_gui_win *w);       /* ends the line */
+slit_gui_status slit_gui_fill(slit_gui_win *w);        /* takes the rest of the line */
+
+/* One-line conveniences, each a single put. */
+static inline slit_gui_status slit_gui_text(slit_gui_win *w, const wchar_t *text, int style) {
+    slit_gui_box b = { .text = text, .len = -1, .style = style }; return slit_gui_put(w, &b);
+}
+static inline slit_gui_status slit_gui_button(slit_gui_win *w, int id, const wchar_t *label, unsigned flags) {
+    slit_gui_box b = { .id = id, .text = label, .len = -1, .behaviour = SLIT_GUI_B_PRESS, .flags = flags }; return slit_gui_put(w, &b);
+}
+static inline slit_gui_status slit_gui_check(slit_gui_win *w, int id, const wchar_t *label, bool on) {
+    slit_gui_box b = { .id = id, .text = label, .len = -1, .behaviour = SLIT_GUI_B_TOGGLE, .value = on }; return slit_gui_put(w, &b);
+}
+static inline slit_gui_status slit_gui_radio(slit_gui_win *w, int id, int group, const wchar_t *label, bool on) {
+    slit_gui_box b = { .id = id, .text = label, .len = -1, .behaviour = SLIT_GUI_B_PICK, .form = SLIT_GUI_RADIO, .group = group, .value = on };
+    return slit_gui_put(w, &b);
+}
+static inline slit_gui_status slit_gui_tab(slit_gui_win *w, int id, int group, const wchar_t *label, bool on) {
+    slit_gui_box b = { .id = id, .text = label, .len = -1, .behaviour = SLIT_GUI_B_PICK, .form = SLIT_GUI_TAB, .group = group, .value = on };
+    return slit_gui_put(w, &b);
+}
+static inline slit_gui_status slit_gui_choice(slit_gui_win *w, int id, const wchar_t *const *choices, int n, int value) {
+    slit_gui_box b = { .id = id, .behaviour = SLIT_GUI_B_PICK, .form = SLIT_GUI_CHOICE, .choices = choices, .max = n - 1, .value = value };
+    return slit_gui_put(w, &b);
+}
+static inline slit_gui_status slit_gui_range(slit_gui_win *w, int id, int value, int lo, int hi, int step) {
+    slit_gui_box b = { .id = id, .behaviour = SLIT_GUI_B_RANGE, .value = value, .min = lo, .max = hi, .step = step };
+    return slit_gui_put(w, &b);
+}
+static inline slit_gui_status slit_gui_edit(slit_gui_win *w, int id, wchar_t *buf, int cap, unsigned flags) {
+    slit_gui_box b = { .id = id, .behaviour = SLIT_GUI_B_EDIT, .buf = buf, .cap = cap, .flags = flags }; return slit_gui_put(w, &b);
+}
+
+#endif

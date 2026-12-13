@@ -2,6 +2,8 @@
 
 인증이 완료되면 접속 목록 창이 숨겨지고 Per-Monitor v2 DPI를 인식하는 Win32 GDI(`StretchDIBits`) 뷰어 창이 열립니다.
 
+![상단 SlitGUI 툴바 아래에 원격 데스크톱 화면을 렌더링한 RubraSpice 뷰어 창](../../../../screenshots/viewer-toolbar.png)
+
 ## 상단 툴바
 
 뷰어 창 상단에는 `slit_gui_lib` 기반 자식 툴바가 배치됩니다:

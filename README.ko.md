@@ -4,6 +4,8 @@
 
 [`proven_c_lib`](vendor/proven/VENDORED.md), [`slit_gui_lib`](vendor/slit/VENDORED.md), 그리고 직접적인 Win32/WinAPI만으로 구현한 ISO C23 네이티브 Windows x64 SPICE 클라이언트입니다.
 
+![RubraSpice 뷰어와 상단 플로팅 툴바](screenshots/viewer-toolbar.png)
+
 ## 주요 특징
 
 - **가벼운 네이티브 바이너리**: GTK, GLib, GStreamer, `spice-client-glib` 의존성 없이 정적 링크된 Windows x64 실행 파일(`rubraspice.exe`)로 동작합니다.
@@ -14,6 +16,8 @@
 ## 다운로드 및 사용 방법
 
 [GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 `rubraspice-0.0.1-win-x64.zip`을 받아 압축을 풀고 `rubraspice.exe`를 실행하세요.
+
+![RubraSpice 접속 목록 창](screenshots/connections-panel.png)
 
 1. **Connections** 창에서 SPICE 서버 정보(`Host`, `Port`, `Verify TLS`, 선택적 `CA PEM`)를 입력하거나 저장된 프로필을 선택한 뒤 필요하면 **Save Profile**로 저장합니다.
 2. **Connect**를 누르고 마스킹된 대화상자에 SPICE 티켓 비밀번호를 입력합니다(비밀번호가 없으면 빈 칸).

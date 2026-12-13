@@ -4,6 +4,8 @@
 
 Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib`](vendor/proven/VENDORED.md), [`slit_gui_lib`](vendor/slit/VENDORED.md), and direct Win32/WinAPI.
 
+![RubraSpice viewer and floating top toolbar](screenshots/viewer-toolbar.png)
+
 ## Features
 
 - **Minimal native footprint**: Static Windows x64 binary (`rubraspice.exe`) with zero GTK, GLib, GStreamer, or `spice-client-glib` dependencies.
@@ -14,6 +16,8 @@ Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib
 ## Download & Usage
 
 Download `rubraspice-0.0.1-win-x64.zip` from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest), extract it, and launch `rubraspice.exe`.
+
+![RubraSpice Connections panel](screenshots/connections-panel.png)
 
 1. Enter or select a SPICE endpoint in the **Connections** panel (`Host`, `Port`, `Verify TLS`, optional `CA PEM`) and optionally click **Save Profile**.
 2. Click **Connect** and enter the SPICE ticket password (or leave blank if unpassworded).

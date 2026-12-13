@@ -319,7 +319,7 @@ static bool rs_prompt_password_modal(
 static rs_rect_i32_t rs_viewer_target_rect(const rs_viewer_win_t *vw, int cw, int ch, uint32_t gw, uint32_t gh) {
     int top_inset = 0;
     if (vw->tb_pinned && vw->tb_slit != nullptr) {
-        top_inset = slit_gui_px(vw->tb_slit, 32);
+        top_inset = slit_gui_px(vw->tb_slit, 38);
     }
     if (!vw->fit_scale && gw > 0u && gh > 0u) {
         int avail_h = ch - top_inset;
@@ -337,7 +337,7 @@ static void rs_viewer_layout_toolbar(rs_viewer_win_t *vw) {
     RECT cr;
     GetClientRect(vw->hwnd, &cr);
     int cw = cr.right - cr.left;
-    int tb_h = slit_gui_px(vw->tb_slit, 32);
+    int tb_h = slit_gui_px(vw->tb_slit, 38);
     if (vw->tb_pinned) {
         SetWindowPos(
             vw->tb_hwnd, HWND_TOP, 0, 0, cw, tb_h,
@@ -625,7 +625,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 ScreenToClient(hwnd, &pt);
                 RECT cr;
                 GetClientRect(hwnd, &cr);
-                int tb_h = slit_gui_px(vw->tb_slit, 32);
+                int tb_h = slit_gui_px(vw->tb_slit, 38);
                 if (pt.x < 0 || pt.x > cr.right || pt.y < 0 || pt.y > tb_h + 16) {
                     vw->tb_floating_vis = false;
                     rs_viewer_layout_toolbar(vw);
@@ -800,9 +800,20 @@ static bool rs_win_viewer_open(
     _snwprintf(title, 128u, L"RubraSpice \u2014 %ls", wname);
     title[127] = L'\0';
 
+    int vx = CW_USEDEFAULT, vy = CW_USEDEFAULT, vw_w = 1040, vw_h = 680;
+    RECT wa = { 0 };
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+        int aw = wa.right - wa.left;
+        int ah = wa.bottom - wa.top;
+        if (vw_w > aw - 40) vw_w = aw - 40;
+        if (vw_h > ah - 40) vw_h = ah - 40;
+        vx = wa.left + (aw - vw_w) / 2;
+        vy = wa.top + (ah - vw_h) / 2;
+    }
+
     vw->hwnd = CreateWindowExW(
         0, k_vcls, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
+        vx, vy, vw_w, vw_h,
         nullptr, nullptr, app->hinst, vw);
     if (vw->hwnd == nullptr) {
         app->alloc.free_fn(app->alloc.ctx, vw);
@@ -811,11 +822,11 @@ static bool rs_win_viewer_open(
 
     vw->tb_hwnd = CreateWindowExW(
         0, k_tcls, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        0, 0, 1280, 36, vw->hwnd, nullptr, app->hinst, nullptr);
+        0, 0, vw_w, 40, vw->hwnd, nullptr, app->hinst, nullptr);
     if (vw->tb_hwnd != nullptr) {
         SetWindowLongPtrW(vw->tb_hwnd, GWLP_USERDATA, (LONG_PTR)vw);
         slit_gui_desc tbd = {
-            .kind = SLIT_GUI_PANEL,
+            .kind = SLIT_GUI_POPUP,
             .describe = rs_tb_describe,
             .on_event = rs_tb_on_event,
             .user = vw,
@@ -1047,6 +1058,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
     if (slit_gui_create(&desc, &app.conn_win) != SLIT_GUI_OK || app.conn_win == nullptr) {
         return 1;
     }
+    SetWindowTextW(slit_gui_hwnd(app.conn_win), L"RubraSpice \u2014 Connections");
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

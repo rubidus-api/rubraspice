@@ -2,6 +2,8 @@
 
 Once authenticated, RubraSpice hides the Connections panel and opens a Per-Monitor v2 DPI-aware viewer window rendering the guest display via Win32 GDI (`StretchDIBits`).
 
+![RubraSpice viewer rendering a remote workstation desktop beneath the compact SlitGUI top toolbar](../../../../screenshots/viewer-toolbar.png)
+
 ## Top Toolbar
 
 An interactive `slit_gui_lib` child toolbar sits at the top edge of the viewer window:

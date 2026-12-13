@@ -12,6 +12,8 @@ RubraSpice is a standalone, statically linked Windows x64 SPICE client written i
 
 When launched, RubraSpice opens the **RubraSpice — Connections** window built with `slit_gui_lib`:
 
+![RubraSpice Connections panel showing saved profiles and editor dock](../../../../screenshots/connections-panel.png)
+
 1. Click **New** (or select an existing profile row) to edit connection fields at the bottom edit dock:
    - **Name**: Friendly label stored as the INI section header in `profiles.ini`.
    - **Host**: Hostname or IPv4/IPv6 address of the SPICE server.
@@ -25,3 +27,5 @@ When launched, RubraSpice opens the **RubraSpice — Connections** window built 
 
 - Type the SPICE ticket password into the masked **SPICE Authentication** dialog (or leave blank if the server does not require a password) and press **Enter** (`Connect`).
 - RubraSpice connects the Main, Display, Cursor, and Inputs channels using 1024-bit RSA-OAEP-SHA1 ticket encryption, then immediately scrubs both the temporary UTF-16 and UTF-8 password buffers from memory with `SecureZeroMemory` and `proven_mem_wipe`.
+
+![Masked SPICE password dialog over the Connections window](../../../../screenshots/password-modal.png)

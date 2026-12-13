@@ -120,6 +120,7 @@ proven_err_t rs_profiles_parse(rs_profile_list_t *list, proven_u8str_view_t text
 
     rs_profile_t cur = { 0 };
     bool has_active = false;
+    bool skip_settings = false;
 
     proven_u8str_view_split_t lines = proven_u8str_view_split(text, PROVEN_LIT("\n"));
     proven_u8str_view_t raw_line = { 0 };
@@ -139,12 +140,21 @@ proven_err_t rs_profiles_parse(rs_profile_list_t *list, proven_u8str_view_t text
             memset(&cur, 0, sizeof(cur));
             proven_u8str_view_t sec_name = proven_u8str_view_trim(
                 proven_u8str_view_slice(line, 1u, line.size - 2u));
+            if (proven_u8str_view_eq_ascii_ci(sec_name, PROVEN_LIT("settings")) != 0) {
+                has_active = false;
+                skip_settings = true;
+                continue;
+            }
+            skip_settings = false;
             proven_err_t err = rs_copy_view_cstr(cur.name, sizeof(cur.name), sec_name);
             if (!proven_is_ok(err)) return PROVEN_ERR_INVALID_FORMAT;
             has_active = true;
             continue;
         }
 
+        if (skip_settings) {
+            continue;
+        }
         if (!has_active) {
             return PROVEN_ERR_INVALID_FORMAT;
         }

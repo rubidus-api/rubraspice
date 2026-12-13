@@ -6,9 +6,9 @@ RubraSpice separates platform-independent C23 protocol logic from Win32 platform
 
 | Path | Role |
 |---|---|
-| `src/core/` | Portable ISO C23 SPICE core: RedLink, RSA-OAEP-SHA1, TLS/TCP framing (`rs_spice_conn`), Display state & pixmap cache (`rs_display`), Inputs/XT scancodes (`rs_inputs`), Cursor state (`rs_cursor`), and INI profiles (`rs_profiles`). Contains zero `<windows.h>`. |
+| `src/core/` | Portable ISO C23 SPICE core: RedLink, RSA-OAEP-SHA1, TLS/TCP framing & bandwidth meter (`rs_spice_conn`), Display state & pixmap cache (`rs_display`), Inputs/viewport scaling (`rs_inputs`), Cursor state (`rs_cursor`), INI profiles & global settings (`rs_profiles`, `rs_settings`), and `vdagent` framing (`rs_vdagent`). Contains zero `<windows.h>`. |
 | `src/codec/` | Codec routing (`rs_codec.h`) and clean-room MIT software decoders (`rs_img_bitmap.c`, `rs_img_lz.c`, `rs_img_quic.c`). |
-| `src/win/` | Direct Win32/WinAPI frontend: WIC & dynamic Media Foundation decoders (`win_codec.c`), thread-per-channel SPICE worker engine (`win_session.c`), timestamped multiline Log window (`win_log.c`), SlitGUI connection manager & viewer toolbar (`win_ui.c`), DPI entry (`win_main.c`). |
+| `src/win/` | Direct Win32/WinAPI frontend: WIC & dynamic Media Foundation decoders (`win_codec.c`), thread-per-channel + `vdagent` worker engine (`win_session.c`), **Messages & Log** (`win_log.c`), **Session Info** (`win_info.c`), **Res.** & **Settings** dialogs (`win_res_dlg.c`, `win_settings_dlg.c`), SlitGUI interface (`win_ui.c`), DPI entry (`win_main.c`). |
 | `vendor/proven/` | Vendored `proven_c_lib` `v0.136.0` (MIT): checked math, allocators, length-carried strings, deflate, crypto, sockets, and TLS. |
 | `vendor/slit/` | Vendored `slit_gui_lib` `v0.0.3` (`cbc1838`, MIT): lightweight text-span Win32 GDI UI engine (`SLIT_GUI_PANEL` and `SLIT_GUI_CHILD`). |
 | `tests/` | Unit tests, negative TLS verification tests, and optional live SPICE protocol checks (`--live-p1`, `--live-p2`, `--live-soak`). |

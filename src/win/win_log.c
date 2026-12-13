@@ -342,7 +342,7 @@ void rs_win_log_show(HINSTANCE hinst, HWND owner) {
         }
 
         g_log_hwnd = CreateWindowExW(
-            0, k_cls, L"RubraSpice \u2014 Log",
+            0, k_cls, L"RubraSpice \u2014 Messages & Log",
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             wx, wy, ww, wh,
             owner, nullptr, hinst, nullptr);

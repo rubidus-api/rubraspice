@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.0.4] - 2026-12-14
+
+### Added
+
+- SPICE `vdagent` protocol engine (`src/core/rs_vdagent.{h,c}`, `src/core/rs_spice_proto.h`): chunking/reassembly (`VDIChunkHeader` / `VDAgentMessage`), token-paced TX/RX flow control, bidirectional / one-way UTF-8 clipboard sync with guest line-ending conversion (`LF` / `CRLF`), file upload/download with traversal sanitization & cancellation, and forced guest resolution (`VD_AGENT_MONITORS_CONFIG`).
+- Global Settings (`src/core/rs_settings.{h,c}`, `src/win/win_settings_dlg.{h,c}`) persisted in the `[settings]` section of beside-executable `rubraspice.ini`, alongside saved profiles (`rs_config_parse` / `rs_config_format`).
+- Display Scaling Modes (`src/core/rs_inputs.{h,c}` `rs_compute_viewport_layout` / `rs_map_client_to_guest_viewport`): aspect-preserving `Fit`, `1:1` Pixel with Win32 scrollbars, `Stretch`, `Integer` (`1x/2x/3x` with `COLORONCOLOR`), and `Auto-Resize Guest`.
+- Resolution & Display modal dialog (`Res.`, `src/win/win_res_dlg.{h,c}`) providing scaling mode selection, resolution presets + custom `WxH` enforcement, fullscreen toggle, and quick access to `Ctrl+Alt+Del`, `Session Info`, `Messages`, and `Settings` (also exposed in the Viewer system menu).
+- Live Session Info window (`src/win/win_info.{h,c}`) and portable bandwidth meter (`rs_bw_meter_t` + `<stdatomic.h>` channel RX/TX byte counters in `src/core/rs_spice_conn.{h,c}`) displaying real-time RX/TX rates, cumulative bytes, per-channel breakdown, codec/draw/cache/surface counts, mouse mode, `vdagent` status, and active file transfer progress.
+- Native Windows `GetOpenFileNameW` dialogs for **Up** (file upload, plus `WM_DROPFILES` drag-and-drop), **Dn** (downloaded files browser), and **Browse...** (`CA PEM` picker in Connections panel).
+- Multi-line English tooltips over **Key** (*Passthrough Input (Ctrl+Alt+F12)*) and **Clip.** (*Clipboard Sync (vdagent)* live status).
+- P4/P5 test suite (`tests/test_p4.{h,c}`) including INI settings round-trip, all 5 scaling modes, `vdagent` codecs/chunking/sanitization, bandwidth meter, and P5 100x connect/disconnect soak under ASan+UBSan.
+
+### Changed
+
+- Streamlined the viewer top toolbar to 8 compact controls with zero inline status text: 4 checkboxes (**Pin**, **Fit**, **Key**, **Clip.**) and 4 buttons (**Disconnect**, **Res.**, **Up**, **Dn**), with font-measured tab-aligned widths for even ~4 px inter-control gaps and row-by-row mouse-wheel scrolling when wrapped.
+- Separated diagnostic output into the dedicated **Messages & Log** window (`src/win/win_log.c`, `log_auto_open_on_error = true` by default) and moved guest resolution display to the viewer window titlebar.
+
+### Fixed
+
+- Fixed child-toolbar `WM_KILLFOCUS` handling in `src/win/win_ui.c` so clicking toolbar controls (`Pin`, `Fit`, `Key`, `Clip.`, `Res.`) no longer drops active Passthrough Input capture.
+
 ## [0.0.3] - 2026-12-14
 
 ### Added

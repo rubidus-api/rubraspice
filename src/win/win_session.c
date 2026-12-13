@@ -10,15 +10,38 @@
 #include "rs_display.h"
 #include "rs_spice_conn.h"
 #include "rs_spice_proto.h"
+#include "rs_vdagent.h"
 #include "rs_wire.h"
 
 #include <stdio.h>
 #include <string.h>
 
 enum {
-    RS_WIN_INP_Q_CAP = 256u,
+    RS_WIN_INP_Q_CAP    = 256u,
     RS_WIN_CA_MAX_BYTES = (1024u * 1024u),
+    RS_WIN_AGENT_TX_CAP = 2048u,
+    RS_WIN_UPLOAD_Q_CAP = 16u,
+    RS_WIN_XFER_CHUNK   = 16384u,
+    RS_WIN_CLIP_MAX_BYTES = (2u * 1024u * 1024u),
+    RS_WIN_DL_MAX_BYTES = (2u * 1024u * 1024u * 1024ULL),
 };
+
+typedef struct {
+    uint8_t *bytes;
+    size_t   len;
+} rs_agent_chunk_node_t;
+
+typedef struct {
+    bool     active;
+    uint32_t id;
+    HANDLE   hf;
+    bool     waiting_start_ack;
+    uint64_t bytes_done;
+    uint64_t bytes_total;
+    char     filename[RS_PROFILE_CA_CAP];
+    wchar_t  full_path[1024];
+    uint64_t last_ui_notify_ms;
+} rs_xfer_state_t;
 
 struct rs_win_session {
     proven_allocator_t     alloc;
@@ -30,10 +53,12 @@ struct rs_win_session {
     volatile LONG          frame_pending;
     volatile LONG          cursor_pending;
     volatile LONG          abs_mouse;
+    uint64_t               start_tick_ms;
 
     CRITICAL_SECTION       state_lock;
     rs_win_session_phase_t phase;
     wchar_t                status_msg[384];
+    uint32_t               session_id;
 
     CRITICAL_SECTION       display_lock;
     rs_display_state_t     disp;
@@ -48,10 +73,50 @@ struct rs_win_session {
     size_t                 inp_head;
     size_t                 inp_count;
 
+    CRITICAL_SECTION       agent_lock;
+    rs_global_settings_t   settings;
+    bool                   agent_connected;
+    bool                   agent_started;
+    uint32_t               agent_server_tokens;
+    uint32_t               agent_client_tokens_pending;
+    uint32_t               agent_peer_caps;
+    bool                   have_peer_caps;
+    rs_vdagent_rx_t        agent_rx;
+    rs_agent_chunk_node_t *tx_q;
+    size_t                 tx_head;
+    size_t                 tx_count;
+
+    bool                   pending_mon_cfg;
+    uint32_t               pending_mon_w;
+    uint32_t               pending_mon_h;
+    uint32_t               last_forced_w;
+    uint32_t               last_forced_h;
+    uint32_t               forced_attempts;
+    uint64_t               last_forced_ms;
+
+    char                  *host_clip_utf8;
+    size_t                 host_clip_len;
+    bool                   host_clip_grab_pending;
+    char                  *guest_clip_utf8;
+    size_t                 guest_clip_len;
+
+    wchar_t                upload_q[RS_WIN_UPLOAD_Q_CAP][1024];
+    size_t                 upload_head;
+    size_t                 upload_count;
+    bool                   cancel_xfers_req;
+    uint32_t               next_xfer_id;
+    rs_xfer_state_t        up;
+    rs_xfer_state_t        dn;
+    rs_win_xfer_info_t     xfer_snap;
+
     rs_spice_channel_t     main_ch;
     rs_spice_channel_t     disp_ch;
     rs_spice_channel_t     cur_ch;
     rs_spice_channel_t     inp_ch;
+    volatile LONG          main_up;
+    volatile LONG          disp_up;
+    volatile LONG          cur_up;
+    volatile LONG          inp_up;
     bool                   has_cur;
     bool                   has_inp;
 
@@ -138,6 +203,537 @@ static bool rs_load_ca_file(
     return true;
 }
 
+/* ---- Agent TX chunk queue (must be called under s->agent_lock) ---- */
+typedef struct {
+    rs_win_session_t *s;
+} rs_chunk_push_ctx_t;
+
+static proven_err_t rs_agent_push_chunk_locked_cb(void *vctx, proven_mem_view_t chunk_frame) {
+    rs_chunk_push_ctx_t *ctx = (rs_chunk_push_ctx_t *)vctx;
+    rs_win_session_t *s = ctx->s;
+    if (s->tx_q == nullptr || s->tx_count >= RS_WIN_AGENT_TX_CAP) {
+        return PROVEN_ERR_OUT_OF_BOUNDS;
+    }
+    proven_result_mem_mut_t m = s->alloc.alloc_fn(s->alloc.ctx, chunk_frame.size, 8u);
+    if (!proven_is_ok(m.err)) return m.err;
+    memcpy(m.value.ptr, chunk_frame.ptr, chunk_frame.size);
+    size_t tail = (s->tx_head + s->tx_count) % RS_WIN_AGENT_TX_CAP;
+    s->tx_q[tail].bytes = m.value.ptr;
+    s->tx_q[tail].len = chunk_frame.size;
+    ++s->tx_count;
+    return PROVEN_OK;
+}
+
+static void rs_agent_queue_msg_locked(
+    rs_win_session_t *s,
+    uint32_t msg_type,
+    uint64_t opaque,
+    proven_mem_view_t payload) {
+    if (!s->agent_connected) return;
+    rs_chunk_push_ctx_t ctx = { .s = s };
+    (void)rs_vdagent_chunk_message(msg_type, opaque, payload, rs_agent_push_chunk_locked_cb, &ctx);
+}
+
+static uint32_t rs_client_agent_caps(const rs_global_settings_t *settings) {
+    uint32_t caps = 0u;
+    caps |= (1u << RS_VD_AGENT_CAP_MOUSE_STATE);
+    caps |= (1u << RS_VD_AGENT_CAP_MONITORS_CONFIG);
+    caps |= (1u << RS_VD_AGENT_CAP_REPLY);
+    caps |= (1u << RS_VD_AGENT_CAP_CLIPBOARD_BY_DEMAND);
+    caps |= (1u << RS_VD_AGENT_CAP_CLIPBOARD_SELECTION);
+    caps |= (1u << RS_VD_AGENT_CAP_SPARSE_MONITORS_CONFIG);
+    caps |= (1u << RS_VD_AGENT_CAP_CLIPBOARD_NO_RELEASE_ON_REGRAB);
+    if (settings != nullptr && !settings->file_xfer_enabled) {
+        caps |= (1u << RS_VD_AGENT_CAP_FILE_XFER_DISABLED);
+    }
+    return caps;
+}
+
+static void rs_agent_queue_caps_locked(rs_win_session_t *s, bool request) {
+    uint8_t buf[8];
+    if (proven_is_ok(rs_vdagent_encode_announce_caps(request, rs_client_agent_caps(&s->settings), buf))) {
+        rs_agent_queue_msg_locked(s, RS_VD_AGENT_ANNOUNCE_CAPABILITIES, 0u,
+                                  (proven_mem_view_t){ .ptr = buf, .size = sizeof(buf) });
+    }
+}
+
+static void rs_agent_queue_mon_cfg_locked(rs_win_session_t *s, uint32_t w, uint32_t h) {
+    uint8_t buf[28];
+    if (proven_is_ok(rs_vdagent_encode_monitors_config(w, h, 32u, 0, 0, buf))) {
+        rs_agent_queue_msg_locked(s, RS_VD_AGENT_MONITORS_CONFIG, 0u,
+                                  (proven_mem_view_t){ .ptr = buf, .size = sizeof(buf) });
+    }
+}
+
+static bool rs_agent_has_sel_locked(const rs_win_session_t *s) {
+    return rs_vdagent_caps_has(&s->agent_peer_caps, 1u, RS_VD_AGENT_CAP_CLIPBOARD_SELECTION);
+}
+
+static void rs_xfer_update_snap_locked(
+    rs_win_session_t *s,
+    bool active,
+    bool is_upload,
+    uint32_t id,
+    const char *filename,
+    uint64_t done,
+    uint64_t total,
+    const char *status_msg,
+    bool force_notify) {
+    s->xfer_snap.active = active;
+    s->xfer_snap.is_upload = is_upload;
+    s->xfer_snap.id = id;
+    if (filename != nullptr) {
+        strncpy(s->xfer_snap.filename, filename, sizeof(s->xfer_snap.filename) - 1u);
+        s->xfer_snap.filename[sizeof(s->xfer_snap.filename) - 1u] = '\0';
+    }
+    s->xfer_snap.bytes_done = done;
+    s->xfer_snap.bytes_total = total;
+    if (status_msg != nullptr) {
+        strncpy(s->xfer_snap.last_status, status_msg, sizeof(s->xfer_snap.last_status) - 1u);
+        s->xfer_snap.last_status[sizeof(s->xfer_snap.last_status) - 1u] = '\0';
+    }
+    uint64_t now = GetTickCount64();
+    if ((force_notify || now - s->up.last_ui_notify_ms >= 150u) && s->notify_hwnd != nullptr) {
+        s->up.last_ui_notify_ms = now;
+        PostMessageW(s->notify_hwnd, WM_APP_XFER_UPDATE, 0, 0);
+    }
+}
+
+static void rs_close_download_locked(rs_win_session_t *s, bool delete_partial, const char *status_msg) {
+    if (s->dn.hf != nullptr && s->dn.hf != INVALID_HANDLE_VALUE) {
+        CloseHandle(s->dn.hf);
+        s->dn.hf = INVALID_HANDLE_VALUE;
+    }
+    if (delete_partial && s->dn.full_path[0] != L'\0') {
+        DeleteFileW(s->dn.full_path);
+    }
+    bool was_active = s->dn.active;
+    uint32_t id = s->dn.id;
+    uint64_t done = s->dn.bytes_done;
+    uint64_t total = s->dn.bytes_total;
+    char fname[RS_PROFILE_CA_CAP];
+    memcpy(fname, s->dn.filename, sizeof(fname));
+    s->dn.active = false;
+    s->dn.full_path[0] = L'\0';
+    if (was_active) {
+        rs_xfer_update_snap_locked(s, false, false, id, fname, done, total, status_msg, true);
+    }
+}
+
+static void rs_close_upload_locked(rs_win_session_t *s, const char *status_msg) {
+    if (s->up.hf != nullptr && s->up.hf != INVALID_HANDLE_VALUE) {
+        CloseHandle(s->up.hf);
+        s->up.hf = INVALID_HANDLE_VALUE;
+    }
+    bool was_active = s->up.active;
+    uint32_t id = s->up.id;
+    uint64_t done = s->up.bytes_done;
+    uint64_t total = s->up.bytes_total;
+    char fname[RS_PROFILE_CA_CAP];
+    memcpy(fname, s->up.filename, sizeof(fname));
+    s->up.active = false;
+    s->up.waiting_start_ack = false;
+    if (was_active) {
+        rs_xfer_update_snap_locked(s, false, true, id, fname, done, total, status_msg, true);
+    }
+}
+
+static bool rs_make_download_path(
+    const rs_global_settings_t *settings,
+    const char *safe_name_utf8,
+    wchar_t *out_path,
+    size_t out_cap) {
+    wchar_t dir_w[512] = { 0 };
+    if (settings != nullptr && settings->download_dir[0] != '\0') {
+        if (MultiByteToWideChar(CP_UTF8, 0, settings->download_dir, -1, dir_w, 512) <= 0) {
+            return false;
+        }
+    } else {
+        wchar_t exe_w[512] = { 0 };
+        DWORD en = GetModuleFileNameW(nullptr, exe_w, 512u);
+        if (en > 0u && en < 512u) {
+            wchar_t *sl = wcsrchr(exe_w, L'\\');
+            if (sl == nullptr) sl = wcsrchr(exe_w, L'/');
+            if (sl != nullptr) *(sl + 1) = L'\0';
+            _snwprintf(dir_w, 512u, L"%lsdownloads", exe_w);
+        } else {
+            wcscpy(dir_w, L"downloads");
+        }
+        dir_w[511] = L'\0';
+    }
+    (void)CreateDirectoryW(dir_w, nullptr);
+
+    wchar_t wname[260] = { 0 };
+    if (MultiByteToWideChar(CP_UTF8, 0, safe_name_utf8, -1, wname, 260) <= 0) {
+        return false;
+    }
+
+    size_t dlen = wcslen(dir_w);
+    const wchar_t *sep = (dlen > 0u && (dir_w[dlen - 1u] == L'\\' || dir_w[dlen - 1u] == L'/')) ? L"" : L"\\";
+    _snwprintf(out_path, out_cap, L"%ls%ls%ls", dir_w, sep, wname);
+    out_path[out_cap - 1u] = L'\0';
+
+    if (GetFileAttributesW(out_path) == INVALID_FILE_ATTRIBUTES) {
+        return true;
+    }
+    wchar_t *dot = wcsrchr(wname, L'.');
+    wchar_t stem[260] = { 0 };
+    const wchar_t *ext = L"";
+    if (dot != nullptr && dot != wname) {
+        size_t slen = (size_t)(dot - wname);
+        wcsncpy(stem, wname, slen < 259u ? slen : 259u);
+        stem[slen < 259u ? slen : 259u] = L'\0';
+        ext = dot;
+    } else {
+        wcsncpy(stem, wname, 259u);
+    }
+
+    for (unsigned idx = 1u; idx < 1000u; ++idx) {
+        _snwprintf(out_path, out_cap, L"%ls%ls%ls (%u)%ls", dir_w, sep, stem, idx, ext);
+        out_path[out_cap - 1u] = L'\0';
+        if (GetFileAttributesW(out_path) == INVALID_FILE_ATTRIBUTES) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static proven_err_t rs_agent_on_msg_cb(
+    void *vctx,
+    uint32_t type,
+    uint64_t opaque,
+    proven_mem_view_t payload) {
+    (void)opaque;
+    rs_win_session_t *s = (rs_win_session_t *)vctx;
+
+    switch (type) {
+    case RS_VD_AGENT_ANNOUNCE_CAPABILITIES: {
+        bool req = false;
+        uint32_t pcaps = 0u;
+        if (!proven_is_ok(rs_vdagent_parse_announce_caps(payload, &req, &pcaps))) break;
+        bool want_force = false;
+        uint32_t fw = 0u, fh = 0u;
+        EnterCriticalSection(&s->agent_lock);
+        s->agent_peer_caps = pcaps;
+        s->have_peer_caps = true;
+        if (req) rs_agent_queue_caps_locked(s, false);
+        if (s->settings.force_resolution) {
+            want_force = true;
+            fw = s->settings.forced_width;
+            fh = s->settings.forced_height;
+            s->last_forced_w = fw;
+            s->last_forced_h = fh;
+            s->forced_attempts = 1u;
+            s->last_forced_ms = GetTickCount64();
+            rs_agent_queue_mon_cfg_locked(s, fw, fh);
+        }
+        LeaveCriticalSection(&s->agent_lock);
+        rs_win_log_appendf_utf8("INFO", "[vdagent] Peer capabilities=0x%08x (selection=%u, lf=%u, mon_cfg=%u)",
+                                (unsigned)pcaps,
+                                (pcaps & (1u << RS_VD_AGENT_CAP_CLIPBOARD_SELECTION)) ? 1u : 0u,
+                                (pcaps & (1u << RS_VD_AGENT_CAP_GUEST_LINEEND_LF)) ? 1u : 0u,
+                                (pcaps & (1u << RS_VD_AGENT_CAP_MONITORS_CONFIG)) ? 1u : 0u);
+        if (want_force) {
+            rs_win_log_appendf_utf8("INFO", "[vdagent] Enforcing guest resolution %ux%u",
+                                    (unsigned)fw, (unsigned)fh);
+        }
+        break;
+    }
+
+    case RS_VD_AGENT_CLIPBOARD_GRAB: {
+        uint8_t sel = RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD;
+        uint32_t types[16];
+        size_t ntypes = 0u;
+        EnterCriticalSection(&s->agent_lock);
+        bool has_sel = rs_agent_has_sel_locked(s);
+        rs_clipboard_mode_t cm = s->settings.clipboard_mode;
+        bool allowed = (cm == RS_CLIP_BIDIRECTIONAL || cm == RS_CLIP_GUEST_TO_HOST);
+        if (allowed && proven_is_ok(rs_vdagent_parse_clipboard_grab(
+                has_sel, payload, &sel, types, 16u, &ntypes)) &&
+            sel == RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD) {
+            bool has_utf8 = false;
+            size_t lim = ntypes < 16u ? ntypes : 16u;
+            for (size_t i = 0u; i < lim; ++i) {
+                if (types[i] == RS_VD_AGENT_CLIPBOARD_UTF8_TEXT) {
+                    has_utf8 = true;
+                    break;
+                }
+            }
+            if (has_utf8) {
+                uint8_t req_buf[8];
+                size_t req_len = 0u;
+                if (proven_is_ok(rs_vdagent_encode_clipboard_request(
+                        has_sel, sel, RS_VD_AGENT_CLIPBOARD_UTF8_TEXT,
+                        req_buf, sizeof(req_buf), &req_len))) {
+                    rs_agent_queue_msg_locked(s, RS_VD_AGENT_CLIPBOARD_REQUEST, 0u,
+                                              (proven_mem_view_t){ .ptr = req_buf, .size = req_len });
+                }
+            }
+        }
+        LeaveCriticalSection(&s->agent_lock);
+        break;
+    }
+
+    case RS_VD_AGENT_CLIPBOARD_REQUEST: {
+        uint8_t sel = RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD;
+        uint32_t rtype = RS_VD_AGENT_CLIPBOARD_NONE;
+        EnterCriticalSection(&s->agent_lock);
+        bool has_sel = rs_agent_has_sel_locked(s);
+        rs_clipboard_mode_t cm = s->settings.clipboard_mode;
+        bool allowed = (cm == RS_CLIP_BIDIRECTIONAL || cm == RS_CLIP_HOST_TO_GUEST);
+        if (allowed && proven_is_ok(rs_vdagent_parse_clipboard_request(has_sel, payload, &sel, &rtype)) &&
+            sel == RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD &&
+            rtype == RS_VD_AGENT_CLIPBOARD_UTF8_TEXT &&
+            s->host_clip_utf8 != nullptr) {
+            bool guest_crlf = rs_vdagent_caps_has(&s->agent_peer_caps, 1u, RS_VD_AGENT_CAP_GUEST_LINEEND_CRLF);
+            proven_u8str_t norm = { 0 };
+            proven_u8str_view_t src_v = {
+                .ptr = (const uint8_t *)s->host_clip_utf8,
+                .size = s->host_clip_len,
+            };
+            if (proven_is_ok(rs_vdagent_normalize_line_endings(s->alloc, src_v, guest_crlf, &norm))) {
+                proven_u8str_view_t nv = proven_u8str_as_view(&norm);
+                proven_mem_t cmsg = { 0 };
+                if (proven_is_ok(rs_vdagent_encode_clipboard_data(
+                        has_sel, sel, RS_VD_AGENT_CLIPBOARD_UTF8_TEXT,
+                        (proven_mem_view_t){ .ptr = nv.ptr, .size = nv.size },
+                        s->alloc, &cmsg))) {
+                    rs_agent_queue_msg_locked(s, RS_VD_AGENT_CLIPBOARD, 0u, proven_mem_view_from_owned(cmsg));
+                    s->alloc.free_fn(s->alloc.ctx, cmsg.ptr);
+                }
+                proven_u8str_destroy(s->alloc, &norm);
+            }
+        } else {
+            proven_mem_t empty_msg = { 0 };
+            if (proven_is_ok(rs_vdagent_encode_clipboard_data(
+                    has_sel, sel, RS_VD_AGENT_CLIPBOARD_NONE,
+                    (proven_mem_view_t){ 0 }, s->alloc, &empty_msg))) {
+                rs_agent_queue_msg_locked(s, RS_VD_AGENT_CLIPBOARD, 0u, proven_mem_view_from_owned(empty_msg));
+                s->alloc.free_fn(s->alloc.ctx, empty_msg.ptr);
+            }
+        }
+        LeaveCriticalSection(&s->agent_lock);
+        break;
+    }
+
+    case RS_VD_AGENT_CLIPBOARD: {
+        uint8_t sel = RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD;
+        uint32_t ctype = RS_VD_AGENT_CLIPBOARD_NONE;
+        proven_mem_view_t cdata = { 0 };
+        bool notify_clip = false;
+        size_t clen = 0u;
+        EnterCriticalSection(&s->agent_lock);
+        bool has_sel = rs_agent_has_sel_locked(s);
+        rs_clipboard_mode_t cm = s->settings.clipboard_mode;
+        bool allowed = (cm == RS_CLIP_BIDIRECTIONAL || cm == RS_CLIP_GUEST_TO_HOST);
+        if (allowed && proven_is_ok(rs_vdagent_parse_clipboard_data(has_sel, payload, &sel, &ctype, &cdata)) &&
+            sel == RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD &&
+            ctype == RS_VD_AGENT_CLIPBOARD_UTF8_TEXT &&
+            cdata.size <= RS_WIN_CLIP_MAX_BYTES) {
+            /* Strip optional trailing NULs sent by some agents before normalizing. */
+            while (cdata.size > 0u && cdata.ptr[cdata.size - 1u] == 0u) {
+                --cdata.size;
+            }
+            proven_u8str_t norm = { 0 };
+            if (proven_is_ok(rs_vdagent_normalize_line_endings(
+                    s->alloc, (proven_u8str_view_t){ .ptr = cdata.ptr, .size = cdata.size }, true, &norm))) {
+                proven_u8str_view_t nv = proven_u8str_as_view(&norm);
+                proven_result_mem_mut_t cm_res = s->alloc.alloc_fn(s->alloc.ctx, nv.size + 1u, 1u);
+                if (proven_is_ok(cm_res.err)) {
+                    if (nv.size > 0u) memcpy(cm_res.value.ptr, nv.ptr, nv.size);
+                    cm_res.value.ptr[nv.size] = '\0';
+                    if (s->guest_clip_utf8 != nullptr) s->alloc.free_fn(s->alloc.ctx, s->guest_clip_utf8);
+                    s->guest_clip_utf8 = (char *)cm_res.value.ptr;
+                    s->guest_clip_len = nv.size;
+                    clen = nv.size;
+                    notify_clip = true;
+                }
+                proven_u8str_destroy(s->alloc, &norm);
+            }
+        }
+        LeaveCriticalSection(&s->agent_lock);
+        if (notify_clip) {
+            if (s->notify_hwnd != nullptr) {
+                PostMessageW(s->notify_hwnd, WM_APP_CLIPBOARD_DATA, 0, 0);
+            }
+            rs_win_log_appendf_utf8("INFO", "[Clipboard] Received %zu bytes UTF-8 from guest", clen);
+        }
+        break;
+    }
+
+    case RS_VD_AGENT_FILE_XFER_START: {
+        uint32_t xid = 0u;
+        char fname[RS_PROFILE_CA_CAP] = { 0 };
+        uint64_t fsize = 0u;
+        uint32_t reply_status = RS_VD_AGENT_FILE_XFER_STATUS_ERROR;
+        bool parsed = proven_is_ok(rs_vdagent_parse_file_xfer_start(
+            payload, &xid, fname, sizeof(fname), &fsize));
+
+        EnterCriticalSection(&s->agent_lock);
+        if (!s->settings.file_xfer_enabled) {
+            reply_status = RS_VD_AGENT_FILE_XFER_STATUS_DISABLED;
+        } else if (!parsed || fsize > RS_WIN_DL_MAX_BYTES || s->dn.active) {
+            reply_status = RS_VD_AGENT_FILE_XFER_STATUS_ERROR;
+        } else {
+            wchar_t dl_path[1024] = { 0 };
+            if (rs_make_download_path(&s->settings, fname, dl_path, 1024u)) {
+                HANDLE hf = CreateFileW(dl_path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hf != INVALID_HANDLE_VALUE) {
+                    if (fsize == 0u) {
+                        CloseHandle(hf);
+                        reply_status = RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS;
+                        rs_xfer_update_snap_locked(s, false, false, xid, fname, 0u, 0u, "Downloaded (0 B)", true);
+                    } else {
+                        s->dn.active = true;
+                        s->dn.id = xid;
+                        s->dn.hf = hf;
+                        s->dn.bytes_done = 0u;
+                        s->dn.bytes_total = fsize;
+                        strncpy(s->dn.filename, fname, sizeof(s->dn.filename) - 1u);
+                        s->dn.filename[sizeof(s->dn.filename) - 1u] = '\0';
+                        wcsncpy(s->dn.full_path, dl_path, 1023u);
+                        s->dn.full_path[1023] = L'\0';
+                        reply_status = RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA;
+                        rs_xfer_update_snap_locked(s, true, false, xid, fname, 0u, fsize, "Downloading...", true);
+                    }
+                }
+            }
+        }
+        if (parsed || !s->settings.file_xfer_enabled) {
+            uint8_t sbuf[8];
+            if (proven_is_ok(rs_vdagent_encode_file_xfer_status(xid, reply_status, sbuf))) {
+                rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
+                                          (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
+            }
+        }
+        LeaveCriticalSection(&s->agent_lock);
+
+        if (parsed) {
+            rs_win_log_appendf_utf8("INFO", "[Xfer] Download id=%u \"%s\" (%llu B) -> %s",
+                                    (unsigned)xid, fname, (unsigned long long)fsize,
+                                    rs_vdagent_xfer_status_name(reply_status));
+        }
+        break;
+    }
+
+    case RS_VD_AGENT_FILE_XFER_DATA: {
+        uint32_t xid = 0u;
+        proven_mem_view_t dview = { 0 };
+        if (!proven_is_ok(rs_vdagent_parse_file_xfer_data(payload, &xid, &dview))) break;
+        bool finished = false;
+        bool failed = false;
+        char fname[RS_PROFILE_CA_CAP] = { 0 };
+        uint64_t total = 0u;
+
+        EnterCriticalSection(&s->agent_lock);
+        if (s->dn.active && s->dn.id == xid && s->dn.hf != INVALID_HANDLE_VALUE) {
+            if (dview.size > s->dn.bytes_total - s->dn.bytes_done) {
+                failed = true;
+                snprintf(fname, sizeof(fname), "%s", s->dn.filename);
+                total = s->dn.bytes_total;
+                rs_close_download_locked(s, true, "Download error: size mismatch");
+                uint8_t sbuf[8];
+                if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
+                        xid, RS_VD_AGENT_FILE_XFER_STATUS_ERROR, sbuf))) {
+                    rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
+                                              (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
+                }
+            } else {
+                DWORD wrote = 0u;
+                BOOL wok = (dview.size == 0u) ||
+                           (WriteFile(s->dn.hf, dview.ptr, (DWORD)dview.size, &wrote, nullptr) &&
+                            wrote == (DWORD)dview.size);
+                if (!wok) {
+                    failed = true;
+                    snprintf(fname, sizeof(fname), "%s", s->dn.filename);
+                    total = s->dn.bytes_total;
+                    rs_close_download_locked(s, true, "Download error: disk write failed");
+                    uint8_t sbuf[8];
+                    if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
+                            xid, RS_VD_AGENT_FILE_XFER_STATUS_ERROR, sbuf))) {
+                        rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
+                                                  (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
+                    }
+                } else {
+                    s->dn.bytes_done += dview.size;
+                    if (s->dn.bytes_done >= s->dn.bytes_total) {
+                        finished = true;
+                        snprintf(fname, sizeof(fname), "%s", s->dn.filename);
+                        total = s->dn.bytes_total;
+                        rs_close_download_locked(s, false, "Download complete");
+                        uint8_t sbuf[8];
+                        if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
+                                xid, RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS, sbuf))) {
+                            rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
+                                                      (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
+                        }
+                    } else {
+                        rs_xfer_update_snap_locked(s, true, false, xid, s->dn.filename,
+                                                   s->dn.bytes_done, s->dn.bytes_total,
+                                                   "Downloading...", false);
+                    }
+                }
+            }
+        }
+        LeaveCriticalSection(&s->agent_lock);
+
+        if (finished) {
+            rs_win_log_appendf_utf8("INFO", "[Xfer] Download complete: \"%s\" (%llu B)",
+                                    fname, (unsigned long long)total);
+        } else if (failed) {
+            rs_win_log_appendf_utf8("ERROR", "[Xfer] Download failed: \"%s\" (%llu B)",
+                                    fname, (unsigned long long)total);
+        }
+        break;
+    }
+
+    case RS_VD_AGENT_FILE_XFER_STATUS: {
+        uint32_t xid = 0u, st = 0u;
+        if (!proven_is_ok(rs_vdagent_parse_file_xfer_status(payload, &xid, &st))) break;
+        char log_line[320] = { 0 };
+        const char *lvl = "INFO";
+
+        EnterCriticalSection(&s->agent_lock);
+        if (s->up.active && s->up.id == xid) {
+            if (st == RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA) {
+                s->up.waiting_start_ack = false;
+                rs_xfer_update_snap_locked(s, true, true, xid, s->up.filename,
+                                           s->up.bytes_done, s->up.bytes_total,
+                                           "Uploading...", true);
+            } else {
+                char msg[160];
+                if (st == RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS) {
+                    snprintf(msg, sizeof(msg), "Uploaded \"%s\"", s->up.filename);
+                } else {
+                    lvl = "WARN";
+                    snprintf(msg, sizeof(msg), "Upload %s", rs_vdagent_xfer_status_name(st));
+                }
+                msg[sizeof(msg) - 1u] = '\0';
+                snprintf(log_line, sizeof(log_line), "[Xfer] Upload id=%u \"%s\": %s",
+                         (unsigned)xid, s->up.filename, rs_vdagent_xfer_status_name(st));
+                rs_close_upload_locked(s, msg);
+            }
+        } else if (s->dn.active && s->dn.id == xid && st != RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA) {
+            lvl = "WARN";
+            snprintf(log_line, sizeof(log_line), "[Xfer] Download id=%u \"%s\": %s",
+                     (unsigned)xid, s->dn.filename, rs_vdagent_xfer_status_name(st));
+            rs_close_download_locked(s, st != RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS,
+                                     rs_vdagent_xfer_status_name(st));
+        }
+        LeaveCriticalSection(&s->agent_lock);
+
+        if (log_line[0] != '\0') {
+            rs_win_log_append_utf8(lvl, log_line);
+        }
+        break;
+    }
+
+    default:
+        break;
+    }
+    return PROVEN_OK;
+}
+
 typedef struct {
     rs_win_session_t *s;
     rs_inputs_state_t *ist;
@@ -145,20 +741,9 @@ typedef struct {
     uint16_t          last_msg_type;
 } rs_win_ch_ctx_t;
 
-static proven_err_t rs_cur_dispatch_one(
-    rs_win_ch_ctx_t *ctx,
-    uint16_t msg_type,
-    proven_mem_view_t body);
-
-static proven_err_t rs_inp_dispatch_one(
-    rs_win_ch_ctx_t *ctx,
-    uint16_t msg_type,
-    proven_mem_view_t body);
-
-static proven_err_t rs_main_dispatch_one(
-    rs_win_ch_ctx_t *ctx,
-    uint16_t msg_type,
-    proven_mem_view_t body);
+static proven_err_t rs_cur_dispatch_one(rs_win_ch_ctx_t *ctx, uint16_t msg_type, proven_mem_view_t body);
+static proven_err_t rs_inp_dispatch_one(rs_win_ch_ctx_t *ctx, uint16_t msg_type, proven_mem_view_t body);
+static proven_err_t rs_main_dispatch_one(rs_win_ch_ctx_t *ctx, uint16_t msg_type, proven_mem_view_t body);
 
 static proven_err_t rs_cur_list_cb(void *vctx, uint16_t sub_type, proven_mem_view_t sub_body) {
     return rs_cur_dispatch_one((rs_win_ch_ctx_t *)vctx, sub_type, sub_body);
@@ -236,11 +821,289 @@ static proven_err_t rs_main_dispatch_one(
     bool handled = false;
     proven_err_t err = rs_spice_channel_handle_common(
         &s->main_ch, &hdr, body, proven_net_deadline_in(2000u), &handled);
-    if (proven_is_ok(err) && !handled && msg_type == RS_SPICE_MSG_MAIN_MOUSE_MODE && body.size >= 8u) {
-        uint32_t cur_mode = rs_get_u32_le(body.ptr + 4u);
-        InterlockedExchange(&s->abs_mouse, (cur_mode == 2u) ? 1 : 0);
+    if (!proven_is_ok(err) || handled) return err;
+
+    switch (msg_type) {
+    case RS_SPICE_MSG_MAIN_MOUSE_MODE:
+        if (body.size >= 8u) {
+            uint32_t cur_mode = rs_get_u32_le(body.ptr + 4u);
+            InterlockedExchange(&s->abs_mouse, (cur_mode == 2u) ? 1 : 0);
+        }
+        break;
+
+    case RS_SPICE_MSG_MAIN_AGENT_CONNECTED:
+        EnterCriticalSection(&s->agent_lock);
+        s->agent_connected = true;
+        s->agent_started = false;
+        s->have_peer_caps = false;
+        rs_vdagent_rx_reset(&s->agent_rx);
+        LeaveCriticalSection(&s->agent_lock);
+        rs_win_log_append_utf8("INFO", "[vdagent] Connected");
+        if (s->notify_hwnd != nullptr) {
+            PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
+        }
+        break;
+
+    case RS_SPICE_MSG_MAIN_AGENT_CONNECTED_TOKENS:
+        EnterCriticalSection(&s->agent_lock);
+        s->agent_connected = true;
+        s->agent_started = false;
+        s->have_peer_caps = false;
+        if (body.size >= 4u) {
+            s->agent_server_tokens = rs_get_u32_le(body.ptr);
+        }
+        rs_vdagent_rx_reset(&s->agent_rx);
+        LeaveCriticalSection(&s->agent_lock);
+        rs_win_log_appendf_utf8("INFO", "[vdagent] Connected (tokens=%u)",
+                                (unsigned)((body.size >= 4u) ? rs_get_u32_le(body.ptr) : 0u));
+        if (s->notify_hwnd != nullptr) {
+            PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
+        }
+        break;
+
+    case RS_SPICE_MSG_MAIN_AGENT_DISCONNECTED:
+        EnterCriticalSection(&s->agent_lock);
+        s->agent_connected = false;
+        s->agent_started = false;
+        s->have_peer_caps = false;
+        s->agent_peer_caps = 0u;
+        s->agent_server_tokens = 0u;
+        rs_close_upload_locked(s, "Agent disconnected");
+        rs_close_download_locked(s, true, "Agent disconnected");
+        rs_vdagent_rx_reset(&s->agent_rx);
+        LeaveCriticalSection(&s->agent_lock);
+        rs_win_log_append_utf8("INFO", "[vdagent] Disconnected");
+        if (s->notify_hwnd != nullptr) {
+            PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
+        }
+        break;
+
+    case RS_SPICE_MSG_MAIN_AGENT_TOKEN:
+        if (body.size >= 4u) {
+            uint32_t tok = rs_get_u32_le(body.ptr);
+            EnterCriticalSection(&s->agent_lock);
+            if (UINT32_MAX - s->agent_server_tokens >= tok) {
+                s->agent_server_tokens += tok;
+            } else {
+                s->agent_server_tokens = UINT32_MAX;
+            }
+            LeaveCriticalSection(&s->agent_lock);
+        }
+        break;
+
+    case RS_SPICE_MSG_MAIN_AGENT_DATA: {
+        proven_err_t aerr = rs_vdagent_rx_feed(&s->agent_rx, body, rs_agent_on_msg_cb, s);
+        if (!proven_is_ok(aerr)) {
+            rs_win_log_appendf_utf8("WARN", "[vdagent] Stream parse reset (%s)", proven_err_name(aerr));
+        }
+        EnterCriticalSection(&s->agent_lock);
+        ++s->agent_client_tokens_pending;
+        LeaveCriticalSection(&s->agent_lock);
+        break;
     }
-    return err;
+
+    default:
+        break;
+    }
+    return PROVEN_OK;
+}
+
+static void rs_main_service_agent_tx(rs_win_session_t *s) {
+    proven_net_deadline_t dl = proven_net_deadline_in(2000u);
+
+    /* 1. Start agent token negotiation & announce caps if newly connected */
+    bool need_start = false;
+    uint32_t send_client_tokens = 0u;
+    EnterCriticalSection(&s->agent_lock);
+    if (s->agent_connected && !s->agent_started) {
+        s->agent_started = true;
+        need_start = true;
+        rs_agent_queue_caps_locked(s, true);
+    }
+    if (s->agent_connected && s->agent_client_tokens_pending >= 4u) {
+        send_client_tokens = s->agent_client_tokens_pending;
+        s->agent_client_tokens_pending = 0u;
+    }
+    LeaveCriticalSection(&s->agent_lock);
+
+    if (need_start) {
+        uint8_t st_buf[4];
+        rs_put_u32_le(st_buf, 32u); /* Initial client token budget */
+        (void)rs_spice_channel_write_msg(
+            &s->main_ch, RS_SPICE_MSGC_MAIN_AGENT_START,
+            (proven_mem_view_t){ .ptr = st_buf, .size = sizeof(st_buf) }, dl);
+    }
+    if (send_client_tokens > 0u) {
+        uint8_t tk_buf[4];
+        rs_put_u32_le(tk_buf, send_client_tokens);
+        (void)rs_spice_channel_write_msg(
+            &s->main_ch, RS_SPICE_MSGC_MAIN_AGENT_TOKEN,
+            (proven_mem_view_t){ .ptr = tk_buf, .size = sizeof(tk_buf) }, dl);
+    }
+
+    /* 2. Materialize pending monitors config / clipboard grab / upload pump */
+    char started_up_name[RS_PROFILE_CA_CAP] = { 0 };
+    uint64_t started_up_size = 0u;
+    uint32_t started_up_id = 0u;
+    bool did_start_up = false;
+
+    EnterCriticalSection(&s->agent_lock);
+    if (s->cancel_xfers_req) {
+        s->cancel_xfers_req = false;
+        s->upload_count = 0u;
+        s->upload_head = 0u;
+        if (s->up.active) {
+            uint8_t sbuf[8];
+            if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
+                    s->up.id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED, sbuf))) {
+                rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
+                                          (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
+            }
+            rs_close_upload_locked(s, "Cancelled");
+        }
+        if (s->dn.active) {
+            uint8_t sbuf[8];
+            if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
+                    s->dn.id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED, sbuf))) {
+                rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
+                                          (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
+            }
+            rs_close_download_locked(s, true, "Cancelled");
+        }
+    }
+
+    if (s->agent_connected) {
+        if (s->pending_mon_cfg) {
+            s->pending_mon_cfg = false;
+            rs_agent_queue_mon_cfg_locked(s, s->pending_mon_w, s->pending_mon_h);
+        }
+        if (s->host_clip_grab_pending) {
+            s->host_clip_grab_pending = false;
+            bool has_sel = rs_agent_has_sel_locked(s);
+            uint32_t tlist[1] = { RS_VD_AGENT_CLIPBOARD_UTF8_TEXT };
+            uint8_t gbuf[8];
+            size_t glen = 0u;
+            if (proven_is_ok(rs_vdagent_encode_clipboard_grab(
+                    has_sel, RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                    tlist, 1u, gbuf, sizeof(gbuf), &glen))) {
+                rs_agent_queue_msg_locked(s, RS_VD_AGENT_CLIPBOARD_GRAB, 0u,
+                                          (proven_mem_view_t){ .ptr = gbuf, .size = glen });
+            }
+        }
+        while (!s->up.active && s->upload_count > 0u) {
+            wchar_t wpath[1024];
+            wcsncpy(wpath, s->upload_q[s->upload_head], 1023u);
+            wpath[1023] = L'\0';
+            s->upload_head = (s->upload_head + 1u) % RS_WIN_UPLOAD_Q_CAP;
+            --s->upload_count;
+
+            HANDLE hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+            if (hf == INVALID_HANDLE_VALUE) {
+                continue;
+            }
+            LARGE_INTEGER fsz = { 0 };
+            if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart < 0) {
+                CloseHandle(hf);
+                continue;
+            }
+            const wchar_t *base = wcsrchr(wpath, L'\\');
+            if (base == nullptr) base = wcsrchr(wpath, L'/');
+            base = (base != nullptr) ? (base + 1) : wpath;
+
+            char utf8_name[260] = { 0 };
+            int un = WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8_name, sizeof(utf8_name), nullptr, nullptr);
+            char safe_name[260] = { 0 };
+            if (un <= 0 || !proven_is_ok(rs_vdagent_sanitize_filename(
+                    proven_u8str_view_from_cstr(utf8_name), safe_name, sizeof(safe_name)))) {
+                CloseHandle(hf);
+                continue;
+            }
+
+            uint32_t xid = ++s->next_xfer_id;
+            uint8_t sbuf[384];
+            size_t slen = 0u;
+            if (!proven_is_ok(rs_vdagent_encode_file_xfer_start(
+                    xid, safe_name, (uint64_t)fsz.QuadPart, sbuf, sizeof(sbuf), &slen))) {
+                CloseHandle(hf);
+                continue;
+            }
+            s->up.active = true;
+            s->up.id = xid;
+            s->up.hf = hf;
+            s->up.waiting_start_ack = true;
+            s->up.bytes_done = 0u;
+            s->up.bytes_total = (uint64_t)fsz.QuadPart;
+            strncpy(s->up.filename, safe_name, sizeof(s->up.filename) - 1u);
+            s->up.filename[sizeof(s->up.filename) - 1u] = '\0';
+            rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_START, 0u,
+                                      (proven_mem_view_t){ .ptr = sbuf, .size = slen });
+            rs_xfer_update_snap_locked(s, true, true, xid, safe_name, 0u, s->up.bytes_total,
+                                       "Starting upload...", true);
+            did_start_up = true;
+            started_up_id = xid;
+            started_up_size = s->up.bytes_total;
+            memcpy(started_up_name, safe_name, sizeof(started_up_name));
+            break;
+        }
+
+        if (s->up.active && !s->up.waiting_start_ack &&
+            s->up.hf != INVALID_HANDLE_VALUE && s->tx_count < 32u) {
+            uint8_t rbuf[RS_WIN_XFER_CHUNK];
+            DWORD got = 0u;
+            if (ReadFile(s->up.hf, rbuf, sizeof(rbuf), &got, nullptr) && got > 0u) {
+                proven_mem_t dmsg = { 0 };
+                if (proven_is_ok(rs_vdagent_encode_file_xfer_data(
+                        s->up.id, (proven_mem_view_t){ .ptr = rbuf, .size = got },
+                        s->alloc, &dmsg))) {
+                    rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_DATA, 0u,
+                                              proven_mem_view_from_owned(dmsg));
+                    s->alloc.free_fn(s->alloc.ctx, dmsg.ptr);
+                }
+                s->up.bytes_done += got;
+                rs_xfer_update_snap_locked(s, true, true, s->up.id, s->up.filename,
+                                           s->up.bytes_done, s->up.bytes_total,
+                                           "Uploading...", s->up.bytes_done >= s->up.bytes_total);
+                if (s->up.bytes_done >= s->up.bytes_total) {
+                    CloseHandle(s->up.hf);
+                    s->up.hf = INVALID_HANDLE_VALUE;
+                }
+            } else {
+                CloseHandle(s->up.hf);
+                s->up.hf = INVALID_HANDLE_VALUE;
+                if (s->up.bytes_done >= s->up.bytes_total) {
+                    rs_xfer_update_snap_locked(s, true, true, s->up.id, s->up.filename,
+                                               s->up.bytes_done, s->up.bytes_total,
+                                               "Waiting for guest confirmation...", true);
+                }
+            }
+        }
+    }
+    LeaveCriticalSection(&s->agent_lock);
+
+    if (did_start_up) {
+        rs_win_log_appendf_utf8("INFO", "[Xfer] Upload start id=%u \"%s\" (%llu B)",
+                                (unsigned)started_up_id, started_up_name, (unsigned long long)started_up_size);
+    }
+
+    /* 3. Flush queued agent chunks paced by agent_server_tokens */
+    for (int burst = 0; burst < 16; ++burst) {
+        rs_agent_chunk_node_t node = { 0 };
+        EnterCriticalSection(&s->agent_lock);
+        if (s->agent_connected && s->tx_count > 0u && s->agent_server_tokens > 0u) {
+            node = s->tx_q[s->tx_head];
+            s->tx_q[s->tx_head] = (rs_agent_chunk_node_t){ 0 };
+            s->tx_head = (s->tx_head + 1u) % RS_WIN_AGENT_TX_CAP;
+            --s->tx_count;
+            --s->agent_server_tokens;
+        }
+        LeaveCriticalSection(&s->agent_lock);
+        if (node.bytes == nullptr) break;
+        (void)rs_spice_channel_write_msg(
+            &s->main_ch, RS_SPICE_MSGC_MAIN_AGENT_DATA,
+            (proven_mem_view_t){ .ptr = node.bytes, .size = node.len }, dl);
+        s->alloc.free_fn(s->alloc.ctx, node.bytes);
+    }
 }
 
 static DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
@@ -255,10 +1118,13 @@ static DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
         LeaveCriticalSection(&s->display_lock);
     }
 
+    EnterCriticalSection(&s->agent_lock);
+    rs_spice_image_compression_t pref_comp = s->settings.preferred_compression;
+    LeaveCriticalSection(&s->agent_lock);
+
     proven_net_deadline_t dl = proven_net_deadline_in(4000u);
     if ((s->disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION)) != 0u) {
-        (void)rs_spice_display_send_preferred_compression(
-            &s->disp_ch, RS_SPICE_IMAGE_COMPRESSION_LZ, dl);
+        (void)rs_spice_display_send_preferred_compression(&s->disp_ch, (uint8_t)pref_comp, dl);
     }
     (void)rs_spice_display_send_init(
         &s->disp_ch, 1u, 16u * 1024u * 1024u, 1u, 0, dl);
@@ -314,6 +1180,37 @@ static DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
             if (proven_is_ok(err) && size_changed && last_w > 0u && last_h > 0u) {
                 rs_win_log_appendf_utf8("INFO", "[Display] Primary surface %ux%u",
                                         (unsigned)last_w, (unsigned)last_h);
+                /* Check forced guest resolution enforcement (capped attempts + cooldown) */
+                bool retry_force = false;
+                uint32_t fw = 0u, fh = 0u;
+                EnterCriticalSection(&s->agent_lock);
+                if (s->agent_connected && s->settings.force_resolution) {
+                    fw = s->settings.forced_width;
+                    fh = s->settings.forced_height;
+                    if (last_w == fw && last_h == fh) {
+                        s->forced_attempts = 0u;
+                    } else {
+                        uint64_t now = GetTickCount64();
+                        if (fw != s->last_forced_w || fh != s->last_forced_h) {
+                            s->last_forced_w = fw;
+                            s->last_forced_h = fh;
+                            s->forced_attempts = 0u;
+                        }
+                        if (s->forced_attempts < 3u && (now - s->last_forced_ms) >= 2000u) {
+                            ++s->forced_attempts;
+                            s->last_forced_ms = now;
+                            s->pending_mon_w = fw;
+                            s->pending_mon_h = fh;
+                            s->pending_mon_cfg = true;
+                            retry_force = true;
+                        }
+                    }
+                }
+                LeaveCriticalSection(&s->agent_lock);
+                if (retry_force) {
+                    rs_win_log_appendf_utf8("INFO", "[vdagent] Re-sending forced resolution %ux%u",
+                                            (unsigned)fw, (unsigned)fh);
+                }
             }
             if (proven_is_ok(err) && s->notify_hwnd != nullptr) {
                 if (size_changed) {
@@ -377,6 +1274,7 @@ static DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
     s->codec = nullptr;
     LeaveCriticalSection(&s->display_lock);
     if (old_c != nullptr) rs_win_codec_destroy(old_c);
+    InterlockedExchange(&s->disp_up, 0);
     return 0u;
 }
 
@@ -420,6 +1318,7 @@ static DWORD WINAPI rs_cursor_thread_fn(LPVOID param) {
             proven_err_message(cur_err),
             proven_err_name(cur_err));
     }
+    InterlockedExchange(&s->cur_up, 0);
     return 0u;
 }
 
@@ -532,6 +1431,7 @@ inp_done:
             proven_err_name(inp_err));
     }
     (void)rs_input_tracker_release_all(&trk, &s->inp_ch, proven_net_deadline_in(250u));
+    InterlockedExchange(&s->inp_up, 0);
     return 0u;
 }
 
@@ -571,6 +1471,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         .connection_id = 0u,
         .channel_type = RS_SPICE_CH_MAIN,
         .channel_id = 0u,
+        .channel_caps = (1u << RS_SPICE_MAIN_CAP_AGENT_CONNECTED_TOKENS),
         .timeout_ms = 5000u,
         .use_tls = s->profile.use_tls,
         .allow_insecure_plaintext = s->allow_plaintext,
@@ -592,6 +1493,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         rs_sess_set_utf8_status(s, RS_SESS_ERROR, dmsg);
         return 0u;
     }
+    InterlockedExchange(&s->main_up, 1);
 
     rs_win_log_appendf_utf8(
         "INFO",
@@ -656,15 +1558,29 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         emsg[sizeof(emsg) - 1u] = '\0';
         rs_win_log_append_utf8("ERROR", emsg);
         rs_sess_set_utf8_status(s, RS_SESS_ERROR, emsg);
+        InterlockedExchange(&s->main_up, 0);
         return 0u;
+    }
+
+    EnterCriticalSection(&s->state_lock);
+    s->session_id = minit.session_id;
+    LeaveCriticalSection(&s->state_lock);
+
+    if (minit.agent_connected != 0u) {
+        EnterCriticalSection(&s->agent_lock);
+        s->agent_connected = true;
+        s->agent_started = false;
+        s->agent_server_tokens = minit.agent_tokens;
+        LeaveCriticalSection(&s->agent_lock);
     }
 
     rs_win_log_appendf_utf8(
         "INFO",
-        "[Main] Initialized (session_id=0x%x, mouse_mode=%u, supported=0x%x)",
+        "[Main] Initialized (session_id=0x%x, mouse_mode=%u, agent=%u, tokens=%u)",
         (unsigned)minit.session_id,
         (unsigned)minit.current_mouse_mode,
-        (unsigned)minit.supported_mouse_modes);
+        (unsigned)minit.agent_connected,
+        (unsigned)minit.agent_tokens);
 
     InterlockedExchange(&s->abs_mouse, (minit.current_mouse_mode == 2u) ? 1 : 0);
     if (minit.current_mouse_mode != 2u && (minit.supported_mouse_modes & 2u) != 0u) {
@@ -692,8 +1608,10 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         rs_spice_format_diag(&disp_diag, s->profile.host, s->profile.port, dmsg, sizeof(dmsg));
         rs_win_log_append_utf8("ERROR", dmsg);
         rs_sess_set_utf8_status(s, RS_SESS_ERROR, dmsg);
+        InterlockedExchange(&s->main_up, 0);
         return 0u;
     }
+    InterlockedExchange(&s->disp_up, 1);
     rs_win_log_appendf_utf8("INFO", "[Display] Connected (channel_caps=0x%x)",
                             (unsigned)s->disp_ch.channel_caps);
 
@@ -701,9 +1619,11 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     rs_spice_connect_options_t cur_opt = opt;
     cur_opt.connection_id = minit.session_id;
     cur_opt.channel_type = RS_SPICE_CH_CURSOR;
+    cur_opt.channel_caps = 0u;
     cur_opt.diag = &cur_diag;
     s->has_cur = proven_is_ok(rs_spice_channel_connect(s->alloc, &cur_opt, &s->cur_ch, &lerr));
     if (s->has_cur) {
+        InterlockedExchange(&s->cur_up, 1);
         rs_win_log_append_utf8("INFO", "[Cursor] Connected");
     } else {
         char wmsg[384];
@@ -715,9 +1635,11 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     rs_spice_connect_options_t inp_opt = opt;
     inp_opt.connection_id = minit.session_id;
     inp_opt.channel_type = RS_SPICE_CH_INPUTS;
+    inp_opt.channel_caps = 0u;
     inp_opt.diag = &inp_diag;
     s->has_inp = proven_is_ok(rs_spice_channel_connect(s->alloc, &inp_opt, &s->inp_ch, &lerr));
     if (s->has_inp) {
+        InterlockedExchange(&s->inp_up, 1);
         rs_win_log_append_utf8("INFO", "[Inputs] Connected");
     } else {
         char wmsg[384];
@@ -725,7 +1647,6 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         rs_win_log_append_utf8("WARN", wmsg);
     }
 
-    /* All channels authenticated: scrub temporary password & CA buffer immediately. */
     proven_mem_wipe((proven_mem_mut_t){
         .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password)
     });
@@ -748,9 +1669,16 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     uint32_t main_msg_size = 0u;
     rs_win_ch_ctx_t main_ctx = { .s = s };
     while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
+        rs_main_service_agent_tx(s);
+
+        EnterCriticalSection(&s->agent_lock);
+        bool fast_poll = (s->tx_count > 0u || (s->up.active && !s->up.waiting_start_ack));
+        LeaveCriticalSection(&s->agent_lock);
+
         rs_spice_msg_hdr_t hdr;
         proven_mem_t body;
-        err = rs_spice_channel_poll_msg(&s->main_ch, s->alloc, 50u, 3000u, &hdr, &body);
+        err = rs_spice_channel_poll_msg(
+            &s->main_ch, s->alloc, fast_poll ? 5u : 25u, 3000u, &hdr, &body);
         if (err == PROVEN_ERR_AGAIN) continue;
         if (!proven_is_ok(err)) {
             server_error = true;
@@ -783,6 +1711,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     }
 
     InterlockedExchange(&s->stop_req, 1);
+    InterlockedExchange(&s->main_up, 0);
     if (s->input_event != nullptr) SetEvent(s->input_event);
 
     if (s->disp_th != nullptr) { WaitForSingleObject(s->disp_th, INFINITE); CloseHandle(s->disp_th); s->disp_th = nullptr; }
@@ -808,6 +1737,7 @@ proven_err_t rs_win_session_start(
     const rs_profile_t *profile,
     proven_u8str_view_t password_utf8,
     bool allow_insecure_plaintext,
+    const rs_global_settings_t *settings,
     rs_win_session_t **out_sess) {
     if (profile == nullptr || out_sess == nullptr) return PROVEN_ERR_INVALID_ARG;
     *out_sess = nullptr;
@@ -831,17 +1761,40 @@ proven_err_t rs_win_session_start(
     s->temp_password[password_utf8.size] = '\0';
     s->phase = RS_SESS_CONNECTING;
     wcsncpy(s->status_msg, L"Connecting...", 127u);
+    s->start_tick_ms = GetTickCount64();
+    s->up.hf = INVALID_HANDLE_VALUE;
+    s->dn.hf = INVALID_HANDLE_VALUE;
+
+    if (settings != nullptr) {
+        s->settings = *settings;
+        rs_settings_normalize(&s->settings);
+    } else {
+        rs_settings_defaults(&s->settings);
+    }
+
+    proven_result_mem_mut_t tx_mem = alloc.alloc_fn(
+        alloc.ctx, sizeof(rs_agent_chunk_node_t) * RS_WIN_AGENT_TX_CAP, 16u);
+    if (!proven_is_ok(tx_mem.err)) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
+        alloc.free_fn(alloc.ctx, s);
+        return tx_mem.err;
+    }
+    memset(tx_mem.value.ptr, 0, sizeof(rs_agent_chunk_node_t) * RS_WIN_AGENT_TX_CAP);
+    s->tx_q = (rs_agent_chunk_node_t *)tx_mem.value.ptr;
 
     InitializeCriticalSection(&s->state_lock);
     InitializeCriticalSection(&s->display_lock);
     InitializeCriticalSection(&s->cursor_lock);
     InitializeCriticalSection(&s->input_lock);
+    InitializeCriticalSection(&s->agent_lock);
     s->input_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (s->input_event == nullptr) {
+        DeleteCriticalSection(&s->agent_lock);
         DeleteCriticalSection(&s->input_lock);
         DeleteCriticalSection(&s->cursor_lock);
         DeleteCriticalSection(&s->display_lock);
         DeleteCriticalSection(&s->state_lock);
+        alloc.free_fn(alloc.ctx, s->tx_q);
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
         alloc.free_fn(alloc.ctx, s);
         return PROVEN_ERR_NOMEM;
@@ -849,6 +1802,7 @@ proven_err_t rs_win_session_start(
 
     rs_display_init(&s->disp, alloc, RS_DISPLAY_DEFAULT_QUOTA);
     rs_cursor_init(&s->cursor, alloc);
+    rs_vdagent_rx_init(&s->agent_rx, alloc, RS_VD_AGENT_MAX_MSG_BYTES);
 
     s->main_th = CreateThread(nullptr, 0u, rs_main_thread_fn, s, 0u, nullptr);
     if (s->main_th == nullptr) {
@@ -876,9 +1830,34 @@ void rs_win_session_stop(rs_win_session_t *s) {
     rs_spice_channel_close(&s->disp_ch);
     rs_spice_channel_close(&s->main_ch);
 
+    EnterCriticalSection(&s->agent_lock);
+    rs_close_upload_locked(s, "Stopped");
+    rs_close_download_locked(s, true, "Stopped");
+    if (s->tx_q != nullptr) {
+        for (size_t i = 0u; i < s->tx_count; ++i) {
+            size_t idx = (s->tx_head + i) % RS_WIN_AGENT_TX_CAP;
+            if (s->tx_q[idx].bytes != nullptr) {
+                s->alloc.free_fn(s->alloc.ctx, s->tx_q[idx].bytes);
+            }
+        }
+        s->alloc.free_fn(s->alloc.ctx, s->tx_q);
+        s->tx_q = nullptr;
+    }
+    if (s->host_clip_utf8 != nullptr) {
+        s->alloc.free_fn(s->alloc.ctx, s->host_clip_utf8);
+        s->host_clip_utf8 = nullptr;
+    }
+    if (s->guest_clip_utf8 != nullptr) {
+        s->alloc.free_fn(s->alloc.ctx, s->guest_clip_utf8);
+        s->guest_clip_utf8 = nullptr;
+    }
+    rs_vdagent_rx_destroy(&s->agent_rx);
+    LeaveCriticalSection(&s->agent_lock);
+
     rs_cursor_destroy(&s->cursor);
     rs_display_destroy(&s->disp);
     if (s->input_event != nullptr) CloseHandle(s->input_event);
+    DeleteCriticalSection(&s->agent_lock);
     DeleteCriticalSection(&s->input_lock);
     DeleteCriticalSection(&s->cursor_lock);
     DeleteCriticalSection(&s->display_lock);
@@ -889,6 +1868,120 @@ void rs_win_session_stop(rs_win_session_t *s) {
     });
     proven_allocator_t alloc = s->alloc;
     alloc.free_fn(alloc.ctx, s);
+}
+
+void rs_win_session_update_settings(rs_win_session_t *s, const rs_global_settings_t *settings) {
+    if (s == nullptr || settings == nullptr) return;
+    EnterCriticalSection(&s->agent_lock);
+    bool xfer_changed = (s->settings.file_xfer_enabled != settings->file_xfer_enabled);
+    bool force_changed = (s->settings.force_resolution != settings->force_resolution) ||
+                         (s->settings.forced_width != settings->forced_width) ||
+                         (s->settings.forced_height != settings->forced_height);
+    s->settings = *settings;
+    rs_settings_normalize(&s->settings);
+    if (s->agent_connected && xfer_changed) {
+        rs_agent_queue_caps_locked(s, false);
+    }
+    if (s->agent_connected && force_changed && s->settings.force_resolution) {
+        s->last_forced_w = s->settings.forced_width;
+        s->last_forced_h = s->settings.forced_height;
+        s->forced_attempts = 1u;
+        s->last_forced_ms = GetTickCount64();
+        rs_agent_queue_mon_cfg_locked(s, s->settings.forced_width, s->settings.forced_height);
+    }
+    LeaveCriticalSection(&s->agent_lock);
+}
+
+void rs_win_session_send_monitors_config(rs_win_session_t *s, uint32_t width, uint32_t height) {
+    if (s == nullptr || width < RS_FORCED_W_MIN || height < RS_FORCED_H_MIN) return;
+    if (width > RS_FORCED_W_MAX) width = RS_FORCED_W_MAX;
+    if (height > RS_FORCED_H_MAX) height = RS_FORCED_H_MAX;
+    EnterCriticalSection(&s->agent_lock);
+    s->pending_mon_w = width;
+    s->pending_mon_h = height;
+    s->pending_mon_cfg = true;
+    LeaveCriticalSection(&s->agent_lock);
+}
+
+void rs_win_session_set_host_clipboard_utf8(rs_win_session_t *s, const char *utf8, size_t len) {
+    if (s == nullptr || utf8 == nullptr || len > RS_WIN_CLIP_MAX_BYTES) return;
+    EnterCriticalSection(&s->agent_lock);
+    rs_clipboard_mode_t cm = s->settings.clipboard_mode;
+    if (cm == RS_CLIP_BIDIRECTIONAL || cm == RS_CLIP_HOST_TO_GUEST) {
+        proven_result_mem_mut_t mem = s->alloc.alloc_fn(s->alloc.ctx, len + 1u, 1u);
+        if (proven_is_ok(mem.err)) {
+            if (len > 0u) memcpy(mem.value.ptr, utf8, len);
+            mem.value.ptr[len] = '\0';
+            if (s->host_clip_utf8 != nullptr) s->alloc.free_fn(s->alloc.ctx, s->host_clip_utf8);
+            s->host_clip_utf8 = (char *)mem.value.ptr;
+            s->host_clip_len = len;
+            if (s->agent_connected) {
+                s->host_clip_grab_pending = true;
+            }
+        }
+    }
+    LeaveCriticalSection(&s->agent_lock);
+}
+
+bool rs_win_session_take_guest_clipboard_utf8(rs_win_session_t *s, char **out_utf8, size_t *out_len) {
+    if (s == nullptr || out_utf8 == nullptr || out_len == nullptr) return false;
+    *out_utf8 = nullptr;
+    *out_len = 0u;
+    EnterCriticalSection(&s->agent_lock);
+    if (s->guest_clip_utf8 != nullptr) {
+        *out_utf8 = s->guest_clip_utf8;
+        *out_len = s->guest_clip_len;
+        s->guest_clip_utf8 = nullptr;
+        s->guest_clip_len = 0u;
+    }
+    LeaveCriticalSection(&s->agent_lock);
+    return *out_utf8 != nullptr;
+}
+
+void rs_win_session_free_buf(rs_win_session_t *s, void *ptr) {
+    if (s == nullptr || ptr == nullptr) return;
+    s->alloc.free_fn(s->alloc.ctx, ptr);
+}
+
+bool rs_win_session_upload_file(rs_win_session_t *s, const wchar_t *file_path) {
+    if (s == nullptr || file_path == nullptr || file_path[0] == L'\0') return false;
+    bool queued = false;
+    bool agent_ok = false;
+    bool enabled = false;
+    EnterCriticalSection(&s->agent_lock);
+    enabled = s->settings.file_xfer_enabled;
+    agent_ok = s->agent_connected;
+    if (enabled && agent_ok && s->upload_count < RS_WIN_UPLOAD_Q_CAP) {
+        size_t tail = (s->upload_head + s->upload_count) % RS_WIN_UPLOAD_Q_CAP;
+        wcsncpy(s->upload_q[tail], file_path, 1023u);
+        s->upload_q[tail][1023] = L'\0';
+        ++s->upload_count;
+        queued = true;
+    }
+    LeaveCriticalSection(&s->agent_lock);
+    if (!enabled) {
+        rs_win_log_append_utf8("WARN", "[Xfer] Upload skipped: file transfer is disabled in Settings");
+    } else if (!agent_ok) {
+        rs_win_log_append_utf8("WARN", "[Xfer] Upload skipped: guest vdagent is not connected");
+    } else if (!queued) {
+        rs_win_log_append_utf8("WARN", "[Xfer] Upload queue is full");
+    }
+    return queued;
+}
+
+void rs_win_session_cancel_xfers(rs_win_session_t *s) {
+    if (s == nullptr) return;
+    EnterCriticalSection(&s->agent_lock);
+    s->cancel_xfers_req = true;
+    LeaveCriticalSection(&s->agent_lock);
+}
+
+bool rs_win_session_get_xfer_status(rs_win_session_t *s, rs_win_xfer_info_t *out) {
+    if (s == nullptr || out == nullptr) return false;
+    EnterCriticalSection(&s->agent_lock);
+    *out = s->xfer_snap;
+    LeaveCriticalSection(&s->agent_lock);
+    return out->active;
 }
 
 void rs_win_session_enqueue_input(rs_win_session_t *s, const rs_win_input_cmd_t *cmd) {
@@ -916,7 +2009,12 @@ void rs_win_session_enqueue_input(rs_win_session_t *s, const rs_win_input_cmd_t 
     if (s->input_event != nullptr) SetEvent(s->input_event);
 }
 
-bool rs_win_session_paint_surface(rs_win_session_t *s, HDC hdc, RECT dst_rect) {
+bool rs_win_session_paint_surface_ex(
+    rs_win_session_t *s,
+    HDC hdc,
+    RECT src_rect,
+    RECT dst_rect,
+    bool crisp_nearest) {
     if (s == nullptr || hdc == nullptr) return false;
     InterlockedExchange(&s->frame_pending, 0);
     int dst_w = dst_rect.right - dst_rect.left;
@@ -930,26 +2028,58 @@ bool rs_win_session_paint_surface(rs_win_session_t *s, HDC hdc, RECT dst_rect) {
         return false;
     }
 
+    int sl = src_rect.left;
+    int st = src_rect.top;
+    int sr = src_rect.right;
+    int sb = src_rect.bottom;
+    if (sr <= sl || sb <= st) {
+        sl = 0;
+        st = 0;
+        sr = (int)prim->width;
+        sb = (int)prim->height;
+    }
+    if (sl < 0) sl = 0;
+    if (st < 0) st = 0;
+    if (sr > (int)prim->width) sr = (int)prim->width;
+    if (sb > (int)prim->height) sb = (int)prim->height;
+    int sw = sr - sl;
+    int sh = sb - st;
+    if (sw <= 0 || sh <= 0) {
+        LeaveCriticalSection(&s->display_lock);
+        return false;
+    }
+
+    /* Slice starting at row `st` of height `sh` so ySrc=0 is exact top-down without GDI ambiguity. */
+    const uint8_t *slice_bits = prim->pixels + ((size_t)st * (size_t)prim->width * 4u);
     BITMAPINFO bmi = { 0 };
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = (LONG)prim->width;
-    bmi.bmiHeader.biHeight = -(LONG)prim->height; /* top-down BGRX */
+    bmi.bmiHeader.biHeight = -(LONG)sh;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    SetStretchBltMode(hdc, HALFTONE);
-    SetBrushOrgEx(hdc, 0, 0, nullptr);
+    if (crisp_nearest) {
+        SetStretchBltMode(hdc, COLORONCOLOR);
+    } else {
+        SetStretchBltMode(hdc, HALFTONE);
+        SetBrushOrgEx(hdc, 0, 0, nullptr);
+    }
     StretchDIBits(
         hdc,
         dst_rect.left, dst_rect.top, dst_w, dst_h,
-        0, 0, (int)prim->width, (int)prim->height,
-        prim->pixels,
+        sl, 0, sw, sh,
+        slice_bits,
         &bmi,
         DIB_RGB_COLORS,
         SRCCOPY);
     LeaveCriticalSection(&s->display_lock);
     return true;
+}
+
+bool rs_win_session_paint_surface(rs_win_session_t *s, HDC hdc, RECT dst_rect) {
+    RECT empty_src = { 0, 0, 0, 0 };
+    return rs_win_session_paint_surface_ex(s, hdc, empty_src, dst_rect, false);
 }
 
 bool rs_win_session_get_surface_size(rs_win_session_t *s, uint32_t *out_w, uint32_t *out_h) {
@@ -993,6 +2123,80 @@ rs_win_session_phase_t rs_win_session_get_status(
     }
     LeaveCriticalSection(&s->state_lock);
     return ph;
+}
+
+void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
+    if (out == nullptr) return;
+    memset(out, 0, sizeof(*out));
+    if (s == nullptr) return;
+
+    snprintf(out->host, sizeof(out->host), "%s", s->profile.host);
+    out->port = s->profile.port;
+    out->use_tls = s->profile.use_tls;
+    out->abs_mouse = (InterlockedCompareExchange(&s->abs_mouse, 0, 0) != 0);
+    out->uptime_ms = GetTickCount64() - s->start_tick_ms;
+
+    EnterCriticalSection(&s->state_lock);
+    out->phase = s->phase;
+    out->session_id = s->session_id;
+    LeaveCriticalSection(&s->state_lock);
+
+    out->main_connected = (InterlockedCompareExchange(&s->main_up, 0, 0) != 0);
+    out->disp_connected = (InterlockedCompareExchange(&s->disp_up, 0, 0) != 0);
+    out->cur_connected  = (InterlockedCompareExchange(&s->cur_up, 0, 0) != 0);
+    out->inp_connected  = (InterlockedCompareExchange(&s->inp_up, 0, 0) != 0);
+
+    uint64_t rmsg = 0u, tmsg = 0u;
+    if (out->main_connected) {
+        rs_spice_channel_get_stats(&s->main_ch, &out->main_rx_bytes, &out->main_tx_bytes, &rmsg, &tmsg);
+        out->total_rx_msgs += rmsg;
+        out->total_tx_msgs += tmsg;
+    }
+    if (out->disp_connected) {
+        rs_spice_channel_get_stats(&s->disp_ch, &out->disp_rx_bytes, &out->disp_tx_bytes, &rmsg, &tmsg);
+        out->total_rx_msgs += rmsg;
+        out->total_tx_msgs += tmsg;
+    }
+    if (out->cur_connected) {
+        rs_spice_channel_get_stats(&s->cur_ch, &out->cur_rx_bytes, &out->cur_tx_bytes, &rmsg, &tmsg);
+        out->total_rx_msgs += rmsg;
+        out->total_tx_msgs += tmsg;
+    }
+    if (out->inp_connected) {
+        rs_spice_channel_get_stats(&s->inp_ch, &out->inp_rx_bytes, &out->inp_tx_bytes, &rmsg, &tmsg);
+        out->total_rx_msgs += rmsg;
+        out->total_tx_msgs += tmsg;
+    }
+    out->total_rx_bytes = out->main_rx_bytes + out->disp_rx_bytes + out->cur_rx_bytes + out->inp_rx_bytes;
+    out->total_tx_bytes = out->main_tx_bytes + out->disp_tx_bytes + out->cur_tx_bytes + out->inp_tx_bytes;
+
+    EnterCriticalSection(&s->display_lock);
+    const rs_surface_t *prim = rs_display_primary(&s->disp);
+    if (prim != nullptr) {
+        out->guest_w = prim->width;
+        out->guest_h = prim->height;
+    }
+    uint32_t sc = 0u;
+    for (size_t i = 0u; i < RS_DISPLAY_MAX_SURFACES; ++i) {
+        if (s->disp.surfaces[i].active) ++sc;
+    }
+    size_t ci = 0u;
+    for (size_t i = 0u; i < RS_DISPLAY_MAX_CACHE_ITEMS; ++i) {
+        if (s->disp.cache.entries[i].used) ++ci;
+    }
+    out->surface_count = sc;
+    out->cache_items = ci;
+    out->cache_bytes = s->disp.cache.total_bytes;
+    out->cache_max_bytes = s->disp.cache.max_bytes;
+    out->disp_stats = s->disp.stats;
+    LeaveCriticalSection(&s->display_lock);
+
+    EnterCriticalSection(&s->agent_lock);
+    out->vdagent_connected = s->agent_connected;
+    out->vdagent_peer_caps = s->agent_peer_caps;
+    out->preferred_compression = (uint8_t)s->settings.preferred_compression;
+    out->xfer = s->xfer_snap;
+    LeaveCriticalSection(&s->agent_lock);
 }
 
 bool rs_win_session_sync_cursor(
@@ -1088,6 +2292,14 @@ bool rs_win_session_sync_cursor(
 bool rs_win_session_is_abs_mouse(rs_win_session_t *s) {
     if (s == nullptr) return true;
     return InterlockedCompareExchange(&s->abs_mouse, 0, 0) != 0;
+}
+
+bool rs_win_session_is_vdagent_connected(rs_win_session_t *s) {
+    if (s == nullptr) return false;
+    EnterCriticalSection(&s->agent_lock);
+    bool conn = s->agent_connected;
+    LeaveCriticalSection(&s->agent_lock);
+    return conn;
 }
 
 #endif /* _WIN32 */

@@ -2,6 +2,7 @@
 #ifndef RUBRASPICE_INPUTS_H
 #define RUBRASPICE_INPUTS_H
 
+#include "rs_settings.h"
 #include "rs_spice_conn.h"
 
 #include <stdbool.h>
@@ -126,6 +127,15 @@ proven_err_t rs_input_tracker_release_all(
     rs_spice_channel_t *ch,
     proven_net_deadline_t until);
 
+typedef struct {
+    rs_rect_i32_t dst_rect;
+    rs_rect_i32_t src_rect;
+    int32_t       scroll_max_x;
+    int32_t       scroll_max_y;
+    int32_t       integer_scale;
+    bool          crisp_nearest;
+} rs_viewport_layout_t;
+
 rs_rect_i32_t rs_compute_fit_rect(
     int32_t client_w,
     int32_t client_h,
@@ -136,6 +146,24 @@ bool rs_map_client_to_guest(
     int32_t cx,
     int32_t cy,
     rs_rect_i32_t fit,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    uint32_t *out_gx,
+    uint32_t *out_gy);
+
+rs_viewport_layout_t rs_compute_viewport_layout(
+    rs_scale_mode_t mode,
+    int32_t client_w,
+    int32_t client_h,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t top_inset,
+    int32_t scroll_x,
+    int32_t scroll_y);
+bool rs_map_client_to_guest_viewport(
+    int32_t cx,
+    int32_t cy,
+    const rs_viewport_layout_t *vp,
     uint32_t guest_w,
     uint32_t guest_h,
     uint32_t *out_gx,

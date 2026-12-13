@@ -393,3 +393,133 @@ bool rs_map_client_to_guest(
     *out_gy = (uint32_t)gy;
     return true;
 }
+
+rs_viewport_layout_t rs_compute_viewport_layout(
+    rs_scale_mode_t mode,
+    int32_t client_w,
+    int32_t client_h,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t top_inset,
+    int32_t scroll_x,
+    int32_t scroll_y) {
+    rs_viewport_layout_t vp = { 0 };
+    if (top_inset < 0) top_inset = 0;
+    int32_t avail_w = client_w;
+    int32_t avail_h = client_h - top_inset;
+    if (avail_w <= 0 || avail_h <= 0 || guest_w == 0u || guest_h == 0u) {
+        return vp;
+    }
+
+    int32_t gw = (guest_w > (uint32_t)INT32_MAX) ? INT32_MAX : (int32_t)guest_w;
+    int32_t gh = (guest_h > (uint32_t)INT32_MAX) ? INT32_MAX : (int32_t)guest_h;
+
+    switch (mode) {
+    case RS_SCALE_ONE_TO_ONE:
+        if (gw <= avail_w) {
+            int32_t l = (avail_w - gw) / 2;
+            vp.dst_rect.left = l;
+            vp.dst_rect.right = l + gw;
+            vp.src_rect.left = 0;
+            vp.src_rect.right = gw;
+            vp.scroll_max_x = 0;
+        } else {
+            vp.scroll_max_x = gw - avail_w;
+            int32_t sx = scroll_x;
+            if (sx < 0) sx = 0;
+            if (sx > vp.scroll_max_x) sx = vp.scroll_max_x;
+            vp.dst_rect.left = 0;
+            vp.dst_rect.right = avail_w;
+            vp.src_rect.left = sx;
+            vp.src_rect.right = sx + avail_w;
+        }
+        if (gh <= avail_h) {
+            int32_t t = top_inset + (avail_h - gh) / 2;
+            vp.dst_rect.top = t;
+            vp.dst_rect.bottom = t + gh;
+            vp.src_rect.top = 0;
+            vp.src_rect.bottom = gh;
+            vp.scroll_max_y = 0;
+        } else {
+            vp.scroll_max_y = gh - avail_h;
+            int32_t sy = scroll_y;
+            if (sy < 0) sy = 0;
+            if (sy > vp.scroll_max_y) sy = vp.scroll_max_y;
+            vp.dst_rect.top = top_inset;
+            vp.dst_rect.bottom = top_inset + avail_h;
+            vp.src_rect.top = sy;
+            vp.src_rect.bottom = sy + avail_h;
+        }
+        vp.integer_scale = 1;
+        vp.crisp_nearest = false;
+        return vp;
+
+    case RS_SCALE_STRETCH:
+        vp.dst_rect = (rs_rect_i32_t){ 0, top_inset, avail_w, top_inset + avail_h };
+        vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
+        return vp;
+
+    case RS_SCALE_INTEGER: {
+        int32_t sx = avail_w / gw;
+        int32_t sy = avail_h / gh;
+        int32_t s = (sx < sy) ? sx : sy;
+        if (s >= 1) {
+            int32_t dw = gw * s;
+            int32_t dh = gh * s;
+            int32_t l = (avail_w - dw) / 2;
+            int32_t t = top_inset + (avail_h - dh) / 2;
+            vp.dst_rect = (rs_rect_i32_t){ l, t, l + dw, t + dh };
+            vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
+            vp.integer_scale = s;
+            vp.crisp_nearest = (s >= 2);
+            return vp;
+        }
+        vp.dst_rect = rs_compute_fit_rect(client_w, client_h, guest_w, guest_h, top_inset);
+        vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
+        return vp;
+    }
+
+    case RS_SCALE_FIT:
+    case RS_SCALE_AUTO_RESIZE:
+    default:
+        vp.dst_rect = rs_compute_fit_rect(client_w, client_h, guest_w, guest_h, top_inset);
+        vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
+        return vp;
+    }
+}
+
+bool rs_map_client_to_guest_viewport(
+    int32_t cx,
+    int32_t cy,
+    const rs_viewport_layout_t *vp,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    uint32_t *out_gx,
+    uint32_t *out_gy) {
+    if (vp == nullptr || out_gx == nullptr || out_gy == nullptr ||
+        guest_w == 0u || guest_h == 0u) {
+        return false;
+    }
+    int32_t dst_w = vp->dst_rect.right - vp->dst_rect.left;
+    int32_t dst_h = vp->dst_rect.bottom - vp->dst_rect.top;
+    int32_t src_w = vp->src_rect.right - vp->src_rect.left;
+    int32_t src_h = vp->src_rect.bottom - vp->src_rect.top;
+    if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) {
+        return false;
+    }
+    if (cx < vp->dst_rect.left || cx >= vp->dst_rect.right ||
+        cy < vp->dst_rect.top || cy >= vp->dst_rect.bottom) {
+        return false;
+    }
+    int64_t gx = (int64_t)vp->src_rect.left +
+                 (((int64_t)(cx - vp->dst_rect.left) * (int64_t)src_w) / (int64_t)dst_w);
+    int64_t gy = (int64_t)vp->src_rect.top +
+                 (((int64_t)(cy - vp->dst_rect.top) * (int64_t)src_h) / (int64_t)dst_h);
+    if (gx < 0) gx = 0;
+    if (gy < 0) gy = 0;
+    if (gx >= (int64_t)guest_w) gx = (int64_t)guest_w - 1;
+    if (gy >= (int64_t)guest_h) gy = (int64_t)guest_h - 1;
+    *out_gx = (uint32_t)gx;
+    *out_gy = (uint32_t)gy;
+    return true;
+}

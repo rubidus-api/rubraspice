@@ -8,6 +8,7 @@
 
 #include "rs_spice_proto.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -89,7 +90,20 @@ typedef struct {
     uint8_t              channel_type;
     uint8_t              channel_id;
     size_t               max_msg_bytes;
+    _Atomic uint64_t     rx_bytes;
+    _Atomic uint64_t     tx_bytes;
+    _Atomic uint64_t     rx_msgs;
+    _Atomic uint64_t     tx_msgs;
 } rs_spice_channel_t;
+
+typedef struct {
+    bool     initialized;
+    uint64_t last_ms;
+    uint64_t last_rx;
+    uint64_t last_tx;
+    uint64_t rx_bps;
+    uint64_t tx_bps;
+} rs_bw_meter_t;
 
 /**
  * @brief Read exactly `len` bytes from `t` (handling split reads) until `until`.
@@ -292,5 +306,24 @@ void rs_spice_format_diag(
     uint16_t port,
     char *out,
     size_t out_cap);
+
+void rs_spice_channel_get_stats(
+    const rs_spice_channel_t *ch,
+    uint64_t *rx_bytes,
+    uint64_t *tx_bytes,
+    uint64_t *rx_msgs,
+    uint64_t *tx_msgs);
+
+void rs_bw_meter_init(rs_bw_meter_t *m);
+void rs_bw_meter_sample(
+    rs_bw_meter_t *m,
+    uint64_t now_ms,
+    uint64_t total_rx,
+    uint64_t total_tx,
+    uint64_t *out_rx_bps,
+    uint64_t *out_tx_bps);
+
+void rs_format_bytes(uint64_t bytes, char *out, size_t cap);
+void rs_format_rate(uint64_t bps, char *out, size_t cap);
 
 #endif /* RUBRASPICE_SPICE_CONN_H */

@@ -27,6 +27,6 @@ ca_path=C:\certs\spice-ca.pem
 
 ## 현재 지원 범위 및 제한사항
 
-- **인증**: RedLink v2.2와 SPICE 티켓 비밀번호(`RSA-OAEP-SHA1`) 방식을 지원하며, `v0.0.3`에서는 SASL / Kerberos 인증은 지원하지 않습니다.
-- **채널**: Main, Display, Cursor, Inputs를 구현했습니다. 게스트 에이전트(`vdagent` 클립보드·자동 해상도), 오디오(Playback/Record), USB 리디렉션, 스마트카드 채널은 이후 단계에서 다룹니다.
+- **인증**: RedLink v2.2와 SPICE 티켓 비밀번호(`RSA-OAEP-SHA1`) 방식을 지원하며, `v0.0.4`에서는 SASL / Kerberos 인증은 지원하지 않습니다.
+- **채널 및 에이전트**: Main, Display, Cursor, Inputs 및 SPICE `vdagent`(UTF-8 클립보드 동기화, 파일 업로드/다운로드, `MONITORS_CONFIG` 해상도 제어)를 구현했습니다. 오디오(Playback/Record), USB 리디렉션, 스마트카드 채널은 이후 단계에서 다룹니다.
 - **코덱**: `BITMAP`, `LZ_RGB`, `LZ4`, `QUIC` 소프트웨어 디코더와 Windows WIC JPEG 디코딩을 검증했습니다. Media Foundation(`H.264`/`VP8`/`VP9`) 경로는 `mfplat.dll` / `mfuuid`와 컴파일·링크까지 확인했으며 실시간 비디오 스트림 서버 검증은 아직 남아 있습니다.

@@ -2,15 +2,22 @@
 #ifdef _WIN32
 
 #include "win_ui.h"
+#include "win_info.h"
 #include "win_log.h"
+#include "win_res_dlg.h"
 #include "win_session.h"
+#include "win_settings_dlg.h"
 
 #include "proven.h"
 #include "rs_inputs.h"
 #include "rs_profiles.h"
+#include "rs_settings.h"
 
 #include "slit_gui.h"
 
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,86 +25,124 @@
 #define RS_IDI_APP_ICON 1
 
 enum {
-    ID_CONN_ROW_BASE  = 1000,
-    ID_CONN_EDIT_NAME = 2001,
-    ID_CONN_EDIT_HOST = 2002,
-    ID_CONN_EDIT_PORT = 2003,
-    ID_CONN_CHK_TLS   = 2004,
-    ID_CONN_EDIT_CA   = 2005,
-    ID_CONN_BTN_CONN  = 2010,
-    ID_CONN_BTN_SAVE  = 2011,
-    ID_CONN_BTN_NEW   = 2012,
-    ID_CONN_BTN_DEL   = 2013,
-    ID_CONN_BTN_LOG   = 2014,
+    ID_CONN_ROW_BASE     = 1000,
+    ID_CONN_EDIT_NAME    = 2001,
+    ID_CONN_EDIT_HOST    = 2002,
+    ID_CONN_EDIT_PORT    = 2003,
+    ID_CONN_CHK_TLS      = 2004,
+    ID_CONN_EDIT_CA      = 2005,
+    ID_CONN_BTN_BROWSE   = 2006,
+    ID_CONN_BTN_CONN     = 2010,
+    ID_CONN_BTN_SAVE     = 2011,
+    ID_CONN_BTN_NEW      = 2012,
+    ID_CONN_BTN_DEL      = 2013,
+    ID_CONN_BTN_SETTINGS = 2014,
+    ID_CONN_BTN_LOG      = 2015,
 
-    ID_TB_PIN         = 3001,
-    ID_TB_CAD         = 3002,
-    ID_TB_FIT         = 3003,
-    ID_TB_CAPTURE     = 3004,
-    ID_TB_DISCONNECT  = 3005,
-    ID_TB_FULLSCREEN  = 3006,
-    ID_TB_LOG         = 3007,
+    ID_TB_PIN            = 3001,
+    ID_TB_FIT            = 3002,
+    ID_TB_KEY            = 3003,
+    ID_TB_CLIP           = 3004,
+    ID_TB_DISCONNECT     = 3005,
+    ID_TB_RES            = 3006,
+    ID_TB_UP             = 3007,
+    ID_TB_DN             = 3008,
 
-    IDT_TB_AUTOHIDE   = 1,
+    ID_SYS_INFO          = 0x0010,
+    ID_SYS_MESSAGES      = 0x0020,
+    ID_SYS_SETTINGS      = 0x0030,
+    ID_SYS_FULLSCREEN    = 0x0040,
+    ID_SYS_CAD           = 0x0050,
+    ID_SYS_CANCEL_XFER   = 0x0060,
+
+    IDT_TB_AUTOHIDE      = 1,
+    IDT_AUTO_RESIZE      = 2,
 
     WM_APP_TOGGLE_CAPTURE    = (WM_APP + 10),
     WM_APP_TOGGLE_FULLSCREEN = (WM_APP + 11),
     WM_APP_SEND_CAD          = (WM_APP + 12),
 };
 
+static const wchar_t k_key_tooltip[] =
+    L"Passthrough Input (Ctrl+Alt+F12)\r\n"
+    L"\r\n"
+    L"Locks the mouse pointer inside the viewer area (for relative mouse mode) "
+    L"and forwards Windows system keys (Win, Alt+Tab, Alt+Esc, Alt+F4, PrintScreen) "
+    L"directly to the remote VM instead of your local desktop.\r\n"
+    L"\r\n"
+    L"Shortcuts:\r\n"
+    L"  Ctrl+Alt+F12         Toggle Passthrough Input on/off\r\n"
+    L"  Ctrl+Alt+Enter       Toggle Fullscreen\r\n"
+    L"  Ctrl+Alt+End / Ins   Send Ctrl+Alt+Del to guest";
+
 typedef struct rs_viewer_win rs_viewer_win_t;
 
 struct rs_win_app {
-    HINSTANCE        hinst;
-    proven_allocator_t alloc;
-    wchar_t          ini_path[1024];
-    rs_profile_list_t profiles;
-    int              selected_idx;
+    HINSTANCE            hinst;
+    proven_allocator_t   alloc;
+    wchar_t              ini_path[1024];
+    rs_profile_list_t    profiles;
+    rs_global_settings_t settings;
+    rs_clipboard_mode_t  last_active_clip_mode;
+    int                  selected_idx;
 
-    wchar_t          edit_name[RS_PROFILE_NAME_CAP];
-    wchar_t          edit_host[RS_PROFILE_HOST_CAP];
-    wchar_t          edit_port[16];
-    wchar_t          edit_ca[RS_PROFILE_CA_CAP];
-    bool             edit_tls;
+    wchar_t              edit_name[RS_PROFILE_NAME_CAP];
+    wchar_t              edit_host[RS_PROFILE_HOST_CAP];
+    wchar_t              edit_port[16];
+    wchar_t              edit_ca[RS_PROFILE_CA_CAP];
+    bool                 edit_tls;
 
-    slit_gui_win    *conn_win;
-    rs_viewer_win_t *viewer;
+    slit_gui_win        *conn_win;
+    rs_viewer_win_t     *viewer;
 };
 
 struct rs_viewer_win {
-    rs_win_app_t     *app;
-    HWND              hwnd;
-    HWND              tb_hwnd;
-    slit_gui_win     *tb_slit;
-    rs_win_session_t *sess;
+    rs_win_app_t        *app;
+    wchar_t              prof_name[RS_PROFILE_NAME_CAP];
+    HWND                 hwnd;
+    HWND                 tb_hwnd;
+    HWND                 tb_tooltip;
+    slit_gui_win        *tb_slit;
+    rs_win_session_t    *sess;
 
-    bool              tb_pinned;
-    bool              tb_floating_vis;
-    bool              fit_scale;
-    bool              captured;
-    bool              fullscreen;
-    bool              saved_tb_pinned;
-    bool              disconnecting;
+    bool                 tb_pinned;
+    bool                 tb_floating_vis;
+    int                  tb_wheel_acc;
+    RECT                 tb_key_rect;
+    RECT                 tb_clip_rect;
+    wchar_t              tb_clip_tip[256];
 
-    WINDOWPLACEMENT   saved_wp;
-    DWORD             saved_style;
-    DWORD             saved_exstyle;
+    rs_scale_mode_t      scale_mode;
+    int32_t              scroll_x;
+    int32_t              scroll_y;
+    bool                 in_scroll_sync;
+    bool                 captured;
+    bool                 fullscreen;
+    bool                 saved_tb_pinned;
+    bool                 disconnecting;
+    bool                 clip_listening;
+    bool                 clip_self_update;
+    bool                 error_log_opened;
 
-    HHOOK             kbd_hook;
-    bool              hook_lctrl;
-    bool              hook_rctrl;
-    bool              hook_lalt;
-    bool              hook_ralt;
+    WINDOWPLACEMENT      saved_wp;
+    DWORD                saved_style;
+    DWORD                saved_exstyle;
 
-    uint32_t          last_gw;
-    uint32_t          last_gh;
+    HHOOK                kbd_hook;
+    bool                 hook_lctrl;
+    bool                 hook_rctrl;
+    bool                 hook_lalt;
+    bool                 hook_ralt;
 
-    uint64_t          cursor_gen;
-    HCURSOR           guest_cursor;
-    bool              cursor_visible;
+    uint32_t             last_gw;
+    uint32_t             last_gh;
 
-    bool              have_last_pt;
-    POINT             last_pt;
+    uint64_t             cursor_gen;
+    HCURSOR              guest_cursor;
+    bool                 cursor_visible;
+
+    bool                 have_last_pt;
+    POINT                last_pt;
 };
 
 static rs_viewer_win_t *g_hook_viewer = nullptr;
@@ -137,8 +182,11 @@ static void rs_init_ini_path(rs_win_app_t *app) {
     wcscpy(app->ini_path, L"rubraspice.ini");
 }
 
-static void rs_load_profiles_from_disk(rs_win_app_t *app) {
+static void rs_load_config_from_disk(rs_win_app_t *app) {
     rs_profile_list_init(&app->profiles);
+    rs_settings_defaults(&app->settings);
+    app->last_active_clip_mode = RS_CLIP_BIDIRECTIONAL;
+
     HANDLE hf = CreateFileW(
         app->ini_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return;
@@ -150,11 +198,17 @@ static void rs_load_profiles_from_disk(rs_win_app_t *app) {
             DWORD got = 0u;
             if (ReadFile(hf, buf.value.ptr, (DWORD)fsz.QuadPart, &got, nullptr) &&
                 got == (DWORD)fsz.QuadPart) {
-                rs_profile_list_t parsed;
-                if (proven_is_ok(rs_profiles_parse(
-                        &parsed,
+                rs_profile_list_t parsed_prof;
+                rs_global_settings_t parsed_set;
+                if (proven_is_ok(rs_config_parse(
+                        &parsed_prof,
+                        &parsed_set,
                         (proven_u8str_view_t){ .ptr = buf.value.ptr, .size = got }))) {
-                    app->profiles = parsed;
+                    app->profiles = parsed_prof;
+                    app->settings = parsed_set;
+                    if (parsed_set.clipboard_mode != RS_CLIP_OFF) {
+                        app->last_active_clip_mode = parsed_set.clipboard_mode;
+                    }
                 }
             }
             app->alloc.free_fn(app->alloc.ctx, buf.value.ptr);
@@ -163,9 +217,9 @@ static void rs_load_profiles_from_disk(rs_win_app_t *app) {
     CloseHandle(hf);
 }
 
-static bool rs_save_profiles_to_disk(rs_win_app_t *app) {
+static bool rs_save_config_to_disk(rs_win_app_t *app) {
     proven_u8str_t formatted = { 0 };
-    if (!proven_is_ok(rs_profiles_format(&app->profiles, app->alloc, &formatted))) {
+    if (!proven_is_ok(rs_config_format(&app->profiles, &app->settings, app->alloc, &formatted))) {
         return false;
     }
     proven_u8str_view_t fv = proven_u8str_as_view(&formatted);
@@ -183,7 +237,7 @@ static bool rs_save_profiles_to_disk(rs_win_app_t *app) {
         werr = GetLastError();
     }
     if (!ok) {
-        rs_win_log_appendf_utf8("ERROR", "[Profile] Failed to write rubraspice.ini (Win32 error %lu)",
+        rs_win_log_appendf_utf8("ERROR", "[Config] Failed to write rubraspice.ini (Win32 error %lu)",
                                 (unsigned long)werr);
     }
     proven_u8str_destroy(app->alloc, &formatted);
@@ -203,7 +257,7 @@ static void rs_load_editor_from_selected(rs_win_app_t *app) {
         app->edit_name[0] = L'\0';
         app->edit_host[0] = L'\0';
         wcscpy(app->edit_port, L"5900");
-        app->edit_tls = true;
+        app->edit_tls = app->settings.default_tls;
         app->edit_ca[0] = L'\0';
     }
 }
@@ -370,21 +424,258 @@ static bool rs_prompt_password_modal(
     return ok;
 }
 
-/* ---- Viewer + Floating Top Toolbar ---- */
-static rs_rect_i32_t rs_viewer_target_rect(const rs_viewer_win_t *vw, int cw, int ch, uint32_t gw, uint32_t gh) {
-    int top_inset = 0;
-    if (vw->tb_pinned && vw->tb_slit != nullptr) {
-        top_inset = slit_gui_px(vw->tb_slit, 38);
+/* ---- Toolbar Compact Spacing, Layout & Tooltips ---- */
+typedef struct {
+    int id;
+    const wchar_t *label;
+    bool is_check;
+} rs_tb_item_spec_t;
+
+static const rs_tb_item_spec_t k_tb_items[8] = {
+    { ID_TB_PIN,        L"Pin",        true  },
+    { ID_TB_FIT,        L"Fit",        true  },
+    { ID_TB_KEY,        L"Key",        true  },
+    { ID_TB_CLIP,       L"Clip.",      true  },
+    { ID_TB_DISCONNECT, L"Disconnect", false },
+    { ID_TB_RES,        L"Res.",       false },
+    { ID_TB_UP,         L"Up",         false },
+    { ID_TB_DN,         L"Dn",         false },
+};
+
+static int rs_align_up_i32(int v, int align) {
+    return (align > 0 && v > 0) ? ((v + align - 1) / align * align) : v;
+}
+
+/* Compute tab-stop-aligned compact widths (in DIPs) and exact rects so gaps stay uniform (~4px). */
+static void rs_tb_compute_geometry(rs_viewer_win_t *vw, int out_dips[8]) {
+    for (int i = 0; i < 8; ++i) out_dips[i] = 48;
+    if (vw == nullptr || vw->tb_slit == nullptr || vw->tb_hwnd == nullptr) return;
+
+    UINT dpi_u = GetDpiForWindow(vw->tb_hwnd);
+    int dpi = (dpi_u > 0u) ? (int)dpi_u : 96;
+
+    NONCLIENTMETRICSW nm = { .cbSize = sizeof(nm) };
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(nm), &nm, 0);
+    LOGFONTW lf = nm.lfMessageFont;
+    lf.lfHeight = -slit_gui_px(vw->tb_slit, 11);
+    lf.lfWidth = 0;
+    lf.lfWeight = FW_NORMAL;
+    HFONT f = CreateFontIndirectW(&lf);
+
+    HDC dc = GetDC(vw->tb_hwnd);
+    HGDIOBJ oldf = (dc && f) ? SelectObject(dc, f) : nullptr;
+    SIZE sw = { 0 }, sh = { 0 }, s0 = { 0 }, sg = { 0 }, ssp = { 0 };
+    int text_h = slit_gui_px(vw->tb_slit, 12);
+    int check_prefix = slit_gui_px(vw->tb_slit, 14);
+    int text_w[8] = { 0 };
+    if (dc) {
+        GetTextExtentPoint32W(dc, L"W", 1, &sw);
+        GetTextExtentPoint32W(dc, L"\xD55C", 1, &sh);
+        GetTextExtentPoint32W(dc, L"0", 1, &s0);
+        text_h = sw.cy;
+        GetTextExtentPoint32W(dc, L"\x2611", 1, &sg);
+        GetTextExtentPoint32W(dc, L" ", 1, &ssp);
+        check_prefix = sg.cx + ssp.cx;
+        for (int i = 0; i < 8; ++i) {
+            SIZE sz = { 0 };
+            GetTextExtentPoint32W(dc, k_tb_items[i].label, (int)wcslen(k_tb_items[i].label), &sz);
+            text_w[i] = sz.cx;
+        }
     }
-    if (!vw->fit_scale && gw > 0u && gh > 0u) {
-        int avail_h = ch - top_inset;
-        int w = (int)gw;
-        int h = (int)gh;
-        int l = (cw > w) ? ((cw - w) / 2) : 0;
-        int t = top_inset + ((avail_h > h) ? ((avail_h - h) / 2) : 0);
-        return (rs_rect_i32_t){ .left = l, .top = t, .right = l + w, .bottom = t + h };
+    if (oldf) SelectObject(dc, oldf);
+    if (dc) ReleaseDC(vw->tb_hwnd, dc);
+    if (f) DeleteObject(f);
+
+    int cell = sw.cx > sh.cx ? sw.cx : sh.cx;
+    if (s0.cx > cell) cell = s0.cx;
+    if (cell <= 0) cell = slit_gui_px(vw->tb_slit, 11);
+    int tab = 4 * cell;
+    int gap = slit_gui_px(vw->tb_slit, 4);
+    int pad = slit_gui_px(vw->tb_slit, 6);
+    int line_h = text_h + slit_gui_px(vw->tb_slit, 8);
+
+    RECT tbr = { 0 };
+    GetClientRect(vw->tb_hwnd, &tbr);
+    int full_w = tbr.right - tbr.left;
+    int avail_w = full_w;
+    if (avail_w < tab) avail_w = tab;
+
+    int px_w[8];
+    for (int i = 0; i < 8; ++i) {
+        int needed = text_w[i] + (k_tb_items[i].is_check ? check_prefix : 0) + 2 * pad;
+        int k = 1;
+        while (k * tab - gap < needed && k < 12) ++k;
+        int target_px = k * tab - gap;
+        if (target_px < needed) target_px = needed;
+        int dip = (target_px * 96) / dpi;
+        while (dip > 16 && MulDiv(dip, dpi, 96) > target_px) --dip;
+        if (dip < 20) dip = 20;
+        out_dips[i] = dip;
+        px_w[i] = slit_gui_px(vw->tb_slit, dip);
     }
-    return rs_compute_fit_rect(cw, ch, gw, gh, top_inset);
+
+    /* Compute flow rects cleanly (retrying beside scrollbar if wrapped) */
+    int lines = 1;
+    for (int pass = 0; pass < 2; ++pass) {
+        int w_lim = (pass == 0) ? full_w : (full_w - slit_gui_px(vw->tb_slit, 16));
+        if (w_lim < 0) w_lim = 0;
+        int x = 0, line = 0;
+        bool on_line = false;
+        for (int i = 0; i < 8; ++i) {
+            int nx = on_line ? rs_align_up_i32(x + gap, tab) : 0;
+            if (on_line && nx + px_w[i] > w_lim) {
+                ++line;
+                nx = 0;
+            }
+            RECT r = { nx, line * line_h, nx + px_w[i], (line + 1) * line_h };
+            if (k_tb_items[i].id == ID_TB_KEY) vw->tb_key_rect = r;
+            if (k_tb_items[i].id == ID_TB_CLIP) vw->tb_clip_rect = r;
+            x = nx + px_w[i];
+            on_line = true;
+        }
+        lines = line + 1;
+        if (lines <= 1) break;
+    }
+}
+
+static void rs_tb_sync_tooltips(rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->tb_hwnd == nullptr || vw->tb_tooltip == nullptr) return;
+    int dips[8];
+    rs_tb_compute_geometry(vw, dips);
+
+    bool vd_ok = rs_win_session_is_vdagent_connected(vw->sess);
+    if (!vd_ok) {
+        _snwprintf(vw->tb_clip_tip, 256u,
+                   L"Clipboard Sync (Inactive)\r\n\r\n"
+                   L"Waiting for SPICE vdagent inside the guest VM. "
+                   L"Install/start spice-vdagentd in the guest to enable clipboard and file transfer.");
+    } else if (vw->app->settings.clipboard_mode == RS_CLIP_OFF) {
+        _snwprintf(vw->tb_clip_tip, 256u,
+                   L"Clipboard Sync (Paused)\r\n\r\n"
+                   L"Guest vdagent is connected, but clipboard sharing is currently toggled OFF. "
+                   L"Click Clip. to resume text sync.");
+    } else {
+        const char *mname = rs_clipboard_mode_name(vw->app->settings.clipboard_mode);
+        wchar_t wm[64] = { 0 };
+        rs_utf8_to_wide(mname, wm, 64u);
+        _snwprintf(vw->tb_clip_tip, 256u,
+                   L"Clipboard Sync (Active: %ls)\r\n\r\n"
+                   L"Guest vdagent is connected and UTF-8 clipboard synchronization is active. "
+                   L"Click Clip. to pause or resume.",
+                   wm);
+    }
+    vw->tb_clip_tip[255] = L'\0';
+
+    TOOLINFOW ti_key = {
+        .cbSize = sizeof(ti_key),
+        .hwnd = vw->tb_hwnd,
+        .uId = (UINT_PTR)ID_TB_KEY,
+        .rect = vw->tb_key_rect,
+    };
+    SendMessageW(vw->tb_tooltip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti_key);
+
+    TOOLINFOW ti_clip = {
+        .cbSize = sizeof(ti_clip),
+        .hwnd = vw->tb_hwnd,
+        .uId = (UINT_PTR)ID_TB_CLIP,
+        .rect = vw->tb_clip_rect,
+        .lpszText = vw->tb_clip_tip,
+    };
+    SendMessageW(vw->tb_tooltip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti_clip);
+    SendMessageW(vw->tb_tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti_clip);
+}
+
+static int rs_tb_total_width_px(const rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->tb_slit == nullptr) return 520;
+    int dips[8];
+    rs_tb_compute_geometry((rs_viewer_win_t *)vw, dips);
+    int sum = 0;
+    for (int i = 0; i < 8; ++i) {
+        sum += slit_gui_px(vw->tb_slit, dips[i]) + slit_gui_px(vw->tb_slit, 8);
+    }
+    return sum + slit_gui_px(vw->tb_slit, 8);
+}
+
+static int rs_viewer_top_inset(const rs_viewer_win_t *vw) {
+    if (vw != nullptr && vw->tb_pinned && vw->tb_slit != nullptr) {
+        return slit_gui_px(vw->tb_slit, 34);
+    }
+    return 0;
+}
+
+static rs_viewport_layout_t rs_viewer_layout_calc(
+    const rs_viewer_win_t *vw,
+    int cw,
+    int ch,
+    uint32_t gw,
+    uint32_t gh) {
+    int top_inset = rs_viewer_top_inset(vw);
+    return rs_compute_viewport_layout(
+        vw->scale_mode, cw, ch, gw, gh, top_inset, vw->scroll_x, vw->scroll_y);
+}
+
+static void rs_viewer_sync_scrollbars(rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->hwnd == nullptr || vw->in_scroll_sync) return;
+    vw->in_scroll_sync = true;
+
+    uint32_t gw = 0u, gh = 0u;
+    bool has_sz = (vw->sess != nullptr && rs_win_session_get_surface_size(vw->sess, &gw, &gh));
+    if (vw->scale_mode != RS_SCALE_ONE_TO_ONE || !has_sz) {
+        vw->scroll_x = 0;
+        vw->scroll_y = 0;
+        ShowScrollBar(vw->hwnd, SB_BOTH, FALSE);
+        vw->in_scroll_sync = false;
+        return;
+    }
+
+    RECT cr;
+    GetClientRect(vw->hwnd, &cr);
+    int cw = cr.right - cr.left;
+    int ch = cr.bottom - cr.top;
+    int top_inset = rs_viewer_top_inset(vw);
+    int avail_h = ch - top_inset;
+    if (avail_h < 1) avail_h = 1;
+    if (cw < 1) cw = 1;
+
+    if ((int)gw > cw) {
+        int max_x = (int)gw - cw;
+        if (vw->scroll_x < 0) vw->scroll_x = 0;
+        if (vw->scroll_x > max_x) vw->scroll_x = max_x;
+        SCROLLINFO si = {
+            .cbSize = sizeof(si),
+            .fMask = SIF_RANGE | SIF_PAGE | SIF_POS,
+            .nMin = 0,
+            .nMax = (int)gw - 1,
+            .nPage = (UINT)cw,
+            .nPos = vw->scroll_x,
+        };
+        ShowScrollBar(vw->hwnd, SB_HORZ, TRUE);
+        SetScrollInfo(vw->hwnd, SB_HORZ, &si, TRUE);
+    } else {
+        vw->scroll_x = 0;
+        ShowScrollBar(vw->hwnd, SB_HORZ, FALSE);
+    }
+
+    if ((int)gh > avail_h) {
+        int max_y = (int)gh - avail_h;
+        if (vw->scroll_y < 0) vw->scroll_y = 0;
+        if (vw->scroll_y > max_y) vw->scroll_y = max_y;
+        SCROLLINFO si = {
+            .cbSize = sizeof(si),
+            .fMask = SIF_RANGE | SIF_PAGE | SIF_POS,
+            .nMin = 0,
+            .nMax = (int)gh - 1,
+            .nPage = (UINT)avail_h,
+            .nPos = vw->scroll_y,
+        };
+        ShowScrollBar(vw->hwnd, SB_VERT, TRUE);
+        SetScrollInfo(vw->hwnd, SB_VERT, &si, TRUE);
+    } else {
+        vw->scroll_y = 0;
+        ShowScrollBar(vw->hwnd, SB_VERT, FALSE);
+    }
+
+    vw->in_scroll_sync = false;
 }
 
 static void rs_viewer_layout_toolbar(rs_viewer_win_t *vw) {
@@ -392,14 +683,14 @@ static void rs_viewer_layout_toolbar(rs_viewer_win_t *vw) {
     RECT cr;
     GetClientRect(vw->hwnd, &cr);
     int cw = cr.right - cr.left;
-    int tb_h = slit_gui_px(vw->tb_slit, 38);
+    int tb_h = slit_gui_px(vw->tb_slit, 34);
     if (vw->tb_pinned) {
         SetWindowPos(
             vw->tb_hwnd, HWND_TOP, 0, 0, cw, tb_h,
             SWP_SHOWWINDOW | SWP_NOACTIVATE);
     } else if (vw->tb_floating_vis) {
-        int max_w = slit_gui_px(vw->tb_slit, 960);
-        int tb_w = cw < max_w ? cw : max_w;
+        int want_w = rs_tb_total_width_px(vw);
+        int tb_w = (cw < want_w) ? cw : want_w;
         int x = (cw - tb_w) / 2;
         SetWindowPos(
             vw->tb_hwnd, HWND_TOP, x, 0, tb_w, tb_h,
@@ -407,6 +698,29 @@ static void rs_viewer_layout_toolbar(rs_viewer_win_t *vw) {
     } else {
         ShowWindow(vw->tb_hwnd, SW_HIDE);
     }
+    rs_tb_sync_tooltips(vw);
+}
+
+static void rs_viewer_update_title(const rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->hwnd == nullptr) return;
+    wchar_t title[192];
+    if (vw->last_gw > 0u && vw->last_gh > 0u) {
+        _snwprintf(title, 192u, L"RubraSpice \u2014 %ls (%ux%u)",
+                   vw->prof_name, (unsigned)vw->last_gw, (unsigned)vw->last_gh);
+    } else {
+        _snwprintf(title, 192u, L"RubraSpice \u2014 %ls", vw->prof_name);
+    }
+    title[191] = L'\0';
+    SetWindowTextW(vw->hwnd, title);
+}
+
+static void rs_viewer_sync_info_ctx(const rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->hwnd == nullptr) return;
+    RECT cr;
+    GetClientRect(vw->hwnd, &cr);
+    rs_win_info_update_context(
+        vw->sess, &vw->app->settings, vw->scale_mode,
+        cr.right - cr.left, cr.bottom - cr.top);
 }
 
 static LRESULT CALLBACK rs_ll_kbd_proc(int code, WPARAM wp, LPARAM lp) {
@@ -554,7 +868,9 @@ static void rs_viewer_set_fullscreen(rs_viewer_win_t *vw, bool enable) {
             rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
             SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         rs_viewer_layout_toolbar(vw);
-        rs_viewer_update_capture(vw, true);
+        if (vw->app->settings.auto_capture_fullscreen) {
+            rs_viewer_update_capture(vw, true);
+        }
     } else {
         rs_viewer_release_capture(vw);
         vw->fullscreen = false;
@@ -571,14 +887,23 @@ static void rs_viewer_set_fullscreen(rs_viewer_win_t *vw, bool enable) {
         rs_viewer_layout_toolbar(vw);
         rs_viewer_sync_kbd_hook(vw);
     }
+    rs_viewer_sync_scrollbars(vw);
+    rs_viewer_sync_info_ctx(vw);
     InvalidateRect(vw->hwnd, nullptr, FALSE);
     if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+    rs_tb_sync_tooltips(vw);
 }
 
 static void rs_viewer_close_to_list(rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->disconnecting) return;
     vw->disconnecting = true;
     KillTimer(vw->hwnd, IDT_TB_AUTOHIDE);
+    KillTimer(vw->hwnd, IDT_AUTO_RESIZE);
+    if (vw->clip_listening && vw->hwnd != nullptr) {
+        (void)RemoveClipboardFormatListener(vw->hwnd);
+        vw->clip_listening = false;
+    }
+    rs_win_info_close();
     rs_viewer_release_capture(vw);
     rs_viewer_sync_kbd_hook(vw);
     if (vw->sess != nullptr) {
@@ -588,6 +913,10 @@ static void rs_viewer_close_to_list(rs_viewer_win_t *vw) {
     if (vw->guest_cursor != nullptr) {
         DestroyIcon(vw->guest_cursor);
         vw->guest_cursor = nullptr;
+    }
+    if (vw->tb_tooltip != nullptr) {
+        DestroyWindow(vw->tb_tooltip);
+        vw->tb_tooltip = nullptr;
     }
     if (vw->tb_slit != nullptr) {
         (void)slit_gui_detach(vw->tb_slit);
@@ -610,33 +939,221 @@ static void rs_viewer_close_to_list(rs_viewer_win_t *vw) {
     }
 }
 
+static void rs_resolve_downloads_dir(const rs_win_app_t *app, wchar_t *out_dir, size_t cap) {
+    if (app != nullptr && app->settings.download_dir[0] != '\0') {
+        rs_utf8_to_wide(app->settings.download_dir, out_dir, cap);
+    } else {
+        wchar_t exe_w[512] = { 0 };
+        DWORD en = GetModuleFileNameW(nullptr, exe_w, 512u);
+        if (en > 0u && en < 512u) {
+            wchar_t *sl = wcsrchr(exe_w, L'\\');
+            if (sl == nullptr) sl = wcsrchr(exe_w, L'/');
+            if (sl != nullptr) *(sl + 1) = L'\0';
+            _snwprintf(out_dir, cap, L"%lsdownloads", exe_w);
+        } else {
+            wcsncpy(out_dir, L"downloads", cap - 1u);
+        }
+        out_dir[cap - 1u] = L'\0';
+    }
+    (void)CreateDirectoryW(out_dir, nullptr);
+}
+
+static void rs_viewer_do_upload(rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->sess == nullptr) return;
+    if (!vw->app->settings.file_xfer_enabled) {
+        rs_win_log_append_utf8("WARN", "[Xfer] Upload unavailable: file transfer is disabled in Settings");
+        rs_win_log_show(vw->app->hinst, nullptr);
+        return;
+    }
+    if (!rs_win_session_is_vdagent_connected(vw->sess)) {
+        rs_win_log_append_utf8("WARN", "[Xfer] Upload unavailable: guest vdagent is not connected");
+        rs_win_log_show(vw->app->hinst, nullptr);
+        return;
+    }
+    wchar_t path_buf[1024] = { 0 };
+    OPENFILENAMEW ofn = {
+        .lStructSize = sizeof(ofn),
+        .hwndOwner = vw->hwnd,
+        .lpstrFilter = L"All Files (*.*)\0*.*\0",
+        .lpstrFile = path_buf,
+        .nMaxFile = 1024,
+        .lpstrTitle = L"Upload File to Remote Guest (SPICE vdagent)",
+        .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+    };
+    if (GetOpenFileNameW(&ofn)) {
+        if (rs_win_session_upload_file(vw->sess, path_buf)) {
+            rs_win_log_show(vw->app->hinst, nullptr);
+        }
+    }
+}
+
+static void rs_viewer_do_download_browse(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    wchar_t dl_dir[512] = { 0 };
+    rs_resolve_downloads_dir(vw->app, dl_dir, 512u);
+
+    wchar_t path_buf[1024] = { 0 };
+    OPENFILENAMEW ofn = {
+        .lStructSize = sizeof(ofn),
+        .hwndOwner = vw->hwnd,
+        .lpstrFilter = L"All Files (*.*)\0*.*\0",
+        .lpstrFile = path_buf,
+        .nMaxFile = 1024,
+        .lpstrInitialDir = dl_dir,
+        .lpstrTitle = L"Downloaded Files (select file to open)",
+        .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+    };
+    if (GetOpenFileNameW(&ofn)) {
+        ShellExecuteW(vw->hwnd, L"open", path_buf, nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
+static void rs_viewer_apply_settings_change(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    if (vw->app->settings.clipboard_mode != RS_CLIP_OFF) {
+        vw->app->last_active_clip_mode = vw->app->settings.clipboard_mode;
+    }
+    if (vw->sess != nullptr) {
+        rs_win_session_update_settings(vw->sess, &vw->app->settings);
+    }
+    vw->scale_mode = vw->app->settings.scale_mode;
+    if (!vw->fullscreen) {
+        vw->tb_pinned = vw->app->settings.toolbar_pinned;
+        if (vw->tb_pinned) vw->tb_floating_vis = false;
+        rs_viewer_layout_toolbar(vw);
+    }
+    rs_viewer_sync_scrollbars(vw);
+    rs_viewer_sync_info_ctx(vw);
+    if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+    rs_tb_sync_tooltips(vw);
+    InvalidateRect(vw->hwnd, nullptr, FALSE);
+}
+
+static void rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    RECT cr;
+    GetClientRect(vw->hwnd, &cr);
+    uint32_t gw = 0u, gh = 0u;
+    if (vw->sess != nullptr) (void)rs_win_session_get_surface_size(vw->sess, &gw, &gh);
+
+    rs_res_dlg_state_t st = {
+        .guest_w = gw,
+        .guest_h = gh,
+        .client_w = cr.right - cr.left,
+        .client_h = (cr.bottom - cr.top) - rs_viewer_top_inset(vw),
+        .scale_mode = vw->scale_mode,
+        .force_resolution = vw->app->settings.force_resolution,
+        .forced_width = vw->app->settings.forced_width,
+        .forced_height = vw->app->settings.forced_height,
+        .fullscreen = vw->fullscreen,
+        .action = RS_RES_ACT_APPLY,
+    };
+    if (!rs_win_res_dialog(vw->app->hinst, vw->hwnd, &st)) return;
+
+    bool fs_changed = (st.fullscreen != vw->fullscreen);
+    vw->scale_mode = st.scale_mode;
+    vw->app->settings.scale_mode = st.scale_mode;
+    vw->app->settings.force_resolution = st.force_resolution;
+    vw->app->settings.forced_width = st.forced_width;
+    vw->app->settings.forced_height = st.forced_height;
+    (void)rs_save_config_to_disk(vw->app);
+
+    if (vw->sess != nullptr) {
+        rs_win_session_update_settings(vw->sess, &vw->app->settings);
+        if (vw->scale_mode == RS_SCALE_AUTO_RESIZE && !vw->app->settings.force_resolution &&
+            st.client_w >= (int)RS_FORCED_W_MIN && st.client_h >= (int)RS_FORCED_H_MIN) {
+            rs_win_session_send_monitors_config(
+                vw->sess, (uint32_t)st.client_w, (uint32_t)st.client_h);
+        }
+    }
+    if (fs_changed) {
+        rs_viewer_set_fullscreen(vw, st.fullscreen);
+    }
+    rs_viewer_sync_scrollbars(vw);
+    rs_viewer_sync_info_ctx(vw);
+    if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+    InvalidateRect(vw->hwnd, nullptr, FALSE);
+
+    switch (st.action) {
+    case RS_RES_ACT_CAD:
+        rs_viewer_send_ctrl_alt_del(vw);
+        break;
+    case RS_RES_ACT_INFO: {
+        RECT cr2;
+        GetClientRect(vw->hwnd, &cr2);
+        rs_win_info_show(
+            vw->app->hinst, vw->hwnd, vw->sess, &vw->app->settings,
+            vw->scale_mode, cr2.right - cr2.left, cr2.bottom - cr2.top);
+        break;
+    }
+    case RS_RES_ACT_MESSAGES:
+        rs_win_log_show(vw->app->hinst, nullptr);
+        break;
+    case RS_RES_ACT_SETTINGS:
+        if (rs_win_settings_dialog(vw->app->hinst, vw->hwnd, &vw->app->settings)) {
+            (void)rs_save_config_to_disk(vw->app);
+            rs_viewer_apply_settings_change(vw);
+        }
+        break;
+    case RS_RES_ACT_APPLY:
+    default:
+        break;
+    }
+}
+
+static void rs_tb_put_item(
+    slit_gui_win *w,
+    int id,
+    const wchar_t *label,
+    int behaviour,
+    int value,
+    unsigned flags,
+    int width_dip) {
+    slit_gui_box b = {
+        .id = id,
+        .text = label,
+        .len = -1,
+        .behaviour = behaviour,
+        .flags = flags,
+        .value = value,
+        .width = width_dip,
+    };
+    (void)slit_gui_put(w, &b);
+}
+
 static void rs_tb_describe(slit_gui_win *w, void *user) {
     rs_viewer_win_t *vw = (rs_viewer_win_t *)user;
-    if (!vw->fullscreen) {
-        (void)slit_gui_check(w, ID_TB_PIN, L"Pin", vw->tb_pinned);
-    }
-    (void)slit_gui_check(w, ID_TB_FULLSCREEN, L"Fullscreen", vw->fullscreen);
-    (void)slit_gui_button(w, ID_TB_CAD, L"Ctrl+Alt+Del", 0u);
-    (void)slit_gui_check(w, ID_TB_FIT, L"Fit", vw->fit_scale);
-    (void)slit_gui_check(w, ID_TB_CAPTURE, L"Capture", vw->captured);
-    (void)slit_gui_button(w, ID_TB_LOG, L"Log", 0u);
-    (void)slit_gui_button(w, ID_TB_DISCONNECT, L"Disconnect", SLIT_GUI_CANCEL);
+    int dips[8];
+    rs_tb_compute_geometry(vw, dips);
 
-    wchar_t status[160] = L"Connecting...";
-    if (vw->sess != nullptr) {
-        wchar_t s_msg[384] = { 0 };
-        rs_win_session_phase_t ph = rs_win_session_get_status(vw->sess, s_msg, 384u);
-        uint32_t gw = 0u, gh = 0u;
-        if (ph == RS_SESS_ERROR) {
-            wcsncpy(status, L"Error (see Log)", 159u);
-        } else if (rs_win_session_get_surface_size(vw->sess, &gw, &gh)) {
-            _snwprintf(status, 160u, L"%ux%u | %ls", (unsigned)gw, (unsigned)gh, s_msg);
-        } else {
-            _snwprintf(status, 160u, L"%ls", s_msg);
-        }
-        status[159] = L'\0';
-    }
-    (void)slit_gui_text(w, status, SLIT_GUI_MUTED);
+    bool vd_ok = rs_win_session_is_vdagent_connected(vw->sess);
+    bool clip_on = vd_ok && (vw->app->settings.clipboard_mode != RS_CLIP_OFF);
+
+    rs_tb_put_item(
+        w, ID_TB_PIN, L"Pin", SLIT_GUI_B_TOGGLE,
+        (!vw->fullscreen && vw->tb_pinned) ? 1 : 0,
+        vw->fullscreen ? SLIT_GUI_DISABLED : 0u, dips[0]);
+    rs_tb_put_item(
+        w, ID_TB_FIT, L"Fit", SLIT_GUI_B_TOGGLE,
+        (vw->scale_mode == RS_SCALE_FIT) ? 1 : 0, 0u, dips[1]);
+    rs_tb_put_item(
+        w, ID_TB_KEY, L"Key", SLIT_GUI_B_TOGGLE,
+        vw->captured ? 1 : 0, 0u, dips[2]);
+    rs_tb_put_item(
+        w, ID_TB_CLIP, L"Clip.", SLIT_GUI_B_TOGGLE,
+        clip_on ? 1 : 0, vd_ok ? 0u : SLIT_GUI_DISABLED, dips[3]);
+    rs_tb_put_item(
+        w, ID_TB_DISCONNECT, L"Disconnect", SLIT_GUI_B_PRESS,
+        0, SLIT_GUI_CANCEL, dips[4]);
+    rs_tb_put_item(
+        w, ID_TB_RES, L"Res.", SLIT_GUI_B_PRESS,
+        0, 0u, dips[5]);
+    rs_tb_put_item(
+        w, ID_TB_UP, L"Up", SLIT_GUI_B_PRESS,
+        0, 0u, dips[6]);
+    rs_tb_put_item(
+        w, ID_TB_DN, L"Dn", SLIT_GUI_B_PRESS,
+        0, 0u, dips[7]);
 }
 
 static bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
@@ -644,34 +1161,73 @@ static bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user)
     rs_viewer_win_t *vw = (rs_viewer_win_t *)user;
     switch (e->id) {
     case ID_TB_PIN:
-        vw->tb_pinned = (e->value != 0);
-        if (!vw->tb_pinned) vw->tb_floating_vis = true;
-        rs_viewer_layout_toolbar(vw);
-        InvalidateRect(vw->hwnd, nullptr, FALSE);
+        if (!vw->fullscreen) {
+            vw->tb_pinned = (e->value != 0);
+            if (!vw->tb_pinned) vw->tb_floating_vis = true;
+            rs_viewer_layout_toolbar(vw);
+            rs_viewer_sync_scrollbars(vw);
+            InvalidateRect(vw->hwnd, nullptr, FALSE);
+        }
         SetFocus(vw->hwnd);
         return true;
-    case ID_TB_FULLSCREEN:
-        rs_viewer_set_fullscreen(vw, e->value != 0);
-        return false;
-    case ID_TB_CAD:
-        rs_viewer_send_ctrl_alt_del(vw);
-        SetFocus(vw->hwnd);
-        return false;
+
     case ID_TB_FIT:
-        vw->fit_scale = (e->value != 0);
+        vw->scale_mode = (e->value != 0) ? RS_SCALE_FIT : RS_SCALE_ONE_TO_ONE;
+        rs_viewer_sync_scrollbars(vw);
+        rs_viewer_sync_info_ctx(vw);
         InvalidateRect(vw->hwnd, nullptr, FALSE);
         SetFocus(vw->hwnd);
-        return true;
-    case ID_TB_CAPTURE:
+        return false;
+
+    case ID_TB_KEY:
         rs_viewer_update_capture(vw, e->value != 0);
+        if (!vw->captured) {
+            SetFocus(vw->hwnd);
+        }
         return false;
-    case ID_TB_LOG:
-        rs_viewer_release_capture(vw);
-        rs_win_log_show(vw->app->hinst, nullptr);
-        return false;
+
+    case ID_TB_CLIP:
+        if (rs_win_session_is_vdagent_connected(vw->sess)) {
+            if (e->value != 0) {
+                rs_clipboard_mode_t restore = vw->app->last_active_clip_mode;
+                if (restore == RS_CLIP_OFF) restore = RS_CLIP_BIDIRECTIONAL;
+                vw->app->settings.clipboard_mode = restore;
+                rs_win_log_append_utf8("INFO", "[Clipboard] Sync enabled");
+            } else {
+                if (vw->app->settings.clipboard_mode != RS_CLIP_OFF) {
+                    vw->app->last_active_clip_mode = vw->app->settings.clipboard_mode;
+                }
+                vw->app->settings.clipboard_mode = RS_CLIP_OFF;
+                rs_win_log_append_utf8("INFO", "[Clipboard] Sync paused");
+            }
+            if (vw->sess != nullptr) {
+                rs_win_session_update_settings(vw->sess, &vw->app->settings);
+            }
+            (void)rs_save_config_to_disk(vw->app);
+            rs_tb_sync_tooltips(vw);
+        }
+        SetFocus(vw->hwnd);
+        return true;
+
     case ID_TB_DISCONNECT:
         rs_viewer_close_to_list(vw);
         return false;
+
+    case ID_TB_RES:
+        rs_viewer_open_res_dialog(vw);
+        SetFocus(vw->hwnd);
+        return false;
+
+    case ID_TB_UP:
+        rs_viewer_do_upload(vw);
+        SetFocus(vw->hwnd);
+        return false;
+
+    case ID_TB_DN:
+        rs_viewer_do_download_browse(vw);
+        SetFocus(vw->hwnd);
+        return false;
+
     default:
         return false;
     }
@@ -679,10 +1235,28 @@ static bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user)
 
 static LRESULT CALLBACK rs_tb_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     rs_viewer_win_t *vw = (rs_viewer_win_t *)(LONG_PTR)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    LRESULT slit_res = 0;
-    if (vw != nullptr && vw->tb_slit != nullptr &&
-        slit_gui_handle_msg(vw->tb_slit, hwnd, msg, wp, lp, &slit_res)) {
-        return slit_res;
+    if (vw != nullptr && vw->tb_slit != nullptr) {
+        if (msg == WM_MOUSEWHEEL) {
+            vw->tb_wheel_acc += (short)HIWORD(wp);
+            int notches = vw->tb_wheel_acc / WHEEL_DELTA;
+            if (notches != 0) {
+                vw->tb_wheel_acc -= notches * WHEEL_DELTA;
+                /* Step strictly 1 wrapped row per wheel notch (SlitGUI PgUp/PgDn steps visible=1 line). */
+                WPARAM vk = (notches > 0) ? VK_PRIOR : VK_NEXT;
+                int steps = (notches > 0) ? notches : -notches;
+                if (steps > 16) steps = 16;
+                for (int i = 0; i < steps; ++i) {
+                    LRESULT r = 0;
+                    (void)slit_gui_handle_msg(vw->tb_slit, hwnd, WM_KEYDOWN, vk, 0, &r);
+                }
+                rs_tb_sync_tooltips(vw);
+            }
+            return 0;
+        }
+        LRESULT slit_res = 0;
+        if (slit_gui_handle_msg(vw->tb_slit, hwnd, msg, wp, lp, &slit_res)) {
+            return slit_res;
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -719,9 +1293,9 @@ static void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
     if (rs_win_session_is_abs_mouse(vw->sess)) {
         RECT cr;
         GetClientRect(vw->hwnd, &cr);
-        rs_rect_i32_t fit = rs_viewer_target_rect(vw, cr.right, cr.bottom, gw, gh);
+        rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cr.right, cr.bottom, gw, gh);
         uint32_t gx = 0u, gy = 0u;
-        if (rs_map_client_to_guest(cx, cy, fit, gw, gh, &gx, &gy)) {
+        if (rs_map_client_to_guest_viewport(cx, cy, &vp, gw, gh, &gx, &gy)) {
             rs_win_input_cmd_t cmd = {
                 .kind = RS_INP_CMD_MOUSE_POS,
                 .u1 = gx,
@@ -748,6 +1322,66 @@ static void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
     }
 }
 
+static void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->sess == nullptr || vw->clip_self_update) return;
+    if (GetClipboardOwner() == vw->hwnd) return;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return;
+    if (!OpenClipboard(vw->hwnd)) return;
+
+    HANDLE hdata = GetClipboardData(CF_UNICODETEXT);
+    if (hdata != nullptr) {
+        const wchar_t *ws = (const wchar_t *)GlobalLock(hdata);
+        if (ws != nullptr) {
+            int need = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+            if (need > 0 && need <= 2 * 1024 * 1024) {
+                proven_result_mem_mut_t buf = vw->app->alloc.alloc_fn(vw->app->alloc.ctx, (size_t)need, 1u);
+                if (proven_is_ok(buf.err)) {
+                    int n = WideCharToMultiByte(
+                        CP_UTF8, 0, ws, -1, (char *)buf.value.ptr, need, nullptr, nullptr);
+                    if (n > 1) {
+                        rs_win_session_set_host_clipboard_utf8(
+                            vw->sess, (const char *)buf.value.ptr, (size_t)(n - 1));
+                    }
+                    vw->app->alloc.free_fn(vw->app->alloc.ctx, buf.value.ptr);
+                }
+            }
+            GlobalUnlock(hdata);
+        }
+    }
+    CloseClipboard();
+}
+
+static void rs_viewer_apply_guest_clipboard(rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->sess == nullptr) return;
+    char *utf8 = nullptr;
+    size_t len = 0u;
+    if (!rs_win_session_take_guest_clipboard_utf8(vw->sess, &utf8, &len)) return;
+
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, (int)len, nullptr, 0);
+    if (wlen >= 0 && OpenClipboard(vw->hwnd)) {
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, ((SIZE_T)wlen + 1u) * sizeof(wchar_t));
+        if (hg != nullptr) {
+            wchar_t *dst = (wchar_t *)GlobalLock(hg);
+            if (dst != nullptr) {
+                if (wlen > 0) {
+                    (void)MultiByteToWideChar(CP_UTF8, 0, utf8, (int)len, dst, wlen);
+                }
+                dst[wlen] = L'\0';
+                GlobalUnlock(hg);
+                vw->clip_self_update = true;
+                EmptyClipboard();
+                if (SetClipboardData(CF_UNICODETEXT, hg) != nullptr) {
+                    hg = nullptr;
+                }
+                vw->clip_self_update = false;
+            }
+            if (hg != nullptr) GlobalFree(hg);
+        }
+        CloseClipboard();
+    }
+    rs_win_session_free_buf(vw->sess, utf8);
+}
+
 static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     rs_viewer_win_t *vw = (rs_viewer_win_t *)(LONG_PTR)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_CREATE) {
@@ -759,13 +1393,83 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     if (vw == nullptr) return DefWindowProcW(hwnd, msg, wp, lp);
 
     switch (msg) {
+    case WM_SYSCOMMAND: {
+        UINT sc = (UINT)(wp & 0xFFF0u);
+        switch (sc) {
+        case ID_SYS_INFO: {
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            rs_win_info_show(
+                vw->app->hinst, hwnd, vw->sess, &vw->app->settings,
+                vw->scale_mode, cr.right - cr.left, cr.bottom - cr.top);
+            return 0;
+        }
+        case ID_SYS_MESSAGES:
+            rs_win_log_show(vw->app->hinst, nullptr);
+            return 0;
+        case ID_SYS_SETTINGS:
+            if (rs_win_settings_dialog(vw->app->hinst, hwnd, &vw->app->settings)) {
+                (void)rs_save_config_to_disk(vw->app);
+                rs_viewer_apply_settings_change(vw);
+            }
+            return 0;
+        case ID_SYS_FULLSCREEN:
+            rs_viewer_set_fullscreen(vw, !vw->fullscreen);
+            return 0;
+        case ID_SYS_CAD:
+            rs_viewer_send_ctrl_alt_del(vw);
+            return 0;
+        case ID_SYS_CANCEL_XFER:
+            if (vw->sess != nullptr) rs_win_session_cancel_xfers(vw->sess);
+            return 0;
+        default:
+            break;
+        }
+        break;
+    }
+
     case WM_SIZE:
         rs_viewer_layout_toolbar(vw);
+        rs_viewer_sync_scrollbars(vw);
+        rs_viewer_sync_info_ctx(vw);
         if (vw->captured) {
             rs_viewer_update_capture(vw, true);
         }
+        if (vw->scale_mode == RS_SCALE_AUTO_RESIZE && !vw->app->settings.force_resolution) {
+            SetTimer(hwnd, IDT_AUTO_RESIZE, 300u, nullptr);
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+
+    case WM_HSCROLL:
+    case WM_VSCROLL: {
+        bool horiz = (msg == WM_HSCROLL);
+        SCROLLINFO si = { .cbSize = sizeof(si), .fMask = SIF_ALL };
+        if (GetScrollInfo(hwnd, horiz ? SB_HORZ : SB_VERT, &si)) {
+            int pos = si.nPos;
+            int step = 32;
+            switch (LOWORD(wp)) {
+            case SB_LINELEFT:      pos -= step; break;
+            case SB_LINERIGHT:     pos += step; break;
+            case SB_PAGELEFT:      pos -= (int)si.nPage; break;
+            case SB_PAGERIGHT:     pos += (int)si.nPage; break;
+            case SB_THUMBTRACK:
+            case SB_THUMBPOSITION: pos = si.nTrackPos; break;
+            default: break;
+            }
+            int max_pos = si.nMax - (int)si.nPage + 1;
+            if (max_pos < 0) max_pos = 0;
+            if (pos < 0) pos = 0;
+            if (pos > max_pos) pos = max_pos;
+            if (horiz) vw->scroll_x = pos;
+            else vw->scroll_y = pos;
+            si.fMask = SIF_POS;
+            si.nPos = pos;
+            SetScrollInfo(hwnd, horiz ? SB_HORZ : SB_VERT, &si, TRUE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
 
     case WM_ERASEBKGND:
         return 1;
@@ -788,8 +1492,9 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (vw->sess != nullptr && ph != RS_SESS_ERROR &&
                 rs_win_session_has_frame(vw->sess) &&
                 rs_win_session_get_surface_size(vw->sess, &gw, &gh)) {
-                rs_rect_i32_t fit = rs_viewer_target_rect(vw, cw, ch, gw, gh);
-                RECT dst = { fit.left, fit.top, fit.right, fit.bottom };
+                rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cw, ch, gw, gh);
+                RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
+                RECT src = { vp.src_rect.left, vp.src_rect.top, vp.src_rect.right, vp.src_rect.bottom };
                 RECT r_top = { 0, 0, cw, dst.top };
                 RECT r_bot = { 0, dst.bottom, cw, ch };
                 RECT r_l = { 0, dst.top, dst.left, dst.bottom };
@@ -798,10 +1503,10 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
                 if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
                 if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
-                (void)rs_win_session_paint_surface(vw->sess, hdc, dst);
+                (void)rs_win_session_paint_surface_ex(vw->sess, hdc, src, dst, vp.crisp_nearest);
             } else {
                 FillRect(hdc, &cr, bg);
-                int top_pad = (vw->tb_pinned && vw->tb_slit != nullptr) ? slit_gui_px(vw->tb_slit, 38) : 0;
+                int top_pad = rs_viewer_top_inset(vw);
                 RECT tr = { 24, top_pad, cw - 24, ch };
                 if (tr.right > tr.left && tr.bottom > tr.top) {
                     HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
@@ -811,7 +1516,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                     wchar_t full_msg[512];
                     if (ph == RS_SESS_ERROR) {
                         _snwprintf(full_msg, 512u,
-                                   L"%ls\r\n\r\nClick Log in the toolbar to view the full timestamped error log.",
+                                   L"%ls\r\n\r\nSee the Messages & Log window for details.",
                                    s_msg);
                     } else {
                         _snwprintf(full_msg, 512u, L"%ls", s_msg);
@@ -840,7 +1545,8 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (gw != vw->last_gw || gh != vw->last_gh) {
                 vw->last_gw = gw;
                 vw->last_gh = gh;
-                if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+                rs_viewer_update_title(vw);
+                rs_viewer_sync_scrollbars(vw);
             }
         }
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -875,9 +1581,42 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         return 0;
 
     case WM_APP_SESSION_STATE:
+        if ((rs_win_session_phase_t)wp == RS_SESS_ERROR &&
+            vw->app->settings.log_auto_open_on_error && !vw->error_log_opened) {
+            vw->error_log_opened = true;
+            rs_win_log_show(vw->app->hinst, nullptr);
+        }
         if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+        rs_tb_sync_tooltips(vw);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+
+    case WM_APP_CLIPBOARD_DATA:
+        rs_viewer_apply_guest_clipboard(vw);
+        return 0;
+
+    case WM_APP_XFER_UPDATE:
+        return 0;
+
+    case WM_CLIPBOARDUPDATE:
+        rs_viewer_handle_clipboard_update(vw);
+        return 0;
+
+    case WM_DROPFILES: {
+        HDROP hd = (HDROP)wp;
+        UINT cnt = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0u);
+        for (UINT i = 0u; i < cnt; ++i) {
+            wchar_t path[1024] = { 0 };
+            if (DragQueryFileW(hd, i, path, 1024u) > 0u) {
+                DWORD attrs = GetFileAttributesW(path);
+                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+                    (void)rs_win_session_upload_file(vw->sess, path);
+                }
+            }
+        }
+        DragFinish(hd);
+        return 0;
+    }
 
     case WM_TIMER:
         if (wp == IDT_TB_AUTOHIDE && !vw->tb_pinned && vw->tb_floating_vis && vw->tb_slit != nullptr) {
@@ -886,12 +1625,28 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 ScreenToClient(hwnd, &pt);
                 RECT cr;
                 GetClientRect(hwnd, &cr);
-                int tb_h = slit_gui_px(vw->tb_slit, 38);
+                int tb_h = slit_gui_px(vw->tb_slit, 34);
                 if (pt.x < 0 || pt.x > cr.right || pt.y < 0 || pt.y > tb_h + 16) {
                     vw->tb_floating_vis = false;
                     rs_viewer_layout_toolbar(vw);
                     KillTimer(hwnd, IDT_TB_AUTOHIDE);
                     InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+        } else if (wp == IDT_AUTO_RESIZE) {
+            KillTimer(hwnd, IDT_AUTO_RESIZE);
+            if (vw->scale_mode == RS_SCALE_AUTO_RESIZE && !vw->app->settings.force_resolution &&
+                vw->sess != nullptr) {
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                int cw = cr.right - cr.left;
+                int ch = (cr.bottom - cr.top) - rs_viewer_top_inset(vw);
+                if (cw >= (int)RS_FORCED_W_MIN && ch >= (int)RS_FORCED_H_MIN) {
+                    uint32_t gw = 0u, gh = 0u;
+                    if (!rs_win_session_get_surface_size(vw->sess, &gw, &gh) ||
+                        gw != (uint32_t)cw || gh != (uint32_t)ch) {
+                        rs_win_session_send_monitors_config(vw->sess, (uint32_t)cw, (uint32_t)ch);
+                    }
                 }
             }
         }
@@ -906,8 +1661,9 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 if (rs_win_session_get_surface_size(vw->sess, &gw, &gh)) {
                     RECT cr;
                     GetClientRect(hwnd, &cr);
-                    rs_rect_i32_t fit = rs_viewer_target_rect(vw, cr.right, cr.bottom, gw, gh);
-                    if (pt.x >= fit.left && pt.x < fit.right && pt.y >= fit.top && pt.y < fit.bottom) {
+                    rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cr.right, cr.bottom, gw, gh);
+                    if (pt.x >= vp.dst_rect.left && pt.x < vp.dst_rect.right &&
+                        pt.y >= vp.dst_rect.top && pt.y < vp.dst_rect.bottom) {
                         if (!vw->cursor_visible) {
                             SetCursor(nullptr);
                         } else if (vw->guest_cursor != nullptr) {
@@ -1015,7 +1771,10 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         return 0;
 
     case WM_KILLFOCUS:
-        rs_viewer_release_capture(vw);
+        /* Ignore focus moving to our own child toolbar so Fit/Key/Clip/Pin clicks don't drop Passthrough Input. */
+        if ((HWND)wp != vw->tb_hwnd) {
+            rs_viewer_release_capture(vw);
+        }
         return 0;
 
     case WM_ACTIVATE:
@@ -1075,15 +1834,10 @@ static bool rs_win_viewer_open(
     rs_viewer_win_t *vw = (rs_viewer_win_t *)vm.value.ptr;
     memset(vw, 0, sizeof(*vw));
     vw->app = app;
-    vw->tb_pinned = true;
-    vw->fit_scale = true;
+    vw->tb_pinned = app->settings.toolbar_pinned;
+    vw->scale_mode = app->settings.scale_mode;
     vw->cursor_visible = true;
-
-    wchar_t title[128];
-    wchar_t wname[RS_PROFILE_NAME_CAP];
-    rs_utf8_to_wide(prof->name, wname, RS_PROFILE_NAME_CAP);
-    _snwprintf(title, 128u, L"RubraSpice \u2014 %ls", wname);
-    title[127] = L'\0';
+    rs_utf8_to_wide(prof->name, vw->prof_name, RS_PROFILE_NAME_CAP);
 
     int vx = CW_USEDEFAULT, vy = CW_USEDEFAULT, vw_w = 1040, vw_h = 680;
     RECT wa = { 0 };
@@ -1097,17 +1851,32 @@ static bool rs_win_viewer_open(
     }
 
     vw->hwnd = CreateWindowExW(
-        0, k_vcls, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        0, k_vcls, L"RubraSpice", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         vx, vy, vw_w, vw_h,
         nullptr, nullptr, app->hinst, vw);
     if (vw->hwnd == nullptr) {
         app->alloc.free_fn(app->alloc.ctx, vw);
         return false;
     }
+    rs_viewer_update_title(vw);
+
+    HMENU sys_menu = GetSystemMenu(vw->hwnd, FALSE);
+    if (sys_menu != nullptr) {
+        AppendMenuW(sys_menu, MF_SEPARATOR, 0u, nullptr);
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_INFO, L"Session Info...");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_MESSAGES, L"Messages & Log...");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_SETTINGS, L"Global Settings...");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_FULLSCREEN, L"Toggle Fullscreen (Ctrl+Alt+Enter)");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_CAD, L"Send Ctrl+Alt+Del");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_CANCEL_XFER, L"Cancel Active Transfer");
+    }
+
+    DragAcceptFiles(vw->hwnd, TRUE);
+    vw->clip_listening = (AddClipboardFormatListener(vw->hwnd) != FALSE);
 
     vw->tb_hwnd = CreateWindowExW(
         0, k_tcls, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        0, 0, vw_w, 40, vw->hwnd, nullptr, app->hinst, nullptr);
+        0, 0, vw_w, 34, vw->hwnd, nullptr, app->hinst, nullptr);
     if (vw->tb_hwnd != nullptr) {
         SetWindowLongPtrW(vw->tb_hwnd, GWLP_USERDATA, (LONG_PTR)vw);
         slit_gui_desc tbd = {
@@ -1121,18 +1890,56 @@ static bool rs_win_viewer_open(
             .edit_lines = 0,
         };
         (void)slit_gui_attach(vw->tb_hwnd, &tbd, &vw->tb_slit);
+
+        vw->tb_tooltip = CreateWindowExW(
+            WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+            vw->hwnd, nullptr, app->hinst, nullptr);
+        if (vw->tb_tooltip != nullptr) {
+            SendMessageW(vw->tb_tooltip, TTM_SETMAXTIPWIDTH, 0, 380);
+            SendMessageW(vw->tb_tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 300);
+            SendMessageW(vw->tb_tooltip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 25000);
+            SendMessageW(vw->tb_tooltip, TTM_SETDELAYTIME, TTDT_RESHOW, 100);
+            int dips[8];
+            rs_tb_compute_geometry(vw, dips);
+
+            TOOLINFOW ti_key = {
+                .cbSize = sizeof(ti_key),
+                .uFlags = TTF_SUBCLASS,
+                .hwnd = vw->tb_hwnd,
+                .uId = (UINT_PTR)ID_TB_KEY,
+                .rect = vw->tb_key_rect,
+                .lpszText = (LPWSTR)k_key_tooltip,
+            };
+            SendMessageW(vw->tb_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti_key);
+
+            TOOLINFOW ti_clip = {
+                .cbSize = sizeof(ti_clip),
+                .uFlags = TTF_SUBCLASS,
+                .hwnd = vw->tb_hwnd,
+                .uId = (UINT_PTR)ID_TB_CLIP,
+                .rect = vw->tb_clip_rect,
+                .lpszText = vw->tb_clip_tip,
+            };
+            SendMessageW(vw->tb_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti_clip);
+        }
     }
 
     if (!proven_is_ok(rs_win_session_start(
-            vw->hwnd, prof, password_utf8, !prof->use_tls, &vw->sess))) {
+            vw->hwnd, prof, password_utf8, !prof->use_tls, &app->settings, &vw->sess))) {
         rs_viewer_close_to_list(vw);
         return false;
     }
 
     app->viewer = vw;
     rs_viewer_layout_toolbar(vw);
+    if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
     ShowWindow(vw->hwnd, SW_SHOW);
     UpdateWindow(vw->hwnd);
+    if (app->settings.capture_on_connect) {
+        rs_viewer_update_capture(vw, true);
+    }
     return true;
 }
 
@@ -1205,9 +2012,10 @@ static void rs_conn_describe(slit_gui_win *w, void *user) {
     (void)slit_gui_put(w, &lbl_ca);
     slit_gui_box ed_ca = {
         .id = ID_CONN_EDIT_CA, .behaviour = SLIT_GUI_B_EDIT,
-        .buf = app->edit_ca, .cap = (int)RS_PROFILE_CA_CAP, .width = 320,
+        .buf = app->edit_ca, .cap = (int)RS_PROFILE_CA_CAP, .width = 260,
     };
     (void)slit_gui_put(w, &ed_ca);
+    (void)slit_gui_button(w, ID_CONN_BTN_BROWSE, L"Browse...", 0u);
     (void)slit_gui_break(w);
 
     (void)slit_gui_check(w, ID_CONN_CHK_TLS, L"Verify TLS (uncheck for plaintext)", app->edit_tls);
@@ -1218,7 +2026,8 @@ static void rs_conn_describe(slit_gui_win *w, void *user) {
     (void)slit_gui_button(w, ID_CONN_BTN_SAVE, L"Save Profile", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_NEW, L"New", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_DEL, L"Delete", SLIT_GUI_CANCEL);
-    (void)slit_gui_button(w, ID_CONN_BTN_LOG, L"Log", 0u);
+    (void)slit_gui_button(w, ID_CONN_BTN_SETTINGS, L"Settings", 0u);
+    (void)slit_gui_button(w, ID_CONN_BTN_LOG, L"Messages", 0u);
 }
 
 static bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
@@ -1243,6 +2052,26 @@ static bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *use
     case ID_CONN_EDIT_CA:
         return true;
 
+    case ID_CONN_BTN_BROWSE: {
+        wchar_t path_buf[RS_PROFILE_CA_CAP] = { 0 };
+        wcsncpy(path_buf, app->edit_ca, RS_PROFILE_CA_CAP - 1u);
+        OPENFILENAMEW ofn = {
+            .lStructSize = sizeof(ofn),
+            .hwndOwner = slit_gui_hwnd(w),
+            .lpstrFilter = L"Certificate Files (*.pem;*.crt;*.cer)\0*.pem;*.crt;*.cer\0All Files (*.*)\0*.*\0",
+            .lpstrFile = path_buf,
+            .nMaxFile = (DWORD)RS_PROFILE_CA_CAP,
+            .lpstrTitle = L"Select CA Certificate PEM File",
+            .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        };
+        if (GetOpenFileNameW(&ofn)) {
+            wcsncpy(app->edit_ca, path_buf, RS_PROFILE_CA_CAP - 1u);
+            app->edit_ca[RS_PROFILE_CA_CAP - 1u] = L'\0';
+            return true;
+        }
+        return false;
+    }
+
     case ID_CONN_BTN_NEW:
         app->selected_idx = -1;
         rs_load_editor_from_selected(app);
@@ -1257,7 +2086,7 @@ static bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *use
             return false;
         }
         if (!proven_is_ok(rs_profile_list_add_or_update(&app->profiles, &p)) ||
-            !rs_save_profiles_to_disk(app)) {
+            !rs_save_config_to_disk(app)) {
             (void)slit_gui_set_status(w, L"Failed to save rubraspice.ini");
             return false;
         }
@@ -1273,11 +2102,28 @@ static bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *use
             proven_u8str_view_t nm = proven_u8str_view_from_cstr(
                 app->profiles.items[app->selected_idx].name);
             (void)rs_profile_list_remove(&app->profiles, nm);
-            (void)rs_save_profiles_to_disk(app);
+            (void)rs_save_config_to_disk(app);
             app->selected_idx = app->profiles.count > 0u ? 0 : -1;
             rs_load_editor_from_selected(app);
             (void)slit_gui_set_status(w, L"Deleted profile");
             return true;
+        }
+        return false;
+
+    case ID_CONN_BTN_SETTINGS:
+        if (rs_win_settings_dialog(app->hinst, slit_gui_hwnd(w), &app->settings)) {
+            if (app->settings.clipboard_mode != RS_CLIP_OFF) {
+                app->last_active_clip_mode = app->settings.clipboard_mode;
+            }
+            if (rs_save_config_to_disk(app)) {
+                (void)slit_gui_set_status(w, L"Saved global settings to rubraspice.ini");
+            } else {
+                (void)slit_gui_set_status(w, L"Failed to save rubraspice.ini");
+            }
+            if (app->selected_idx < 0) {
+                app->edit_tls = app->settings.default_tls;
+                return true;
+            }
         }
         return false;
 
@@ -1309,6 +2155,7 @@ static bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *use
         } else {
             (void)slit_gui_set_status(w, L"Failed to open session");
             rs_win_log_append_utf8("ERROR", "[Connect] Failed to create viewer window or start session thread");
+            rs_win_log_show(app->hinst, nullptr);
         }
         return false;
     }
@@ -1328,12 +2175,18 @@ static void rs_conn_on_close(slit_gui_win *w, void *user) {
 }
 
 int rs_win_app_run(HINSTANCE hInstance) {
+    INITCOMMONCONTROLSEX icc = {
+        .dwSize = sizeof(icc),
+        .dwICC = ICC_BAR_CLASSES | ICC_WIN95_CLASSES,
+    };
+    (void)InitCommonControlsEx(&icc);
+
     rs_win_log_init();
     rs_win_app_t app = { 0 };
     app.hinst = hInstance;
     app.alloc = proven_heap_allocator();
     rs_init_ini_path(&app);
-    rs_load_profiles_from_disk(&app);
+    rs_load_config_from_disk(&app);
     app.selected_idx = app.profiles.count > 0u ? 0 : -1;
     rs_load_editor_from_selected(&app);
 
@@ -1365,6 +2218,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
     if (app.viewer != nullptr) {
         rs_viewer_close_to_list(app.viewer);
     }
+    rs_win_info_close();
     rs_win_log_close_window();
     rs_win_log_shutdown();
     return (int)msg.wParam;

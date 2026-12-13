@@ -6,22 +6,23 @@ Once authenticated, RubraSpice hides the Connections panel and opens a Per-Monit
 
 ## Top Toolbar
 
-An interactive `slit_gui_lib` child toolbar sits at the top edge of the viewer window:
+A compact 8-control `slit_gui_lib` child toolbar sits at the top edge of the viewer window (4 checkboxes + 4 buttons, with row-by-row wheel scrolling when wrapped in narrow windows):
 
 | Control | Behaviour |
 |---|---|
-| **Pin** | Pinned by default (`38` DIPs top inset). When unpinned, the viewer expands edge-to-edge and the compact bar floats centered when the pointer moves to the top `6` pixels. |
-| **Fullscreen** | Toggle borderless full-monitor fullscreen mode (`Ctrl+Alt+Enter`). Moving the pointer to the top edge reveals the floating bar. |
-| **Ctrl+Alt+Del** | Sends the atomic XT make/break sequence (`Ctrl`, `Alt`, `Delete`) to the guest without triggering the host Windows SAS. Shortcut: `Ctrl+Alt+End` or `Ctrl+Alt+Insert`. |
-| **Fit** | Scales the guest surface with aspect-ratio preservation (letterboxed or pillarboxed in dark charcoal); uncheck for unscaled `1:1` pixels. |
-| **Capture** | Confines the pointer (`ClipCursor`) and installs a foreground `WH_KEYBOARD_LL` hook (`Ctrl+Alt+F12` toggles; active automatically in Fullscreen) to forward `Win`, `Alt+Tab`, `Alt+Esc`, `Alt+F4`, and other system keys to the guest. |
-| **Log** | Opens the resizable timestamped Log viewer (`[YY-MM-DD HH:MM:SS]`) backed by a read-only multiline `EDIT` control with **Copy All** and **Clear**. |
-| **Disconnect** | Sends release-all for pressed keys/buttons, joins worker threads, closes all SPICE channels, and returns to the Connections panel. |
+| **Pin** | Pinned by default (`34` DIPs top inset; disabled in Fullscreen). When unpinned, moving the pointer to the top `6` pixels reveals the centered floating bar. |
+| **Fit** | Toggles aspect-preserving scaling (`Fit`) vs unscaled `1:1` pixels with scrollbars; additional scaling modes (`Stretch`, `Integer`, `Auto-Resize Guest`) live in **Res.** |
+| **Key** | **Passthrough Input (`Ctrl+Alt+F12`)**: locks the pointer inside the viewer and forwards `Win`, `Alt+Tab`, `Alt+Esc`, `Alt+F4`, `PrintScreen`, and all guest keys via foreground `WH_KEYBOARD_LL`. Hover for full shortcut reference. |
+| **Clip.** | Live `vdagent` clipboard indicator and toggle (disabled/unchecked when guest `vdagent` is offline; active/paused when connected, with bidirectional/one-way direction configurable in **Settings**). |
+| **Disconnect** | Sends release-all for pressed keys/buttons, stops worker threads, closes all SPICE channels, and returns to the Connections panel. |
+| **Res.** | Opens **Display & Resolution** for scaling mode, forced guest resolution (`VD_AGENT_MONITORS_CONFIG` + presets), Fullscreen (`Ctrl+Alt+Enter`), **Ctrl+Alt+Del** (`Ctrl+Alt+End`), **Session Info**, **Messages & Log**, and **Global Settings**. |
+| **Up** | Opens the native Windows file picker (`GetOpenFileNameW`) to upload a file to the guest via `vdagent` (you can also drag-and-drop files onto the viewer). |
+| **Dn** | Opens the native Windows file browser rooted in your Downloads folder (`rubraspice.ini` `download_dir` or `<exe_dir>\downloads`). |
 
-Beside the buttons, the status area displays the current guest surface dimensions and connection state (for example, `2560x1600 | Connected`).
+Guest resolution is displayed in the viewer window title (`RubraSpice — <profile> (WxH)`), while diagnostics and transfer/error entries open in the separate **Messages & Log** window (`[YY-MM-DD HH:MM:SS]`). Live RX/TX bandwidth rates and codec/cache counters are in **Session Info**.
 
 ## Keyboard, Mouse, and Cursor
 
 - **Keyboard**: `WM_KEYDOWN` / `WM_SYSKEYDOWN` / `WM_KEYUP` / `WM_SYSKEYUP` messages translate Windows OEM scan codes and extended flags to PC XT Set 1 make/break codes, including the `VK_NUMLOCK` non-extended exception and Korean Hangul (`0xf2`) / Hanja (`0xf1`) keys.
-- **Stuck-Key Protection**: `rs_input_tracker_t` tracks every held scancode and mouse button. Switching focus away (`WM_KILLFOCUS` or `WM_ACTIVATE(WA_INACTIVE)`) or pressing **Disconnect** releases all captured state automatically.
-- **Mouse & Cursor**: Client pointer coordinates map through `rs_compute_fit_rect` / `rs_map_client_to_guest` when client (absolute) mouse mode is active, or delta `MOUSE_MOTION` in captured relative mode. Guest cursor shapes (`ALPHA`, `MONO`, `COLOR32`, plus the 32-slot / 4 MiB cache) convert to native Win32 `HCURSOR` handles with hotspot alignment.
+- **Stuck-Key Protection**: `rs_input_tracker_t` tracks every held scancode and mouse button. Switching focus away to another application (`WM_KILLFOCUS` / `WM_ACTIVATE(WA_INACTIVE)`) or pressing **Disconnect** releases all captured state automatically (clicking controls on the child toolbar keeps **Key** active).
+- **Mouse & Cursor**: Client pointer coordinates map through `rs_compute_viewport_layout` / `rs_map_client_to_guest_viewport` across all 5 scaling modes in client mouse mode, or send relative `MOUSE_MOTION` deltas when **Key** capture is active. Guest cursor shapes (`ALPHA`, `MONO`, `COLOR32`, plus the 32-slot / 4 MiB cache) convert to native Win32 `HCURSOR` handles.

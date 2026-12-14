@@ -523,16 +523,40 @@ static int parse_env_file_p3(
     return (host[0] != '\0' && *out_port != 0 && pw[0] != '\0') ? 0 : 1;
 }
 
-int test_p3_run_live_soak(void) {
-    char host[128];
-    char pw[128];
-    uint16_t port = 0;
-    if (parse_env_file_p3(host, sizeof(host), &port, pw, sizeof(pw)) != 0) {
-        fprintf(stderr, "live-soak: failed to read secrets/spice-test.env\n");
-        return 1;
-    }
+typedef struct {
+    rs_spice_channel_t main_ch;
+    rs_spice_channel_t disp_ch;
+    rs_spice_channel_t cur_ch;
+    rs_spice_channel_t inp_ch;
+    rs_display_state_t disp;
+    rs_cursor_state_t  cursor;
+    rs_inputs_state_t  inputs;
+    uint64_t           main_msgs;
+    uint64_t           disp_msgs;
+    uint64_t           cur_msgs;
+    uint64_t           inp_msgs;
+} p3_live_sess_t;
 
-    proven_allocator_t alloc = proven_heap_allocator();
+static void p3_live_sess_close(p3_live_sess_t *s) {
+    rs_cursor_destroy(&s->cursor);
+    rs_display_destroy(&s->disp);
+    rs_spice_channel_close(&s->inp_ch);
+    rs_spice_channel_close(&s->cur_ch);
+    rs_spice_channel_close(&s->disp_ch);
+    rs_spice_channel_close(&s->main_ch);
+}
+
+static int p3_live_sess_connect(
+    proven_allocator_t alloc,
+    const char *host,
+    uint16_t port,
+    const char *pw,
+    p3_live_sess_t *s) {
+    memset(s, 0, sizeof(*s));
+    rs_display_init(&s->disp, alloc, 64u * 1024u * 1024u);
+    rs_cursor_init(&s->cursor, alloc);
+    rs_inputs_state_init(&s->inputs);
+
     rs_spice_connect_options_t opt_main = {
         .host = proven_u8str_view_from_cstr(host),
         .port = port,
@@ -545,19 +569,18 @@ int test_p3_run_live_soak(void) {
         .allow_insecure_plaintext = true,
     };
 
-    rs_spice_channel_t main_ch = { 0 };
     rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
-    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_main, &main_ch, &lerr) == PROVEN_OK);
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_main, &s->main_ch, &lerr) == PROVEN_OK);
 
     rs_spice_main_init_t minit = { 0 };
     proven_net_deadline_t dl = proven_net_deadline_in(5000);
     for (int step = 0; step < 16; ++step) {
         rs_spice_msg_hdr_t hdr;
         proven_mem_t body;
-        P3_ASSERT(rs_spice_channel_read_msg(&main_ch, alloc, dl, &hdr, &body) == PROVEN_OK);
+        P3_ASSERT(rs_spice_channel_read_msg(&s->main_ch, alloc, dl, &hdr, &body) == PROVEN_OK);
         bool handled = false;
         P3_ASSERT(rs_spice_channel_handle_common(
-            &main_ch, &hdr, proven_mem_view_from_owned(body), dl, &handled) == PROVEN_OK);
+            &s->main_ch, &hdr, proven_mem_view_from_owned(body), dl, &handled) == PROVEN_OK);
         if (!handled && hdr.type == RS_SPICE_MSG_MAIN_INIT) {
             P3_ASSERT(rs_spice_parse_main_init(proven_mem_view_from_owned(body), &minit) == PROVEN_OK);
             if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
@@ -572,147 +595,215 @@ int test_p3_run_live_soak(void) {
     opt_disp.channel_type = RS_SPICE_CH_DISPLAY;
     opt_disp.channel_caps = (1u << RS_SPICE_DISPLAY_CAP_LZ4_COMPRESSION)
                           | (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION);
-    rs_spice_channel_t disp_ch = { 0 };
-    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_disp, &disp_ch, &lerr) == PROVEN_OK);
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_disp, &s->disp_ch, &lerr) == PROVEN_OK);
 
     rs_spice_connect_options_t opt_cur = opt_main;
     opt_cur.connection_id = minit.session_id;
     opt_cur.channel_type = RS_SPICE_CH_CURSOR;
-    rs_spice_channel_t cur_ch = { 0 };
-    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_cur, &cur_ch, &lerr) == PROVEN_OK);
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_cur, &s->cur_ch, &lerr) == PROVEN_OK);
 
     rs_spice_connect_options_t opt_inp = opt_main;
     opt_inp.connection_id = minit.session_id;
     opt_inp.channel_type = RS_SPICE_CH_INPUTS;
-    rs_spice_channel_t inp_ch = { 0 };
-    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_inp, &inp_ch, &lerr) == PROVEN_OK);
-
-    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw, .size = sizeof(pw) });
+    P3_ASSERT(rs_spice_channel_connect(alloc, &opt_inp, &s->inp_ch, &lerr) == PROVEN_OK);
 
     proven_net_deadline_t disp_dl = proven_net_deadline_in(4000);
-    if ((disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION)) != 0u) {
+    if ((s->disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION)) != 0u) {
         P3_ASSERT(rs_spice_display_send_preferred_compression(
-            &disp_ch, RS_SPICE_IMAGE_COMPRESSION_LZ, disp_dl) == PROVEN_OK);
+            &s->disp_ch, RS_SPICE_IMAGE_COMPRESSION_LZ, disp_dl) == PROVEN_OK);
     }
     P3_ASSERT(rs_spice_display_send_init(
-        &disp_ch, 0u, 16u * 1024u * 1024u, 0u, 8u * 1024u * 1024u, disp_dl) == PROVEN_OK);
+        &s->disp_ch, 0u, 16u * 1024u * 1024u, 0u, 8u * 1024u * 1024u, disp_dl) == PROVEN_OK);
+    return 0;
+}
 
-    rs_display_state_t disp;
-    rs_display_init(&disp, alloc, 64u * 1024u * 1024u);
-    rs_cursor_state_t cursor;
-    rs_cursor_init(&cursor, alloc);
-    rs_inputs_state_t inputs;
-    rs_inputs_state_init(&inputs);
+static int p3_live_poll_for(
+    proven_allocator_t alloc,
+    p3_live_sess_t *s,
+    uint64_t duration_ms,
+    bool progress) {
+    proven_time_t t0 = proven_time_monotonic_now();
+    proven_time_t next_report = t0 + (proven_time_t)30 * 1000000000LL;
+    proven_time_t t_end = t0 + (proven_time_t)duration_ms * 1000000LL;
 
-    uint64_t main_msgs = 0u, disp_msgs = 0u, cur_msgs = 0u, inp_msgs = 0u;
-    int soak_ok = 0;
-
-    /* ~8 seconds multi-channel polling soak (each cycle <= 80ms across the 4 channels) */
-    for (int iter = 0; iter < 200; ++iter) {
+    while (proven_time_monotonic_now() < t_end) {
         rs_spice_msg_hdr_t hdr;
         proven_mem_t body;
         proven_err_t err;
 
         for (int burst = 0; burst < 8; ++burst) {
-            err = rs_spice_channel_poll_msg(&disp_ch, alloc, 10u, 4000u, &hdr, &body);
+            err = rs_spice_channel_poll_msg(&s->disp_ch, alloc, 10u, 4000u, &hdr, &body);
             if (err == PROVEN_ERR_AGAIN) break;
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak disp poll err=%d\n", (int)err); soak_ok = 1; goto done; }
-            ++disp_msgs;
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak disp poll err=%d\n", (int)err);
+                return 1;
+            }
+            ++s->disp_msgs;
             bool handled = false;
             err = rs_spice_channel_handle_common(
-                &disp_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(4000), &handled);
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak disp common err=%d\n", (int)err); if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr); soak_ok = 1; goto done; }
+                &s->disp_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(4000), &handled);
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak disp common err=%d\n", (int)err);
+                if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+                return 1;
+            }
             if (!handled) {
-                err = rs_display_handle_msg(&disp, hdr.type, proven_mem_view_from_owned(body));
+                err = rs_display_handle_msg(&s->disp, hdr.type, proven_mem_view_from_owned(body));
                 if (!proven_is_ok(err)) {
                     fprintf(stderr, "live-soak disp error=%d msg_type=%u size=%u\n",
                             (int)err, (unsigned)hdr.type, (unsigned)hdr.size);
                     if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
-                    soak_ok = 1;
-                    goto done;
+                    return 1;
                 }
             }
             if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
         }
 
         for (int burst = 0; burst < 4; ++burst) {
-            err = rs_spice_channel_poll_msg(&cur_ch, alloc, 10u, 2000u, &hdr, &body);
+            err = rs_spice_channel_poll_msg(&s->cur_ch, alloc, 10u, 2000u, &hdr, &body);
             if (err == PROVEN_ERR_AGAIN) break;
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak cur poll err=%d\n", (int)err); soak_ok = 1; goto done; }
-            ++cur_msgs;
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak cur poll err=%d\n", (int)err);
+                return 1;
+            }
+            ++s->cur_msgs;
             bool handled = false;
             err = rs_spice_channel_handle_common(
-                &cur_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak cur common err=%d\n", (int)err); if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr); soak_ok = 1; goto done; }
+                &s->cur_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak cur common err=%d\n", (int)err);
+                if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+                return 1;
+            }
             if (!handled) {
-                err = rs_cursor_handle_msg(&cursor, hdr.type, proven_mem_view_from_owned(body));
+                err = rs_cursor_handle_msg(&s->cursor, hdr.type, proven_mem_view_from_owned(body));
                 if (!proven_is_ok(err)) {
-                    fprintf(stderr, "live-soak cursor error=%d msg_type=%u size=%u head=",
+                    fprintf(stderr, "live-soak cursor error=%d msg_type=%u size=%u\n",
                             (int)err, (unsigned)hdr.type, (unsigned)hdr.size);
-                    size_t n = body.size < 48u ? body.size : 48u;
-                    for (size_t di = 0u; di < n; ++di) fprintf(stderr, "%02x", body.ptr[di]);
-                    fprintf(stderr, "\n");
                     if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
-                    soak_ok = 1;
-                    goto done;
+                    return 1;
                 }
             }
             if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
         }
 
         for (int burst = 0; burst < 4; ++burst) {
-            err = rs_spice_channel_poll_msg(&inp_ch, alloc, 10u, 2000u, &hdr, &body);
+            err = rs_spice_channel_poll_msg(&s->inp_ch, alloc, 10u, 2000u, &hdr, &body);
             if (err == PROVEN_ERR_AGAIN) break;
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak inp poll err=%d\n", (int)err); soak_ok = 1; goto done; }
-            ++inp_msgs;
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak inp poll err=%d\n", (int)err);
+                return 1;
+            }
+            ++s->inp_msgs;
             bool handled = false;
             err = rs_spice_channel_handle_common(
-                &inp_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak inp common err=%d\n", (int)err); if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr); soak_ok = 1; goto done; }
+                &s->inp_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak inp common err=%d\n", (int)err);
+                if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
+                return 1;
+            }
             if (!handled) {
-                err = rs_inputs_handle_msg(&inputs, hdr.type, proven_mem_view_from_owned(body));
+                err = rs_inputs_handle_msg(&s->inputs, hdr.type, proven_mem_view_from_owned(body));
                 if (!proven_is_ok(err)) {
-                    fprintf(stderr, "live-soak inp handle err=%d type=%u size=%u\n", (int)err, (unsigned)hdr.type, (unsigned)hdr.size);
+                    fprintf(stderr, "live-soak inp handle err=%d type=%u size=%u\n",
+                            (int)err, (unsigned)hdr.type, (unsigned)hdr.size);
                     if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
-                    soak_ok = 1;
-                    goto done;
+                    return 1;
                 }
             }
             if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
         }
 
-        err = rs_spice_channel_poll_msg(&main_ch, alloc, 10u, 2000u, &hdr, &body);
+        err = rs_spice_channel_poll_msg(&s->main_ch, alloc, 10u, 2000u, &hdr, &body);
         if (err != PROVEN_ERR_AGAIN) {
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak main poll err=%d\n", (int)err); soak_ok = 1; goto done; }
-            ++main_msgs;
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak main poll err=%d\n", (int)err);
+                return 1;
+            }
+            ++s->main_msgs;
             bool handled = false;
             err = rs_spice_channel_handle_common(
-                &main_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
+                &s->main_ch, &hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(2000), &handled);
             if (body.size > 0u) alloc.free_fn(alloc.ctx, body.ptr);
-            if (!proven_is_ok(err)) { fprintf(stderr, "live-soak main common err=%d\n", (int)err); soak_ok = 1; goto done; }
+            if (!proven_is_ok(err)) {
+                fprintf(stderr, "live-soak main common err=%d\n", (int)err);
+                return 1;
+            }
+        }
+
+        if (progress) {
+            proven_time_t now = proven_time_monotonic_now();
+            if (now >= next_report) {
+                unsigned long sec = (unsigned long)((now - t0) / 1000000000LL);
+                printf("live-soak progress: %lus main=%llu disp=%llu cur=%llu inp=%llu surf=%llu draw=%llu\n",
+                       sec,
+                       (unsigned long long)s->main_msgs, (unsigned long long)s->disp_msgs,
+                       (unsigned long long)s->cur_msgs, (unsigned long long)s->inp_msgs,
+                       (unsigned long long)s->disp.stats.surface_creates,
+                       (unsigned long long)s->disp.stats.draw_copy);
+                fflush(stdout);
+                next_report = now + (proven_time_t)30 * 1000000000LL;
+            }
         }
     }
+    return 0;
+}
 
-done:
-    rs_display_stats_t dstats = disp.stats;
-    int disp_marked_snap = disp.marked ? 1 : 0;
-    int inp_init_snap = inputs.initialized ? 1 : 0;
-    uint64_t cursor_gen_snap = cursor.generation;
-    rs_cursor_destroy(&cursor);
-    rs_display_destroy(&disp);
-    rs_spice_channel_close(&inp_ch);
-    rs_spice_channel_close(&cur_ch);
-    rs_spice_channel_close(&disp_ch);
-    rs_spice_channel_close(&main_ch);
+int test_p3_run_live_soak(uint32_t duration_sec) {
+    char host[128];
+    char pw[128];
+    uint16_t port = 0;
+    if (parse_env_file_p3(host, sizeof(host), &port, pw, sizeof(pw)) != 0) {
+        fprintf(stderr, "live-soak: failed to read secrets/spice-test.env\n");
+        return 1;
+    }
 
-    printf("live-soak summary: main=%llu disp=%llu cur=%llu inp=%llu surf=%llu draw=%llu marked=%d inp_init=%d cursor_gen=%llu\n",
+    uint32_t secs = (duration_sec == 0u) ? 8u : duration_sec;
+    proven_allocator_t alloc = proven_heap_allocator();
+    p3_live_sess_t s = { 0 };
+    if (p3_live_sess_connect(alloc, host, port, pw, &s) != 0) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw, .size = sizeof(pw) });
+        p3_live_sess_close(&s);
+        return 1;
+    }
+
+    int soak_ok = p3_live_poll_for(alloc, &s, (uint64_t)secs * 1000u, secs >= 30u);
+    rs_display_stats_t dstats = s.disp.stats;
+    int disp_marked_snap = s.disp.marked ? 1 : 0;
+    int inp_init_snap = s.inputs.initialized ? 1 : 0;
+    uint64_t cursor_gen_snap = s.cursor.generation;
+    uint64_t main_msgs = s.main_msgs, disp_msgs = s.disp_msgs;
+    uint64_t cur_msgs = s.cur_msgs, inp_msgs = s.inp_msgs;
+    p3_live_sess_close(&s);
+
+    printf("live-soak summary (%us): main=%llu disp=%llu cur=%llu inp=%llu surf=%llu draw=%llu marked=%d inp_init=%d cursor_gen=%llu\n",
+           (unsigned)secs,
            (unsigned long long)main_msgs, (unsigned long long)disp_msgs,
            (unsigned long long)cur_msgs, (unsigned long long)inp_msgs,
            (unsigned long long)dstats.surface_creates,
            (unsigned long long)dstats.draw_copy,
            disp_marked_snap, inp_init_snap,
            (unsigned long long)cursor_gen_snap);
-    if (soak_ok != 0) return 1;
+
+    /* Clean reconnect check after disconnect */
+    int reconn_ok = 1;
+    if (soak_ok == 0) {
+        p3_live_sess_t s2 = { 0 };
+        reconn_ok = p3_live_sess_connect(alloc, host, port, pw, &s2);
+        if (reconn_ok == 0) {
+            reconn_ok = p3_live_poll_for(alloc, &s2, 3000u, false);
+        }
+        int m2 = s2.disp.marked ? 1 : 0;
+        int i2 = s2.inputs.initialized ? 1 : 0;
+        printf("live-soak reconnect: disp=%llu marked=%d inp_init=%d\n",
+               (unsigned long long)s2.disp_msgs, m2, i2);
+        p3_live_sess_close(&s2);
+        if (reconn_ok == 0 && (!m2 || !i2)) reconn_ok = 1;
+    }
+
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw, .size = sizeof(pw) });
+    if (soak_ok != 0 || reconn_ok != 0) return 1;
     P3_ASSERT(disp_marked_snap);
     P3_ASSERT(inp_init_snap);
     return 0;

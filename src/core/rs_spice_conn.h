@@ -6,6 +6,7 @@
 #include "proven_crypto.h"
 #include "proven_net.h"
 
+#include "rs_sasl.h"
 #include "rs_spice_proto.h"
 
 #include <stdatomic.h>
@@ -29,6 +30,10 @@ typedef enum {
     RS_SPICE_STAGE_AUTH_ENCRYPT,
     RS_SPICE_STAGE_AUTH_SEND,
     RS_SPICE_STAGE_AUTH_RESULT,
+    RS_SPICE_STAGE_SASL_MECHLIST,
+    RS_SPICE_STAGE_SASL_START,
+    RS_SPICE_STAGE_SASL_STEP,
+    RS_SPICE_STAGE_SASL_LAYER,
 } rs_spice_stage_t;
 
 typedef struct {
@@ -44,33 +49,45 @@ typedef struct {
     uint32_t            peer_body_size;
     uint32_t            peer_common_caps;
     size_t              resolved_addrs;
+    char                sasl_mech[32];
 } rs_spice_diag_t;
 
 typedef struct {
-    proven_u8str_view_t password;       /* optional; empty allowed only if server accepts */
-    uint32_t            connection_id;  /* 0 for Main channel; Main session_id for others */
-    uint8_t             channel_type;   /* RS_SPICE_CH_* */
-    uint8_t             channel_id;
-    uint32_t            channel_caps;   /* extra channel caps bitmask */
-    size_t              max_msg_bytes;  /* 0 -> RS_SPICE_DEFAULT_MAX_MSG_BYTES */
-    rs_spice_diag_t    *diag;           /* optional failure stage diagnostics */
+    proven_u8str_view_t        password;       /* optional; empty allowed only if server accepts */
+    proven_u8str_view_t        username;       /* optional SASL username / identity */
+    uint32_t                   connection_id;  /* 0 for Main channel; Main session_id for others */
+    uint8_t                    channel_type;   /* RS_SPICE_CH_* */
+    uint8_t                    channel_id;
+    uint32_t                   channel_caps;   /* extra channel caps bitmask */
+    size_t                     max_msg_bytes;  /* 0 -> RS_SPICE_DEFAULT_MAX_MSG_BYTES */
+    rs_spice_diag_t           *diag;           /* optional failure stage diagnostics */
+    proven_allocator_t         alloc;          /* required if sasl_provider is set */
+    proven_u8str_view_t        host;           /* target hostname for Kerberos SPN spice/<host> */
+    rs_spice_auth_mode_t       auth_mode;      /* AUTO / SPICE / SASL */
+    bool                       use_tls;
+    bool                       allow_insecure_sasl_plain;
+    const rs_sasl_provider_t  *sasl_provider;  /* optional SASL mechanism provider */
 } rs_spice_handshake_opts_t;
 
 typedef struct {
-    proven_u8str_view_t host;
-    uint16_t            port;
-    proven_u8str_view_t password;
-    uint32_t            connection_id;
-    uint8_t             channel_type;
-    uint8_t             channel_id;
-    uint32_t            channel_caps;
-    uint32_t            timeout_ms;              /* 0 -> 5000 ms */
-    size_t              max_msg_bytes;           /* 0 -> RS_SPICE_DEFAULT_MAX_MSG_BYTES */
-    bool                use_tls;                 /* must be true unless allow_insecure_plaintext */
-    bool                allow_insecure_plaintext;/* explicit opt-in for non-TLS dev targets */
-    proven_mem_view_t   ca_pem;                  /* empty -> system trust store */
-    proven_u8str_view_t tls_hostname;            /* empty -> use host */
-    rs_spice_diag_t    *diag;                    /* optional failure stage diagnostics */
+    proven_u8str_view_t        host;
+    uint16_t                   port;
+    proven_u8str_view_t        username;
+    proven_u8str_view_t        password;
+    uint32_t                   connection_id;
+    uint8_t                    channel_type;
+    uint8_t                    channel_id;
+    uint32_t                   channel_caps;
+    uint32_t                   timeout_ms;              /* 0 -> 5000 ms */
+    size_t                     max_msg_bytes;           /* 0 -> RS_SPICE_DEFAULT_MAX_MSG_BYTES */
+    bool                       use_tls;                 /* must be true unless allow_insecure_plaintext */
+    bool                       allow_insecure_plaintext;/* explicit opt-in for non-TLS dev targets */
+    proven_mem_view_t          ca_pem;                  /* empty -> system trust store */
+    proven_u8str_view_t        tls_hostname;            /* empty -> use host */
+    rs_spice_diag_t           *diag;                    /* optional failure stage diagnostics */
+    rs_spice_auth_mode_t       auth_mode;
+    bool                       allow_insecure_sasl_plain;
+    const rs_sasl_provider_t  *sasl_provider;
 } rs_spice_connect_options_t;
 
 typedef struct {
@@ -90,6 +107,8 @@ typedef struct {
     uint8_t              channel_type;
     uint8_t              channel_id;
     size_t               max_msg_bytes;
+    char                 auth_mech[32];
+    uint32_t             auth_ssf;
     _Atomic uint64_t     rx_bytes;
     _Atomic uint64_t     tx_bytes;
     _Atomic uint64_t     rx_msgs;

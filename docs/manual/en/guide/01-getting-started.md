@@ -5,9 +5,9 @@ RubraSpice is a standalone, statically linked Windows x64 SPICE client written i
 ## Requirements
 
 - **OS**: Windows 10 or Windows 11 (x64), Per-Monitor DPI v2 aware across all windows and dialogs.
-- **Network**: Reachable QEMU/KVM SPICE endpoint configured with either verified TLS or SPICE ticket authentication (`SPICE_COMMON_CAP_AUTH_SPICE`).
+- **Network**: Reachable QEMU/KVM SPICE endpoint configured with verified TLS, SPICE ticket authentication (`AUTH_SPICE`), or SASL (`AUTH_SASL`: Kerberos `GSSAPI` / `PLAIN`).
 - **USB Redirection (optional)**: Requires [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) installed on the Windows host. The **USB Devices...** picker includes an **Install UsbDk...** helper button that opens a visible `cmd.exe` terminal with `winget install -e --id daynix.UsbDk` for your confirmation.
-- **Download**: Download the standalone Windows x64 executable (`rubraspice-0.1.0-win-x64.exe`) from the GitHub Releases page and run it directly — no archive extraction, installer, or separate DLLs are needed.
+- **Download**: Download the standalone Windows x64 executable (`rubraspice-0.2.0-win-x64.exe`) from the GitHub Releases page and run it directly — no archive extraction, installer, or separate DLLs are needed.
 
 ## Connections Panel
 
@@ -22,11 +22,12 @@ When launched, RubraSpice opens the **RubraSpice — Connections** window built 
    - **CA PEM**: Optional path to the server CA PEM file used when **Verify TLS** is enabled.
    - **Verify TLS**: Checked by default. RubraSpice refuses implicit plaintext connections; uncheck this box explicitly only for trusted plaintext LAN endpoints.
 2. Click **Save Profile** to persist the profile to `rubraspice.ini` next to the executable. Passwords are never saved to disk.
-3. Click **Connect** to open the masked password prompt.
+3. Click **Connect** to open the **SPICE Authentication** credential & SASL prompt.
 
-## Password Authentication
+## Credential & SASL Authentication
 
-- Type the SPICE ticket password into the masked **SPICE Authentication** dialog (or leave blank if the server does not require a password) and press **Enter** (`Connect`).
-- RubraSpice connects the Main, Display, Cursor, and Inputs channels using 1024-bit RSA-OAEP-SHA1 ticket encryption, then immediately scrubs both the temporary UTF-16 and UTF-8 password buffers from memory with `SecureZeroMemory` and `proven_mem_wipe`.
+- Leave **Username** blank for standard SPICE ticket password auth (`RSA-OAEP-SHA1`), or leave both **Username** and **Password** blank and check **Prefer SASL / Kerberos (SSO)** to use your current Windows Kerberos ticket (`spice/<host>`).
+- For explicit SASL credentials (`Kerberos` `GSSAPI` or `PLAIN`-over-TLS), enter **Username** (`user@REALM`, `DOMAIN\user`, or plain user) and **Password**, then press **Enter** (`Connect`).
+- RubraSpice clears the modal edit controls and immediately scrubs all temporary UTF-16/UTF-8 credential buffers from memory with `SecureZeroMemory` and `proven_mem_wipe`.
 
-![Masked SPICE password dialog over the Connections window](../../../../screenshots/password-modal.png)
+![SPICE Authentication modal over the Connections window](../../../../screenshots/password-modal.png)

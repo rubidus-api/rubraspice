@@ -7,6 +7,7 @@
 #include "win_session.h"
 #include "win_audio.h"
 #include "win_codec.h"
+#include "win_sasl.h"
 #include "win_smartcard.h"
 #include "win_usbdk.h"
 #include "win_webdav.h"
@@ -79,7 +80,9 @@ struct rs_win_session {
     HWND                   notify_hwnd;
     rs_profile_t           profile;
     bool                   allow_plaintext;
-    char                   temp_password[256];
+    rs_spice_auth_mode_t   auth_mode;
+    char                   temp_username[RS_SASL_MAX_USERNAME_LEN + 1u];
+    char                   temp_password[RS_SASL_MAX_PASSWORD_LEN + 1u];
     volatile LONG          stop_req;
     volatile LONG          frame_pending;
     volatile LONG          cursor_pending;

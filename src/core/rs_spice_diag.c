@@ -56,6 +56,10 @@ const char *rs_spice_stage_name(rs_spice_stage_t stage) {
     case RS_SPICE_STAGE_AUTH_ENCRYPT:  return "auth_encrypt";
     case RS_SPICE_STAGE_AUTH_SEND:     return "auth_send";
     case RS_SPICE_STAGE_AUTH_RESULT:   return "auth_result";
+    case RS_SPICE_STAGE_SASL_MECHLIST: return "sasl_mechlist";
+    case RS_SPICE_STAGE_SASL_START:    return "sasl_start";
+    case RS_SPICE_STAGE_SASL_STEP:     return "sasl_step";
+    case RS_SPICE_STAGE_SASL_LAYER:    return "sasl_layer";
     default:                           return "unknown";
     }
 }
@@ -413,8 +417,14 @@ void rs_spice_format_diag(
 
     case RS_SPICE_STAGE_AUTH_RESULT:
         if (diag->link_err == RS_SPICE_LINK_ERR_PERMISSION_DENIED) {
-            snprintf(detail, sizeof(detail),
-                     "wrong SPICE password or ticket rejected (SpiceLinkErr=PERMISSION_DENIED)");
+            if (diag->sasl_mech[0] != '\0') {
+                snprintf(detail, sizeof(detail),
+                         "SASL (%s) credentials or password rejected (SpiceLinkErr=PERMISSION_DENIED)",
+                         diag->sasl_mech);
+            } else {
+                snprintf(detail, sizeof(detail),
+                         "wrong SPICE password or ticket rejected (SpiceLinkErr=PERMISSION_DENIED)");
+            }
         } else if (diag->link_err != RS_SPICE_LINK_ERR_OK) {
             snprintf(detail, sizeof(detail),
                      "authentication rejected by server (SpiceLinkErr=%s (%u))",
@@ -423,6 +433,40 @@ void rs_spice_format_diag(
             snprintf(detail, sizeof(detail),
                      "failed reading authentication result (%s)", proven_err_message(diag->err));
         }
+        break;
+
+    case RS_SPICE_STAGE_SASL_MECHLIST:
+        snprintf(detail, sizeof(detail),
+                 "failed reading server SASL mechanism list (%s)", proven_err_message(diag->err));
+        break;
+
+    case RS_SPICE_STAGE_SASL_START:
+        if (diag->err == PROVEN_ERR_UNSUPPORTED) {
+            snprintf(detail, sizeof(detail),
+                     "no mutually supported SASL mechanism (Kerberos requires domain/SPN spice/%s; PLAIN requires Verify TLS)",
+                     tgt_host);
+        } else {
+            snprintf(detail, sizeof(detail),
+                     "SASL (%s) client initialization failed for spice/%s (%s)",
+                     diag->sasl_mech[0] != '\0' ? diag->sasl_mech : "auto",
+                     tgt_host,
+                     proven_err_message(diag->err));
+        }
+        break;
+
+    case RS_SPICE_STAGE_SASL_STEP:
+        snprintf(detail, sizeof(detail),
+                 "SASL (%s) authentication step failed for spice/%s (%s)",
+                 diag->sasl_mech[0] != '\0' ? diag->sasl_mech : "SASL",
+                 tgt_host,
+                 proven_err_message(diag->err));
+        break;
+
+    case RS_SPICE_STAGE_SASL_LAYER:
+        snprintf(detail, sizeof(detail),
+                 "SASL (%s) security layer setup failed (%s)",
+                 diag->sasl_mech[0] != '\0' ? diag->sasl_mech : "SASL",
+                 proven_err_message(diag->err));
         break;
 
     default:

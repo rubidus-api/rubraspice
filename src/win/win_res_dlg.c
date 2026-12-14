@@ -267,7 +267,7 @@ static LRESULT CALLBACK rs_res_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
 
     case WM_DESTROY:
-        if (ui != nullptr) {
+        if (ui != nullptr && !ui->done) {
             ui->accepted = false;
             ui->done = true;
         }

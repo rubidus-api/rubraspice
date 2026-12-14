@@ -74,6 +74,7 @@ void rs_settings_defaults(rs_global_settings_t *s) {
     s->forced_width = 1920u;
     s->forced_height = 1080u;
     s->hidpi_sync = RS_HIDPI_SYNC_LOGICAL;
+    s->renderer = RS_RENDERER_AUTO;
     s->audio_playback_enabled = true;
     s->audio_record_enabled = false;
     s->webdav_enabled = false;
@@ -110,6 +111,9 @@ void rs_settings_normalize(rs_global_settings_t *s) {
     }
     if ((unsigned)s->hidpi_sync >= (unsigned)RS_HIDPI_SYNC_COUNT) {
         s->hidpi_sync = RS_HIDPI_SYNC_LOGICAL;
+    }
+    if ((unsigned)s->renderer >= (unsigned)RS_RENDERER_COUNT) {
+        s->renderer = RS_RENDERER_AUTO;
     }
     switch (s->preferred_compression) {
     case RS_SPICE_IMAGE_COMPRESSION_OFF:
@@ -249,6 +253,25 @@ rs_hidpi_sync_t rs_hidpi_sync_parse(proven_u8str_view_t v) {
     return RS_HIDPI_SYNC_LOGICAL;
 }
 
+const char *rs_renderer_mode_name(rs_renderer_mode_t mode) {
+    switch (mode) {
+    case RS_RENDERER_D3D11: return "d3d11";
+    case RS_RENDERER_GDI:   return "gdi";
+    case RS_RENDERER_AUTO:
+    default:                return "auto";
+    }
+}
+
+rs_renderer_mode_t rs_renderer_mode_parse(proven_u8str_view_t v) {
+    if (proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("d3d11")) != 0) {
+        return RS_RENDERER_D3D11;
+    }
+    if (proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("gdi")) != 0) {
+        return RS_RENDERER_GDI;
+    }
+    return RS_RENDERER_AUTO;
+}
+
 static proven_err_t rs_apply_setting_kv(
     rs_global_settings_t *s,
     proven_u8str_view_t key,
@@ -288,6 +311,8 @@ static proven_err_t rs_apply_setting_kv(
         }
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("hidpi_sync")) != 0) {
         s->hidpi_sync = rs_hidpi_sync_parse(val);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("renderer")) != 0) {
+        s->renderer = rs_renderer_mode_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("audio_playback")) != 0) {
         s->audio_playback_enabled = rs_parse_bool_view(val, s->audio_playback_enabled);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("audio_record")) != 0) {
@@ -465,6 +490,7 @@ proven_err_t rs_config_format(
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "forced_width", w_buf)) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "forced_height", h_buf)) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "hidpi_sync", rs_hidpi_sync_name(norm.hidpi_sync))) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "renderer", rs_renderer_mode_name(norm.renderer))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "audio_playback", norm.audio_playback_enabled ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "audio_record", norm.audio_record_enabled ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "webdav_enabled", norm.webdav_enabled ? "1" : "0")) ||

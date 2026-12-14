@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- **Direct3D 11 / DXGI Hardware Presentation (`win_d3d11`, `win_viewer`, `win_viewer_sub`, `win_codec`)**:
+  - Dynamically loads `d3d11.dll` and `d3dcompiler_47.dll` via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` with local COM IIDs so `rubraspice.exe` keeps its exact 12 standard OS link-time DLLs.
+  - Adds `FLIP_DISCARD` -> `DISCARD` swapchain presenter with automatic `Hardware` -> `WARP` -> Win32 `GDI` fallback, borderless `HTTRANSPARENT` child canvas for the primary viewer (`RubraSpiceCanvas`), direct D3D11 multi-monitor viewers, and `rs_compute_uv_rect`.
+  - Adds optional hardware-only GPU pixel-shader `NV12 -> BGRA` conversion in `win_codec.c` (CPU `rs_nv12_to_bgrx` fallback) and `renderer=auto|d3d11|gdi` selection in `rubraspice.ini` / **Global Settings** + **Session Info**.
+- **SPICE SASL / Kerberos Authentication (`rs_sasl`, `win_sasl`, `rs_spice_link`, `win_pw_dlg`)**:
+  - Adds portable SPICE RedLink `AUTH_SASL` handshake (`RS_SPICE_COMMON_CAP_AUTH_SASL`, trailing-NUL `+ 1` wire framing), built-in RFC 4616 `PLAIN` provider (TLS-gated by default, embedded NUL check), RFC 4752 GSSAPI security-layer selection, and RFC 4422 section 3.7 4-byte BE SSF transport wrapper (`proven_transport_t`).
+  - Adds dynamic `secur32.dll` (`LOAD_LIBRARY_SEARCH_SYSTEM32`) Windows SSPI Kerberos (`GSSAPI`, `spice/<host>` SPN) provider supporting Windows SSO tickets and explicit credentials (`SEC_WINNT_AUTH_IDENTITY_W`), plus `PLAIN`-over-TLS fallback.
+  - Expands the **SPICE Authentication** modal with optional **Username**, **Password**, and **Prefer SASL / Kerberos (SSO)** controls, reports active auth mechanism & SSF in **Session Info**, and adds `tests/test_sasl.{h,c}` (`T016`, 11 test groups total).
+- **Extended P5 Soak & Notices**:
+  - Adds 250x multi-channel lifecycle soak (`tests/test_p4.c`), monotonic `--live-soak [sec]` + disconnect/reconnect soak (`tests/test_p3.c`), and `THIRD_PARTY_NOTICES.md`.
+- **UI Screenshots & Docs Sync**: Refreshed `screenshots/{connections-panel,password-modal,viewer-toolbar}.png` from Windows 11 x64 and synchronized EN/KO manuals and Pages sources.
+
+### Security & Fixed
+
+- Hardened `win_usbdk.c` DLL loading strictly to `LOAD_LIBRARY_SEARCH_SYSTEM32` and explicit `%ProgramFiles%\UsbDk Runtime Library\UsbDkHelper.dll`.
+- Fixed Win32 modal `WM_DESTROY` bug in `win_pw_dlg.c`, `win_res_dlg.c`, and `win_settings_dlg.c` where `DestroyWindow` after `rs_win_modal_run` exit overwrote `accepted = false`.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

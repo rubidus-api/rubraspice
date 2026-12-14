@@ -181,11 +181,23 @@ static bool build(const Target *t, const char **test_exe_out) {
     }
     if (t->windows) {
         da_append(&test_deps, "src/win/win_codec.h");
+        da_append(&test_deps, "src/win/win_d3d11.h");
+        da_append(&test_deps, "src/win/win_sasl.h");
         const char *win_codec_obj = temp_sprintf("%s/tests/win_codec.c.o", t->out);
         if (!compile_one(t, "src/win/win_codec.c", win_codec_obj, test_deps)) {
             return false;
         }
         da_append(&test_objs, win_codec_obj);
+        const char *win_d3d11_obj = temp_sprintf("%s/tests/win_d3d11.c.o", t->out);
+        if (!compile_one(t, "src/win/win_d3d11.c", win_d3d11_obj, test_deps)) {
+            return false;
+        }
+        da_append(&test_objs, win_d3d11_obj);
+        const char *win_sasl_obj = temp_sprintf("%s/tests/win_sasl.c.o", t->out);
+        if (!compile_one(t, "src/win/win_sasl.c", win_sasl_obj, test_deps)) {
+            return false;
+        }
+        da_append(&test_objs, win_sasl_obj);
     }
 
     const char *test_exe = temp_sprintf("%s/rubraspice-tests%s", t->out, t->windows ? ".exe" : "");

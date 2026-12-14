@@ -697,3 +697,37 @@ bool rs_map_client_to_guest_viewport(
     *out_gy = (uint32_t)gy;
     return true;
 }
+
+bool rs_compute_uv_rect(
+    uint32_t surf_w,
+    uint32_t surf_h,
+    rs_rect_i32_t src_rect,
+    rs_uv_rect_t *out_uv) {
+    if (out_uv == nullptr || surf_w == 0u || surf_h == 0u) {
+        return false;
+    }
+    int64_t l = (int64_t)src_rect.left;
+    int64_t t = (int64_t)src_rect.top;
+    int64_t r = (int64_t)src_rect.right;
+    int64_t b = (int64_t)src_rect.bottom;
+    if (r <= l || b <= t) {
+        l = 0;
+        t = 0;
+        r = (int64_t)surf_w;
+        b = (int64_t)surf_h;
+    }
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    if (r > (int64_t)surf_w) r = (int64_t)surf_w;
+    if (b > (int64_t)surf_h) b = (int64_t)surf_h;
+    if (r <= l || b <= t) {
+        return false;
+    }
+    double fw = (double)surf_w;
+    double fh = (double)surf_h;
+    out_uv->u0 = (float)((double)l / fw);
+    out_uv->v0 = (float)((double)t / fh);
+    out_uv->u_span = (float)((double)(r - l) / fw);
+    out_uv->v_span = (float)((double)(b - t) / fh);
+    return true;
+}

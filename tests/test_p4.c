@@ -2,13 +2,18 @@
 #include "test_p4.h"
 
 #include "proven.h"
+#include "rs_audio.h"
+#include "rs_cursor.h"
 #include "rs_display.h"
 #include "rs_inputs.h"
 #include "rs_profiles.h"
 #include "rs_settings.h"
+#include "rs_smartcard.h"
 #include "rs_spice_conn.h"
 #include "rs_spice_proto.h"
+#include "rs_usbredir.h"
 #include "rs_vdagent.h"
+#include "rs_webdav.h"
 #include "rs_wire.h"
 
 #include <stdio.h>
@@ -60,6 +65,7 @@ static int test_settings_and_config_roundtrip(void) {
     st.forced_width = 1600u;
     st.forced_height = 900u;
     st.hidpi_sync = RS_HIDPI_SYNC_CLIENT_ONLY;
+    st.renderer = RS_RENDERER_D3D11;
     st.log_auto_open_on_error = true;
     st.log_verbose = true;
 
@@ -99,6 +105,7 @@ static int test_settings_and_config_roundtrip(void) {
     P4_ASSERT(out_st.forced_width == 1600u);
     P4_ASSERT(out_st.forced_height == 900u);
     P4_ASSERT(out_st.hidpi_sync == RS_HIDPI_SYNC_CLIENT_ONLY);
+    P4_ASSERT(out_st.renderer == RS_RENDERER_D3D11);
     P4_ASSERT(out_st.log_auto_open_on_error == true);
     P4_ASSERT(out_st.log_verbose == true);
     P4_ASSERT(out_profs.count == 1u);
@@ -109,10 +116,12 @@ static int test_settings_and_config_roundtrip(void) {
     out_st.scale_mode = (rs_scale_mode_t)99;
     out_st.clipboard_mode = (rs_clipboard_mode_t)99;
     out_st.hidpi_sync = (rs_hidpi_sync_t)99;
+    out_st.renderer = (rs_renderer_mode_t)99;
     out_st.forced_width = 100u;
     out_st.forced_height = 99999u;
     rs_settings_normalize(&out_st);
     P4_ASSERT(out_st.scale_mode == RS_SCALE_FIT);
+    P4_ASSERT(out_st.renderer == RS_RENDERER_AUTO);
     P4_ASSERT(out_st.clipboard_mode == RS_CLIP_BIDIRECTIONAL);
     P4_ASSERT(out_st.hidpi_sync == RS_HIDPI_SYNC_LOGICAL);
     P4_ASSERT(out_st.forced_width == RS_FORCED_W_MIN);
@@ -588,6 +597,198 @@ static int test_p5_100x_connect_disconnect_soak(void) {
     return 0;
 }
 
+typedef struct {
+    size_t frames;
+} p4_noop_cap_t;
+
+static proven_err_t p4_webdav_demux_cb(void *ctx, int64_t cid, proven_mem_view_t payload) {
+    (void)cid;
+    (void)payload;
+    ++((p4_noop_cap_t *)ctx)->frames;
+    return PROVEN_OK;
+}
+
+static proven_err_t p4_webdav_tx_cb(void *ctx, proven_mem_view_t mux_frame) {
+    (void)mux_frame;
+    ++((p4_noop_cap_t *)ctx)->frames;
+    return PROVEN_OK;
+}
+
+static proven_err_t p4_usb_pkt_cb(
+    void *ctx,
+    uint32_t pkt_type,
+    uint64_t pkt_id,
+    proven_mem_view_t body) {
+    (void)pkt_type;
+    (void)pkt_id;
+    (void)body;
+    ++((p4_noop_cap_t *)ctx)->frames;
+    return PROVEN_OK;
+}
+
+static int test_p5_multichannel_lifecycle_soak(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+
+    uint8_t wd_mux[128];
+    size_t wd_mux_len = 0u;
+    static const char k_wd_req[] = "OPTIONS / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+    P4_ASSERT(proven_is_ok(rs_webdav_mux_encode_frame(
+        1, (proven_mem_view_t){ .ptr = (const uint8_t *)k_wd_req, .size = sizeof(k_wd_req) - 1u },
+        wd_mux, sizeof(wd_mux), &wd_mux_len)));
+
+    uint8_t usb_wire[64];
+    size_t usb_len = 0u;
+    uint8_t usb_bh[10];
+    size_t usb_bh_len = 0u;
+    rs_usb_bulk_hdr_t bh = { .endpoint = 0x81u, .status = RS_USB_REDIR_SUCCESS, .length = 4u, .stream_id = 0u };
+    P4_ASSERT(proven_is_ok(rs_usb_encode_bulk_hdr(&bh, true, usb_bh, sizeof(usb_bh), &usb_bh_len)));
+    static const uint8_t k_usb_data[4] = { 1u, 2u, 3u, 4u };
+    P4_ASSERT(proven_is_ok(rs_usb_encode_packet(
+        true, RS_USB_REDIR_BULK_PACKET, 42u,
+        (proven_mem_view_t){ .ptr = usb_bh, .size = usb_bh_len },
+        (proven_mem_view_t){ .ptr = k_usb_data, .size = sizeof(k_usb_data) },
+        usb_wire, sizeof(usb_wire), &usb_len)));
+
+    for (int iter = 0; iter < 250; ++iter) {
+        /* 1. Audio Playback + Record lifecycle */
+        rs_audio_playback_state_t pb;
+        rs_audio_record_state_t rec;
+        rs_audio_playback_init(&pb);
+        rs_audio_record_init(&rec);
+        uint8_t mode_msg[6];
+        rs_put_u32_le(mode_msg, 10u);
+        rs_put_u16_le(mode_msg + 4u, RS_SPICE_AUDIO_DATA_MODE_RAW);
+        P4_ASSERT(proven_is_ok(rs_audio_playback_handle_msg(
+            &pb, RS_SPICE_MSG_PLAYBACK_MODE,
+            (proven_mem_view_t){ .ptr = mode_msg, .size = 6u }, nullptr, nullptr)));
+        uint8_t start_msg[10];
+        rs_put_u32_le(start_msg + 0u, 2u);
+        rs_put_u16_le(start_msg + 4u, RS_SPICE_AUDIO_FMT_S16);
+        rs_put_u32_le(start_msg + 6u, 48000u);
+        P4_ASSERT(proven_is_ok(rs_audio_playback_handle_msg(
+            &pb, RS_SPICE_MSG_PLAYBACK_START,
+            (proven_mem_view_t){ .ptr = start_msg, .size = 10u }, nullptr, nullptr)));
+        uint8_t pcm_msg[20] = { 0 };
+        P4_ASSERT(proven_is_ok(rs_audio_playback_handle_msg(
+            &pb, RS_SPICE_MSG_PLAYBACK_DATA,
+            (proven_mem_view_t){ .ptr = pcm_msg, .size = sizeof(pcm_msg) }, nullptr, nullptr)));
+        P4_ASSERT(proven_is_ok(rs_audio_playback_handle_msg(
+            &pb, RS_SPICE_MSG_PLAYBACK_STOP, (proven_mem_view_t){ 0 }, nullptr, nullptr)));
+        P4_ASSERT(proven_is_ok(rs_audio_record_handle_msg(
+            &rec, RS_SPICE_MSG_RECORD_START,
+            (proven_mem_view_t){ .ptr = start_msg, .size = 10u }, nullptr, nullptr)));
+        P4_ASSERT(proven_is_ok(rs_audio_record_handle_msg(
+            &rec, RS_SPICE_MSG_RECORD_STOP, (proven_mem_view_t){ 0 }, nullptr, nullptr)));
+
+        /* 2. Display multi-head + primary surface + FILL */
+        rs_display_state_t disp;
+        rs_display_init(&disp, alloc, RS_DISPLAY_DEFAULT_QUOTA);
+        uint8_t sc[20];
+        rs_put_u32_le(sc + 0u, 0u);
+        rs_put_u32_le(sc + 4u, 128u);
+        rs_put_u32_le(sc + 8u, 64u);
+        rs_put_u32_le(sc + 12u, RS_SPICE_SURFACE_FMT_32_xRGB);
+        rs_put_u32_le(sc + 16u, RS_SPICE_SURFACE_FLAG_PRIMARY);
+        P4_ASSERT(proven_is_ok(rs_display_handle_msg(
+            &disp, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+            (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) })));
+        uint8_t mc[4u + 2u * 28u] = { 0 };
+        rs_put_u16_le(mc + 0u, 2u);
+        rs_put_u16_le(mc + 2u, 4u);
+        rs_put_u32_le(mc + 4u + 8u, 64u);
+        rs_put_u32_le(mc + 4u + 12u, 64u);
+        rs_put_u32_le(mc + 32u + 0u, 1u);
+        rs_put_u32_le(mc + 32u + 8u, 64u);
+        rs_put_u32_le(mc + 32u + 12u, 64u);
+        rs_put_u32_le(mc + 32u + 16u, 64u);
+        P4_ASSERT(proven_is_ok(rs_display_handle_msg(
+            &disp, RS_SPICE_MSG_DISPLAY_MONITORS_CONFIG,
+            (proven_mem_view_t){ .ptr = mc, .size = sizeof(mc) })));
+        rs_display_destroy(&disp);
+
+        /* 3. WebDAV demux + server + path jail */
+        p4_noop_cap_t wd_cap = { 0 };
+        rs_webdav_demux_t demux;
+        rs_webdav_demux_init(&demux, alloc);
+        P4_ASSERT(proven_is_ok(rs_webdav_demux_feed(
+            &demux, (proven_mem_view_t){ .ptr = wd_mux, .size = wd_mux_len },
+            p4_webdav_demux_cb, &wd_cap)));
+        rs_webdav_demux_destroy(&demux);
+        P4_ASSERT(wd_cap.frames == 1u);
+
+        rs_webdav_fs_t fs = { 0 };
+        rs_webdav_server_t srv;
+        p4_noop_cap_t srv_cap = { 0 };
+        rs_webdav_server_init(&srv, alloc, &fs, true, p4_webdav_tx_cb, &srv_cap);
+        P4_ASSERT(proven_is_ok(rs_webdav_server_on_frame(
+            &srv, 1, (proven_mem_view_t){ .ptr = (const uint8_t *)k_wd_req, .size = sizeof(k_wd_req) - 1u })));
+        rs_webdav_server_destroy(&srv);
+        P4_ASSERT(srv_cap.frames >= 1u);
+        char rel[64];
+        P4_ASSERT(!proven_is_ok(rs_webdav_normalize_path("/../etc/passwd", rel, sizeof(rel))));
+
+        /* 4. Smartcard VSC encode/parse/state */
+        rs_scard_state_t scard;
+        rs_scard_state_init(&scard);
+        size_t sc_slot = 0u;
+        P4_ASSERT(proven_is_ok(rs_scard_register_pending(&scard, "SoakReader", &sc_slot)));
+        P4_ASSERT(proven_is_ok(rs_scard_on_vsc_error(&scard, 7u, 0u, &sc_slot)));
+        uint8_t vsc[64];
+        size_t vlen = 0u;
+        static const uint8_t k_apdu[] = { 0x00u, 0xA4u, 0x04u, 0x00u };
+        P4_ASSERT(proven_is_ok(rs_vsc_encode_apdu(
+            7u, (proven_mem_view_t){ .ptr = k_apdu, .size = sizeof(k_apdu) },
+            vsc, sizeof(vsc), &vlen)));
+        uint32_t vtype = 0u, vrid = 0u;
+        proven_mem_view_t vpl = { 0 };
+        P4_ASSERT(proven_is_ok(rs_vsc_parse(
+            (proven_mem_view_t){ .ptr = vsc, .size = vlen }, &vtype, &vrid, &vpl)));
+        P4_ASSERT(vtype == RS_VSC_APDU && vrid == 7u && vpl.size == sizeof(k_apdu));
+
+        /* 5. USBRedir 64-bit streaming parser */
+        rs_usb_parser_t up;
+        rs_usb_parser_init(&up, alloc, true);
+        p4_noop_cap_t usb_cap = { 0 };
+        P4_ASSERT(proven_is_ok(rs_usb_parser_feed(
+            &up, (proven_mem_view_t){ .ptr = usb_wire, .size = usb_len },
+            p4_usb_pkt_cb, &usb_cap)));
+        rs_usb_parser_reset(&up);
+        rs_usb_parser_destroy(&up);
+        P4_ASSERT(usb_cap.frames == 1u);
+
+        /* 6. Cursor + Inputs + VDAgent */
+        rs_cursor_state_t cur;
+        rs_cursor_init(&cur, alloc);
+        rs_inputs_state_t inp;
+        rs_inputs_state_init(&inp);
+        rs_vdagent_rx_t vrx;
+        rs_vdagent_rx_init(&vrx, alloc, RS_VD_AGENT_MAX_MSG_BYTES);
+        rs_vdagent_rx_destroy(&vrx);
+        rs_cursor_destroy(&cur);
+    }
+    return 0;
+}
+
+static int test_d3d11_uv_rect(void) {
+    rs_uv_rect_t uv = { 0 };
+    /* Full surface when empty rect passed */
+    P4_ASSERT(rs_compute_uv_rect(1920u, 1080u, (rs_rect_i32_t){ 0, 0, 0, 0 }, &uv));
+    P4_ASSERT(uv.u0 == 0.0f && uv.v0 == 0.0f && uv.u_span == 1.0f && uv.v_span == 1.0f);
+
+    /* Right-half sub-monitor head with out-of-bounds clamp */
+    P4_ASSERT(rs_compute_uv_rect(2000u, 1000u, (rs_rect_i32_t){ 1000, -50, 2500, 500 }, &uv));
+    P4_ASSERT(uv.u0 > 0.499f && uv.u0 < 0.501f);
+    P4_ASSERT(uv.v0 == 0.0f);
+    P4_ASSERT(uv.u_span > 0.499f && uv.u_span < 0.501f);
+    P4_ASSERT(uv.v_span > 0.499f && uv.v_span < 0.501f);
+
+    /* Reject invalid zero surface or completely outside rect */
+    P4_ASSERT(!rs_compute_uv_rect(0u, 1080u, (rs_rect_i32_t){ 0, 0, 10, 10 }, &uv));
+    P4_ASSERT(!rs_compute_uv_rect(100u, 100u, (rs_rect_i32_t){ 200, 0, 300, 100 }, &uv));
+    P4_ASSERT(!rs_compute_uv_rect(100u, 100u, (rs_rect_i32_t){ 0, 0, 10, 10 }, nullptr));
+    return 0;
+}
+
 int test_p4_run_all(void) {
     if (test_settings_and_config_roundtrip() != 0) return 1;
     if (test_scaling_modes_and_mapping() != 0) return 1;
@@ -595,6 +796,8 @@ int test_p4_run_all(void) {
     if (test_vdagent_wire_and_chunking() != 0) return 1;
     if (test_bw_meter_and_format() != 0) return 1;
     if (test_p5_100x_connect_disconnect_soak() != 0) return 1;
-    printf("rubraspice test_p4: all settings, scaling, vdagent, bandwidth, and 100x soak tests passed\n");
+    if (test_p5_multichannel_lifecycle_soak() != 0) return 1;
+    if (test_d3d11_uv_rect() != 0) return 1;
+    printf("rubraspice test_p4: all settings, scaling, vdagent, bandwidth, and 100x/250x soaks passed\n");
     return 0;
 }

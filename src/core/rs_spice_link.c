@@ -140,11 +140,19 @@ static proven_err_t rs_spice_channel_handshake_internal(
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
-    if (opts->password.size > RS_SPICE_MAX_PASSWORD_LEN) {
+    const bool sasl_enabled = (opts->sasl_provider != nullptr && opts->auth_mode != RS_SPICE_AUTH_SPICE);
+    const size_t max_pw_len = sasl_enabled ? RS_SASL_MAX_PASSWORD_LEN : RS_SPICE_MAX_PASSWORD_LEN;
+    if (opts->password.size > max_pw_len || opts->username.size > RS_SASL_MAX_USERNAME_LEN) {
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
-    if (opts->password.size > 0 && opts->password.ptr == nullptr) {
+    if ((opts->password.size > 0 && opts->password.ptr == nullptr) ||
+        (opts->username.size > 0 && opts->username.ptr == nullptr) ||
+        (opts->host.size > 0 && opts->host.ptr == nullptr)) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    if (sasl_enabled && !proven_alloc_is_valid(opts->alloc)) {
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
@@ -162,10 +170,17 @@ static proven_err_t rs_spice_channel_handshake_internal(
     out->max_msg_bytes = opts->max_msg_bytes > 0
         ? opts->max_msg_bytes
         : RS_SPICE_DEFAULT_MAX_MSG_BYTES;
+    memset(out->auth_mech, 0, sizeof(out->auth_mech));
+    out->auth_ssf = 0u;
 
     uint32_t req_common_caps = (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION)
-                             | (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE)
                              | (1u << RS_SPICE_COMMON_CAP_MINI_HEADER);
+    if (opts->auth_mode != RS_SPICE_AUTH_SASL) {
+        req_common_caps |= (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE);
+    }
+    if (sasl_enabled) {
+        req_common_caps |= (1u << RS_SPICE_COMMON_CAP_AUTH_SASL);
+    }
     uint32_t ch_caps[1] = { opts->channel_caps };
     uint32_t num_ch_caps = opts->channel_caps != 0u ? 1u : 0u;
 
@@ -250,62 +265,143 @@ static proven_err_t rs_spice_channel_handshake_internal(
     }
 
     /* Send SpiceLinkAuthMechanism if server supports AUTH_SELECTION */
+    bool use_sasl = false;
     if ((reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION)) != 0u) {
-        if ((reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE)) == 0u) {
+        bool srv_spice = (reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE)) != 0u;
+        bool srv_sasl = (reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SASL)) != 0u;
+
+        if (sasl_enabled && srv_sasl &&
+            (opts->auth_mode == RS_SPICE_AUTH_SASL || !srv_spice || opts->username.size > 0u)) {
+            use_sasl = true;
+        } else if (srv_spice && opts->auth_mode != RS_SPICE_AUTH_SASL) {
+            use_sasl = false;
+        } else {
             if (diag != nullptr) {
                 diag->peer_common_caps = reply.common_caps;
             }
             rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_MECH, PROVEN_ERR_UNSUPPORTED, RS_SPICE_LINK_ERR_OK);
             return PROVEN_ERR_UNSUPPORTED;
         }
+
         uint8_t mech[4];
-        rs_put_u32_le(mech, RS_SPICE_COMMON_CAP_AUTH_SPICE);
+        rs_put_u32_le(
+            mech,
+            use_sasl ? RS_SPICE_COMMON_CAP_AUTH_SASL : RS_SPICE_COMMON_CAP_AUTH_SPICE);
         err = rs_write_all(t, mech, sizeof(mech), until);
         if (!proven_is_ok(err)) {
             rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_MECH, err, RS_SPICE_LINK_ERR_OK);
             return err;
         }
+    } else if (opts->auth_mode == RS_SPICE_AUTH_SASL) {
+        if (diag != nullptr) {
+            diag->peer_common_caps = reply.common_caps;
+        }
+        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_MECH, PROVEN_ERR_UNSUPPORTED, RS_SPICE_LINK_ERR_OK);
+        return PROVEN_ERR_UNSUPPORTED;
     }
 
-    /* Encrypt NUL-terminated password with server's 1024-bit RSA public key */
-    uint8_t pw_plain[RS_SPICE_MAX_PASSWORD_LEN + 1u];
-    memset(pw_plain, 0, sizeof(pw_plain));
-    if (opts->password.size > 0) {
-        memcpy(pw_plain, opts->password.ptr, opts->password.size);
-    }
-    size_t pw_plain_len = opts->password.size + 1u;
+    if (use_sasl) {
+        rs_sasl_params_t sparams = {
+            .alloc = opts->alloc,
+            .service = PROVEN_LIT("spice"),
+            .host = opts->host,
+            .username = opts->username,
+            .password = opts->password,
+            .use_tls = opts->use_tls,
+            .allow_insecure_plain = opts->allow_insecure_sasl_plain,
+        };
+        rs_sasl_result_t sres = { 0 };
+        rs_spice_link_err_t sasl_lerr = RS_SPICE_LINK_ERR_ERROR;
+        rs_sasl_stage_t sstage = RS_SASL_STAGE_MECHLIST;
+        char chosen_mech[32] = { 0 };
+        err = rs_sasl_handshake(
+            opts->alloc,
+            t,
+            out->owns_transport,
+            opts->sasl_provider,
+            &sparams,
+            until,
+            &sres,
+            &sasl_lerr,
+            &sstage,
+            chosen_mech);
+        if (diag != nullptr && chosen_mech[0] != '\0') {
+            memcpy(diag->sasl_mech, chosen_mech, sizeof(diag->sasl_mech));
+        }
+        if (out_link_err != nullptr && sstage == RS_SASL_STAGE_RESULT) {
+            *out_link_err = sasl_lerr;
+        }
+        if (!proven_is_ok(err)) {
+            rs_spice_stage_t fail_stage = RS_SPICE_STAGE_AUTH_RESULT;
+            switch (sstage) {
+            case RS_SASL_STAGE_MECHLIST: fail_stage = RS_SPICE_STAGE_SASL_MECHLIST; break;
+            case RS_SASL_STAGE_START:    fail_stage = RS_SPICE_STAGE_SASL_START; break;
+            case RS_SASL_STAGE_STEP:     fail_stage = RS_SPICE_STAGE_SASL_STEP; break;
+            case RS_SASL_STAGE_LAYER:    fail_stage = RS_SPICE_STAGE_SASL_LAYER; break;
+            case RS_SASL_STAGE_RESULT:
+            default:                     fail_stage = RS_SPICE_STAGE_AUTH_RESULT; break;
+            }
+            rs_diag_fail(
+                diag,
+                fail_stage,
+                err,
+                (sstage == RS_SASL_STAGE_RESULT) ? sasl_lerr : RS_SPICE_LINK_ERR_OK);
+            return err;
+        }
+        memcpy(out->auth_mech, sres.mech, sizeof(out->auth_mech));
+        out->auth_ssf = sres.ssf;
+        if (sres.transport_wrapped) {
+            out->transport = sres.wrapped_transport;
+            out->owns_transport = true;
+        }
+    } else {
+        if (opts->password.size > RS_SPICE_MAX_PASSWORD_LEN) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_OK);
+            return PROVEN_ERR_INVALID_ARG;
+        }
 
-    uint8_t cipher[RS_SPICE_TICKET_CIPHER_BYTES];
-    err = rs_rsa1024_oaep_sha1_encrypt(
-        (proven_mem_view_t){ .ptr = reply.pub_key, .size = RS_SPICE_TICKET_PUBKEY_BYTES },
-        (proven_mem_view_t){ .ptr = pw_plain, .size = pw_plain_len },
-        cipher);
-    proven_mem_wipe((proven_mem_mut_t){ .ptr = pw_plain, .size = sizeof(pw_plain) });
-    if (!proven_is_ok(err)) {
-        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_ENCRYPT, err, RS_SPICE_LINK_ERR_OK);
-        return err;
-    }
+        /* Encrypt NUL-terminated password with server's 1024-bit RSA public key */
+        uint8_t pw_plain[RS_SPICE_MAX_PASSWORD_LEN + 1u];
+        memset(pw_plain, 0, sizeof(pw_plain));
+        if (opts->password.size > 0) {
+            memcpy(pw_plain, opts->password.ptr, opts->password.size);
+        }
+        size_t pw_plain_len = opts->password.size + 1u;
 
-    err = rs_write_all(t, cipher, sizeof(cipher), until);
-    proven_mem_wipe((proven_mem_mut_t){ .ptr = cipher, .size = sizeof(cipher) });
-    if (!proven_is_ok(err)) {
-        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_SEND, err, RS_SPICE_LINK_ERR_OK);
-        return err;
-    }
+        uint8_t cipher[RS_SPICE_TICKET_CIPHER_BYTES];
+        err = rs_rsa1024_oaep_sha1_encrypt(
+            (proven_mem_view_t){ .ptr = reply.pub_key, .size = RS_SPICE_TICKET_PUBKEY_BYTES },
+            (proven_mem_view_t){ .ptr = pw_plain, .size = pw_plain_len },
+            cipher);
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = pw_plain, .size = sizeof(pw_plain) });
+        if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_ENCRYPT, err, RS_SPICE_LINK_ERR_OK);
+            return err;
+        }
 
-    uint8_t auth_res_buf[4];
-    err = rs_read_exact(t, auth_res_buf, sizeof(auth_res_buf), until);
-    if (!proven_is_ok(err)) {
-        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_RESULT, err, RS_SPICE_LINK_ERR_OK);
-        return err;
-    }
-    uint32_t auth_res = rs_get_u32_le(auth_res_buf);
-    if (out_link_err != nullptr) {
-        *out_link_err = (rs_spice_link_err_t)auth_res;
-    }
-    if (auth_res != RS_SPICE_LINK_ERR_OK) {
-        rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_RESULT, PROVEN_ERR_PERMISSION, (rs_spice_link_err_t)auth_res);
-        return PROVEN_ERR_PERMISSION;
+        err = rs_write_all(t, cipher, sizeof(cipher), until);
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = cipher, .size = sizeof(cipher) });
+        if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_SEND, err, RS_SPICE_LINK_ERR_OK);
+            return err;
+        }
+
+        uint8_t auth_res_buf[4];
+        err = rs_read_exact(t, auth_res_buf, sizeof(auth_res_buf), until);
+        if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_RESULT, err, RS_SPICE_LINK_ERR_OK);
+            return err;
+        }
+        uint32_t auth_res = rs_get_u32_le(auth_res_buf);
+        if (out_link_err != nullptr) {
+            *out_link_err = (rs_spice_link_err_t)auth_res;
+        }
+        if (auth_res != RS_SPICE_LINK_ERR_OK) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_RESULT, PROVEN_ERR_PERMISSION, (rs_spice_link_err_t)auth_res);
+            return PROVEN_ERR_PERMISSION;
+        }
+        memcpy(out->auth_mech, "SPICE", 6u);
+        out->auth_ssf = 0u;
     }
 
     out->common_caps = reply.common_caps;
@@ -364,10 +460,15 @@ proven_err_t rs_spice_channel_connect(
         diag->use_tls = opts->use_tls;
         diag->link_err = RS_SPICE_LINK_ERR_ERROR;
     }
+    const bool sasl_enabled = (opts != nullptr && opts->sasl_provider != nullptr &&
+                               opts->auth_mode != RS_SPICE_AUTH_SPICE);
+    const size_t max_pw_len = sasl_enabled ? RS_SASL_MAX_PASSWORD_LEN : RS_SPICE_MAX_PASSWORD_LEN;
     if (!proven_alloc_is_valid(alloc) || opts == nullptr || out == nullptr ||
         opts->host.size == 0 || opts->host.ptr == nullptr || opts->port == 0 ||
-        opts->password.size > RS_SPICE_MAX_PASSWORD_LEN ||
+        opts->password.size > max_pw_len ||
+        opts->username.size > RS_SASL_MAX_USERNAME_LEN ||
         (opts->password.size > 0 && opts->password.ptr == nullptr) ||
+        (opts->username.size > 0 && opts->username.ptr == nullptr) ||
         (opts->ca_pem.size > 0 && opts->ca_pem.ptr == nullptr) ||
         (opts->tls_hostname.size > 0 && opts->tls_hostname.ptr == nullptr)) {
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
@@ -471,12 +572,19 @@ proven_err_t rs_spice_channel_connect(
 
     rs_spice_handshake_opts_t hs = {
         .password = opts->password,
+        .username = opts->username,
         .connection_id = opts->connection_id,
         .channel_type = opts->channel_type,
         .channel_id = opts->channel_id,
         .channel_caps = opts->channel_caps,
         .max_msg_bytes = opts->max_msg_bytes,
         .diag = diag,
+        .alloc = alloc,
+        .host = (opts->tls_hostname.size > 0u) ? opts->tls_hostname : opts->host,
+        .auth_mode = opts->auth_mode,
+        .use_tls = opts->use_tls,
+        .allow_insecure_sasl_plain = opts->allow_insecure_sasl_plain,
+        .sasl_provider = opts->sasl_provider,
     };
 
     out->tls_store = store;

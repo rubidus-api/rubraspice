@@ -239,14 +239,30 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             rs_win_log_append_utf8("WARN", "[Connect] Invalid Host or Port (must be non-empty Host and Port 1..65535)");
             return false;
         }
+        char user_utf8[129] = { 0 };
         char pw_utf8[256] = { 0 };
-        bool got_pw = rs_prompt_password_modal(
-            app->hinst, slit_gui_hwnd(w), app->edit_host, pw_utf8, sizeof(pw_utf8));
-        if (!got_pw) {
+        bool prefer_sasl = false;
+        bool got_creds = rs_prompt_password_modal(
+            app->hinst,
+            slit_gui_hwnd(w),
+            app->edit_host,
+            user_utf8,
+            sizeof(user_utf8),
+            pw_utf8,
+            sizeof(pw_utf8),
+            &prefer_sasl);
+        if (!got_creds) {
+            proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)user_utf8, .size = sizeof(user_utf8) });
             proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw_utf8, .size = sizeof(pw_utf8) });
             return false;
         }
-        bool opened = rs_win_viewer_open(app, &p, proven_u8str_view_from_cstr(pw_utf8));
+        bool opened = rs_win_viewer_open(
+            app,
+            &p,
+            proven_u8str_view_from_cstr(user_utf8),
+            proven_u8str_view_from_cstr(pw_utf8),
+            prefer_sasl ? RS_SPICE_AUTH_SASL : RS_SPICE_AUTH_AUTO);
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)user_utf8, .size = sizeof(user_utf8) });
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw_utf8, .size = sizeof(pw_utf8) });
         if (opened) {
             (void)slit_gui_hide(w);

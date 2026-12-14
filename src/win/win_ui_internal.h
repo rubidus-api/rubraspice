@@ -5,6 +5,7 @@
 #ifdef _WIN32
 
 #include "win_ui.h"
+#include "win_d3d11.h"
 #include "win_info.h"
 #include "win_log.h"
 #include "win_modal.h"
@@ -93,6 +94,8 @@ typedef struct {
     uint32_t         mon_idx;
     uint8_t          display_id;
     HWND             hwnd;
+    rs_win_d3d11_t  *d3d;
+    bool             d3d_failed;
     uint32_t         last_w;
     uint32_t         last_h;
     bool             closing_programmatic;
@@ -102,10 +105,13 @@ struct rs_viewer_win {
     rs_win_app_t        *app;
     wchar_t              prof_name[RS_PROFILE_NAME_CAP];
     HWND                 hwnd;
+    HWND                 canvas_hwnd;
     HWND                 tb_hwnd;
     HWND                 tb_tooltip;
     slit_gui_win        *tb_slit;
     rs_win_session_t    *sess;
+    rs_win_d3d11_t      *d3d;
+    bool                 d3d_failed;
 
     bool                 tb_pinned;
     bool                 tb_floating_vis;
@@ -168,8 +174,11 @@ bool rs_prompt_password_modal(
     HINSTANCE hinst,
     HWND owner,
     const wchar_t *host_label,
+    char *out_user_utf8,
+    size_t user_cap,
     char *out_pw_utf8,
-    size_t out_cap);
+    size_t pw_cap,
+    bool *out_prefer_sasl);
 
 /* win_clipboard.c */
 void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw);
@@ -206,6 +215,7 @@ rs_viewport_layout_t rs_viewer_layout_calc(
     int ch,
     uint32_t gw,
     uint32_t gh);
+const char *rs_viewer_renderer_name(const rs_viewer_win_t *vw);
 void rs_viewer_sync_scrollbars(rs_viewer_win_t *vw);
 void rs_viewer_sync_info_ctx(const rs_viewer_win_t *vw);
 void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list);
@@ -216,7 +226,9 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw);
 bool rs_win_viewer_open(
     rs_win_app_t *app,
     const rs_profile_t *prof,
-    proven_u8str_view_t password_utf8);
+    proven_u8str_view_t username_utf8,
+    proven_u8str_view_t password_utf8,
+    rs_spice_auth_mode_t auth_mode);
 
 /* win_conn_panel.c */
 void rs_load_editor_from_selected(rs_win_app_t *app);

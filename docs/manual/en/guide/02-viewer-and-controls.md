@@ -1,6 +1,6 @@
 # Viewer and Controls
 
-Once authenticated, RubraSpice hides the Connections panel and opens a Per-Monitor v2 DPI-aware viewer window rendering the guest display via Win32 GDI (`StretchDIBits`).
+Once authenticated, RubraSpice hides the Connections panel and opens a Per-Monitor v2 DPI-aware viewer window presenting the guest display through Direct3D 11 / DXGI (with automatic WARP and Win32 GDI `StretchDIBits` fallback, selectable via `renderer=auto|d3d11|gdi` in **Global Settings**).
 
 ![RubraSpice viewer rendering a remote workstation desktop beneath the compact SlitGUI top toolbar](../../../../screenshots/viewer-toolbar.png)
 
@@ -19,7 +19,7 @@ A compact 8-control `slit_gui_lib` child toolbar sits at the top edge of the vie
 | **Up** | Opens the native Windows file picker (`GetOpenFileNameW`) to upload a file to the guest via `vdagent` (you can also drag-and-drop files onto the viewer). |
 | **Dn** | Opens the native Windows file browser rooted in your Downloads folder (`rubraspice.ini` `download_dir` or `<exe_dir>\downloads`). |
 
-Guest resolution is displayed in the viewer window title (`RubraSpice — <profile> (WxH)`), while diagnostics and transfer/error entries open in the separate **Messages & Log** window (`[YY-MM-DD HH:MM:SS]`). Live RX/TX bandwidth rates and codec/cache counters are in **Session Info**.
+Guest resolution is displayed in the viewer window title (`RubraSpice — <profile> (WxH)`), while diagnostics and transfer/error entries open in the separate **Messages & Log** window (`[YY-MM-DD HH:MM:SS]`). Live RX/TX bandwidth rates, active renderer (`D3D11`/`WARP`/`GDI`), active auth mechanism (`SPICE Ticket` or `SASL (mech, SSF=...)`), and codec/cache counters are in **Session Info**.
 
 ## Multi-Monitor, Audio, Shared Folder, Smartcard, and USB
 

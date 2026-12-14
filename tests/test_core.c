@@ -12,12 +12,14 @@
 #include "test_p4.h"
 #include "test_audio.h"
 #include "test_multimon.h"
+#include "test_sasl.h"
 #include "test_security.h"
 #include "test_usbredir.h"
 #include "test_webdav_scard.h"
 
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ASSERT_TRUE(expr)                                                          \
@@ -31,13 +33,13 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.1.0")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.0")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.1.0")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.0")) == 1);
     proven_u8str_destroy(alloc, &s);
 
     /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */
@@ -175,7 +177,12 @@ int main(int argc, char **argv) {
         return test_p2_run_live();
     }
     if (argc > 1 && strcmp(argv[1], "--live-soak") == 0) {
-        return test_p3_run_live_soak();
+        uint32_t secs = 8u;
+        if (argc > 2) {
+            long parsed = strtol(argv[2], nullptr, 10);
+            if (parsed >= 1 && parsed <= 3600) secs = (uint32_t)parsed;
+        }
+        return test_p3_run_live_soak(secs);
     }
     if (test_version_and_u8str() != 0) return 1;
     if (test_surface_validate() != 0) return 1;
@@ -189,7 +196,8 @@ int main(int argc, char **argv) {
     if (test_multimon_run_all() != 0) return 1;
     if (test_webdav_scard_run_all() != 0) return 1;
     if (test_usbredir_run_all() != 0) return 1;
+    if (test_sasl_run_all() != 0) return 1;
     if (test_security_run_all() != 0) return 1;
-    printf("rubraspice test_core: all 10 test groups passed\n");
+    printf("rubraspice test_core: all 11 test groups passed\n");
     return 0;
 }

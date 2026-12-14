@@ -1,6 +1,6 @@
 # 뷰어와 조작
 
-인증이 완료되면 접속 목록 창이 숨겨지고 Per-Monitor v2 DPI를 인식하는 Win32 GDI(`StretchDIBits`) 뷰어 창이 열립니다.
+인증이 완료되면 접속 목록 창이 숨겨지고 Per-Monitor v2 DPI를 인식하는 뷰어 창이 열려 Direct3D 11 / DXGI(WARP 및 Win32 GDI `StretchDIBits` 자동 폴백 지원, **Global Settings**에서 `renderer=auto|d3d11|gdi` 선택 가능)로 게스트 화면을 출력합니다.
 
 ![상단 SlitGUI 툴바 아래에 원격 데스크톱 화면을 렌더링한 RubraSpice 뷰어 창](../../../../screenshots/viewer-toolbar.png)
 
@@ -19,7 +19,7 @@
 | **Up** | Windows 기본 파일 열기 대화상자(`GetOpenFileNameW`)로 파일을 선택해 `vdagent`로 업로드합니다(뷰어 창 드래그 앤 드롭도 지원). |
 | **Dn** | 다운로드 폴더(`download_dir` 또는 `<실행폴더>\downloads`)를 초기 경로로 Windows 기본 파일 열기 대화상자를 열어 받은 파일을 확인합니다. |
 
-게스트 해상도는 뷰어 창 제목(`RubraSpice — <프로필> (WxH)`)에 표시되며, 오류 및 이벤트 메시지는 별도 **Messages & Log** 창에, 실시간 RX/TX 전송률 및 코덱 통계는 **Session Info** 창에 표시됩니다.
+게스트 해상도는 뷰어 창 제목(`RubraSpice — <프로필> (WxH)`)에 표시되며, 오류 및 이벤트 메시지는 별도 **Messages & Log** 창에, 실시간 RX/TX 전송률·활성 렌더러(`D3D11`/`WARP`/`GDI`)·인증 방식(`SPICE Ticket` 또는 `SASL (mech, SSF=...)`)·코덱 통계는 **Session Info** 창에 표시됩니다.
 
 ## 멀티모니터·오디오·공유 폴더·스마트카드·USB
 

@@ -12,6 +12,7 @@
 #include <mftransform.h>
 
 #include "win_codec.h"
+#include "win_d3d11.h"
 #include "rs_core.h"
 #include "rs_spice_proto.h"
 
@@ -58,6 +59,8 @@ struct rs_win_codec_ctx {
     rs_mf_create_sample_fn     pMFCreateSample;
     rs_mf_create_mem_buf_fn    pMFCreateMemoryBuffer;
     rs_mf_enum_ex_fn           pMFTEnumEx;
+    rs_win_d3d11_nv12_conv_t  *d3d_conv;
+    bool                       d3d_conv_attempted;
     rs_mf_stream_slot_t        slots[RS_DISPLAY_MAX_STREAMS];
 };
 
@@ -240,6 +243,10 @@ void rs_win_codec_destroy(rs_win_codec_ctx_t *c) {
     }
     if (c->wic != nullptr) {
         IWICImagingFactory_Release(c->wic);
+    }
+    if (c->d3d_conv != nullptr) {
+        rs_win_d3d11_nv12_destroy(c->d3d_conv);
+        c->d3d_conv = nullptr;
     }
     if (c->com_owned) {
         CoUninitialize();
@@ -497,6 +504,29 @@ static proven_err_t rs_mf_open_decoder(
     return PROVEN_OK;
 }
 
+static bool rs_codec_nv12_to_bgra(
+    rs_win_codec_ctx_t *c,
+    const uint8_t *nv12,
+    size_t nv12_len,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride,
+    uint32_t plane_height,
+    uint8_t *out_bgra) {
+    if (c != nullptr) {
+        if (!c->d3d_conv_attempted) {
+            c->d3d_conv_attempted = true;
+            c->d3d_conv = rs_win_d3d11_nv12_create(c->alloc);
+        }
+        if (c->d3d_conv != nullptr &&
+            rs_win_d3d11_nv12_to_bgra(
+                c->d3d_conv, nv12, nv12_len, width, height, stride, plane_height, out_bgra)) {
+            return true;
+        }
+    }
+    return rs_nv12_to_bgrx(nv12, nv12_len, width, height, stride, plane_height, out_bgra);
+}
+
 proven_err_t rs_win_decode_video(
     void *ctx,
     uint32_t stream_id,
@@ -637,8 +667,8 @@ proven_err_t rs_win_decode_video(
                     if ((size_t)contig_len >= need_min) {
                         size_t need_2d = (size_t)(uint32_t)pitch * ph +
                                          (size_t)(uint32_t)pitch * (((size_t)height + 1u) / 2u);
-                        decoded = rs_nv12_to_bgrx(
-                            scan0, need_2d, width, height, (uint32_t)pitch, (uint32_t)ph, out_bgra);
+                        decoded = rs_codec_nv12_to_bgra(
+                            c, scan0, need_2d, width, height, (uint32_t)pitch, (uint32_t)ph, out_bgra);
                         res = decoded ? PROVEN_OK : PROVEN_ERR_INVALID_FORMAT;
                     }
                 }
@@ -654,8 +684,8 @@ proven_err_t rs_win_decode_video(
         BYTE *nv12_p = nullptr;
         DWORD nv12_len = 0u;
         if (SUCCEEDED(IMFMediaBuffer_Lock(locked_out, &nv12_p, nullptr, &nv12_len)) && nv12_p != nullptr) {
-            bool ok = rs_nv12_to_bgrx(
-                nv12_p, nv12_len, width, height, slot->nv12_stride, slot->nv12_plane_h, out_bgra);
+            bool ok = rs_codec_nv12_to_bgra(
+                c, nv12_p, nv12_len, width, height, slot->nv12_stride, slot->nv12_plane_h, out_bgra);
             (void)IMFMediaBuffer_Unlock(locked_out);
             res = ok ? PROVEN_OK : PROVEN_ERR_INVALID_FORMAT;
         }

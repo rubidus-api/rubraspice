@@ -2,6 +2,7 @@
 #ifdef _WIN32
 
 #include "win_session_internal.h"
+#include "win_d3d11.h"
 
 #include "proven/error.h"
 
@@ -184,14 +185,18 @@ bool rs_win_session_get_monitor_info(
     return ok;
 }
 
-bool rs_win_session_paint_monitor(
+static bool rs_render_monitor_common(
     rs_win_session_t *s,
     uint32_t mon_idx,
     HDC hdc,
+    rs_win_d3d11_t *d3d,
     RECT src_rect,
     RECT dst_rect,
+    int canvas_w,
+    int canvas_h,
     bool crisp_nearest) {
-    if (s == nullptr || hdc == nullptr || mon_idx >= RS_WIN_MAX_MONITORS) return false;
+    if (s == nullptr || mon_idx >= RS_WIN_MAX_MONITORS) return false;
+    if (d3d == nullptr && hdc == nullptr) return false;
 
     EnterCriticalSection(&s->display_lock);
     uint32_t ex = s->extra_disp_count;
@@ -204,7 +209,15 @@ bool rs_win_session_paint_monitor(
         InterlockedExchange(&ed->frame_pending, 0);
         EnterCriticalSection(&ed->lock);
         const rs_surface_t *prim = rs_display_primary(&ed->disp);
-        bool ok = rs_paint_surface_slice(prim, hdc, src_rect, dst_rect, crisp_nearest);
+        bool ok = (d3d != nullptr)
+            ? rs_win_d3d11_present_bgra(
+                  d3d,
+                  prim != nullptr ? prim->pixels : nullptr,
+                  prim != nullptr ? prim->pixels_size : 0u,
+                  prim != nullptr ? prim->width : 0u,
+                  prim != nullptr ? prim->height : 0u,
+                  src_rect, dst_rect, canvas_w, canvas_h, crisp_nearest)
+            : rs_paint_surface_slice(prim, hdc, src_rect, dst_rect, crisp_nearest);
         LeaveCriticalSection(&ed->lock);
         return ok;
     }
@@ -250,9 +263,41 @@ bool rs_win_session_paint_monitor(
         surf = rs_display_primary(&s->disp);
     }
 
-    bool ok = rs_paint_surface_slice(surf, hdc, effective_src, dst_rect, crisp_nearest);
+    bool ok = (d3d != nullptr)
+        ? rs_win_d3d11_present_bgra(
+              d3d,
+              surf != nullptr ? surf->pixels : nullptr,
+              surf != nullptr ? surf->pixels_size : 0u,
+              surf != nullptr ? surf->width : 0u,
+              surf != nullptr ? surf->height : 0u,
+              effective_src, dst_rect, canvas_w, canvas_h, crisp_nearest)
+        : rs_paint_surface_slice(surf, hdc, effective_src, dst_rect, crisp_nearest);
     LeaveCriticalSection(&s->display_lock);
     return ok;
+}
+
+bool rs_win_session_paint_monitor(
+    rs_win_session_t *s,
+    uint32_t mon_idx,
+    HDC hdc,
+    RECT src_rect,
+    RECT dst_rect,
+    bool crisp_nearest) {
+    return rs_render_monitor_common(
+        s, mon_idx, hdc, nullptr, src_rect, dst_rect, 0, 0, crisp_nearest);
+}
+
+bool rs_win_session_present_monitor_d3d11(
+    rs_win_session_t *s,
+    uint32_t mon_idx,
+    struct rs_win_d3d11 *d3d,
+    RECT src_rect,
+    RECT dst_rect,
+    int canvas_w,
+    int canvas_h,
+    bool crisp_nearest) {
+    return rs_render_monitor_common(
+        s, mon_idx, nullptr, d3d, src_rect, dst_rect, canvas_w, canvas_h, crisp_nearest);
 }
 
 bool rs_win_session_paint_surface_ex(

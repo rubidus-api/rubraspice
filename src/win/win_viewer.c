@@ -97,13 +97,50 @@ static void rs_viewer_update_title(const rs_viewer_win_t *vw) {
     SetWindowTextW(vw->hwnd, title);
 }
 
+const char *rs_viewer_renderer_name(const rs_viewer_win_t *vw) {
+    if (vw != nullptr && vw->d3d != nullptr) {
+        return rs_win_d3d11_backend_name(vw->d3d);
+    }
+    return "GDI";
+}
+
+static LRESULT CALLBACK rs_canvas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void rs_viewer_teardown_d3d11(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    if (vw->canvas_hwnd != nullptr && IsWindow(vw->canvas_hwnd)) {
+        ShowWindow(vw->canvas_hwnd, SW_HIDE);
+    }
+    if (vw->d3d != nullptr) {
+        rs_win_d3d11_destroy(vw->d3d);
+        vw->d3d = nullptr;
+    }
+}
+
 void rs_viewer_sync_info_ctx(const rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->hwnd == nullptr) return;
     RECT cr;
     GetClientRect(vw->hwnd, &cr);
     rs_win_info_update_context(
         vw->sess, &vw->app->settings, vw->scale_mode,
-        cr.right - cr.left, cr.bottom - cr.top, rs_win_get_dpi(vw->hwnd));
+        cr.right - cr.left, cr.bottom - cr.top, rs_win_get_dpi(vw->hwnd),
+        rs_viewer_renderer_name(vw));
 }
 
 static void rs_viewer_set_fullscreen(rs_viewer_win_t *vw, bool enable) {
@@ -184,6 +221,17 @@ void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
     if (vw->sess != nullptr) {
         rs_win_session_stop(vw->sess);
         vw->sess = nullptr;
+    }
+    rs_viewer_teardown_d3d11(vw);
+    for (uint32_t k = 0u; k < RS_WIN_MAX_MONITORS - 1u; ++k) {
+        if (vw->sub_views[k].d3d != nullptr) {
+            rs_win_d3d11_destroy(vw->sub_views[k].d3d);
+            vw->sub_views[k].d3d = nullptr;
+        }
+    }
+    if (vw->canvas_hwnd != nullptr) {
+        DestroyWindow(vw->canvas_hwnd);
+        vw->canvas_hwnd = nullptr;
     }
     if (vw->guest_cursor != nullptr) {
         DestroyIcon(vw->guest_cursor);
@@ -322,6 +370,20 @@ static void rs_viewer_apply_settings_change(rs_viewer_win_t *vw) {
         rs_win_session_update_settings(vw->sess, &vw->app->settings);
     }
     vw->scale_mode = vw->app->settings.scale_mode;
+    vw->d3d_failed = false;
+    if (vw->app->settings.renderer == RS_RENDERER_GDI) {
+        rs_viewer_teardown_d3d11(vw);
+    }
+    for (uint32_t k = 0u; k < RS_WIN_MAX_MONITORS - 1u; ++k) {
+        vw->sub_views[k].d3d_failed = false;
+        if (vw->app->settings.renderer == RS_RENDERER_GDI && vw->sub_views[k].d3d != nullptr) {
+            rs_win_d3d11_destroy(vw->sub_views[k].d3d);
+            vw->sub_views[k].d3d = nullptr;
+        }
+        if (vw->sub_views[k].hwnd != nullptr) {
+            InvalidateRect(vw->sub_views[k].hwnd, nullptr, FALSE);
+        }
+    }
     if (!vw->fullscreen) {
         vw->tb_pinned = vw->app->settings.toolbar_pinned;
         if (vw->tb_pinned) vw->tb_floating_vis = false;
@@ -426,7 +488,7 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
         rs_win_info_show(
             vw->app->hinst, vw->hwnd, vw->sess, &vw->app->settings,
             vw->scale_mode, cr2.right - cr2.left, cr2.bottom - cr2.top,
-            rs_win_get_dpi(vw->hwnd));
+            rs_win_get_dpi(vw->hwnd), rs_viewer_renderer_name(vw));
         break;
     }
     case RS_RES_ACT_MESSAGES:
@@ -482,6 +544,11 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 rs_win_session_stop(vw->sess);
                 vw->sess = nullptr;
             }
+            rs_viewer_teardown_d3d11(vw);
+            if (vw->canvas_hwnd != nullptr) {
+                DestroyWindow(vw->canvas_hwnd);
+                vw->canvas_hwnd = nullptr;
+            }
             if (vw->bg_brush != nullptr) {
                 DeleteObject(vw->bg_brush);
                 vw->bg_brush = nullptr;
@@ -505,7 +572,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             rs_win_info_show(
                 vw->app->hinst, hwnd, vw->sess, &vw->app->settings,
                 vw->scale_mode, cr.right - cr.left, cr.bottom - cr.top,
-                rs_win_get_dpi(hwnd));
+                rs_win_get_dpi(hwnd), rs_viewer_renderer_name(vw));
             return 0;
         }
         case ID_SYS_MESSAGES:
@@ -657,16 +724,58 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cw, ch, gw, gh);
                 RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
                 RECT src = { vp.src_rect.left, vp.src_rect.top, vp.src_rect.right, vp.src_rect.bottom };
-                RECT r_top = { 0, 0, cw, dst.top };
-                RECT r_bot = { 0, dst.bottom, cw, ch };
-                RECT r_l = { 0, dst.top, dst.left, dst.bottom };
-                RECT r_r = { dst.right, dst.top, cw, dst.bottom };
-                if (r_top.bottom > r_top.top) FillRect(hdc, &r_top, bg);
-                if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
-                if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
-                if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
-                (void)rs_win_session_paint_surface_ex(vw->sess, hdc, src, dst, vp.crisp_nearest);
+                bool presented_d3d = false;
+                int canvas_y = rs_viewer_top_inset(vw);
+                int canvas_h = ch - canvas_y;
+                if (vw->app->settings.renderer != RS_RENDERER_GDI &&
+                    !vw->d3d_failed && vw->canvas_hwnd != nullptr && cw > 0 && canvas_h > 0) {
+                    if (vw->d3d == nullptr) {
+                        char rdesc[64] = { 0 };
+                        vw->d3d = rs_win_d3d11_create(
+                            vw->canvas_hwnd, vw->app->alloc, rdesc, sizeof(rdesc));
+                        if (vw->d3d != nullptr) {
+                            rs_win_log_appendf_utf8("INFO", "[Renderer] Active backend: %s", rdesc);
+                            rs_viewer_sync_info_ctx(vw);
+                        } else {
+                            vw->d3d_failed = true;
+                            rs_win_log_append_utf8("WARN", "[Renderer] D3D11 unavailable, falling back to GDI");
+                            rs_viewer_sync_info_ctx(vw);
+                        }
+                    }
+                    if (vw->d3d != nullptr) {
+                        SetWindowPos(
+                            vw->canvas_hwnd, HWND_BOTTOM, 0, canvas_y, cw, canvas_h,
+                            SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                        RECT cdst = {
+                            dst.left, dst.top - canvas_y, dst.right, dst.bottom - canvas_y,
+                        };
+                        presented_d3d = rs_win_session_present_monitor_d3d11(
+                            vw->sess, 0u, vw->d3d, src, cdst, cw, canvas_h, vp.crisp_nearest);
+                        if (!presented_d3d) {
+                            rs_viewer_teardown_d3d11(vw);
+                            vw->d3d_failed = true;
+                            rs_win_log_append_utf8("WARN", "[Renderer] D3D11 present failed, falling back to GDI");
+                            rs_viewer_sync_info_ctx(vw);
+                        }
+                    }
+                } else if (vw->canvas_hwnd != nullptr && IsWindowVisible(vw->canvas_hwnd)) {
+                    ShowWindow(vw->canvas_hwnd, SW_HIDE);
+                }
+                if (!presented_d3d) {
+                    RECT r_top = { 0, 0, cw, dst.top };
+                    RECT r_bot = { 0, dst.bottom, cw, ch };
+                    RECT r_l = { 0, dst.top, dst.left, dst.bottom };
+                    RECT r_r = { dst.right, dst.top, cw, dst.bottom };
+                    if (r_top.bottom > r_top.top) FillRect(hdc, &r_top, bg);
+                    if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
+                    if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
+                    if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
+                    (void)rs_win_session_paint_surface_ex(vw->sess, hdc, src, dst, vp.crisp_nearest);
+                }
             } else {
+                if (vw->canvas_hwnd != nullptr && IsWindowVisible(vw->canvas_hwnd)) {
+                    ShowWindow(vw->canvas_hwnd, SW_HIDE);
+                }
                 FillRect(hdc, &cr, bg);
                 int top_pad = rs_viewer_top_inset(vw);
                 int dpi = rs_win_get_dpi(hwnd);
@@ -1009,11 +1118,14 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 bool rs_win_viewer_open(
     rs_win_app_t *app,
     const rs_profile_t *prof,
-    proven_u8str_view_t password_utf8) {
+    proven_u8str_view_t username_utf8,
+    proven_u8str_view_t password_utf8,
+    rs_spice_auth_mode_t auth_mode) {
     if (app == nullptr || prof == nullptr || app->viewer != nullptr) return false;
     static bool cls_reg = false;
     static const wchar_t k_vcls[] = L"RubraSpiceViewer";
     static const wchar_t k_tcls[] = L"RubraSpiceToolbar";
+    static const wchar_t k_ccls[] = L"RubraSpiceCanvas";
     if (!cls_reg) {
         WNDCLASSEXW vwc = {
             .cbSize = sizeof(vwc),
@@ -1032,6 +1144,13 @@ bool rs_win_viewer_open(
             .lpszClassName = k_tcls,
         };
         if (RegisterClassW(&twc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+        WNDCLASSW cwc = {
+            .lpfnWndProc = rs_canvas_wndproc,
+            .hInstance = app->hinst,
+            .hCursor = LoadCursorW(nullptr, IDC_ARROW),
+            .lpszClassName = k_ccls,
+        };
+        if (RegisterClassW(&cwc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
         cls_reg = true;
     }
 
@@ -1107,6 +1226,11 @@ bool rs_win_viewer_open(
     DragAcceptFiles(vw->hwnd, TRUE);
     vw->clip_listening = (AddClipboardFormatListener(vw->hwnd) != FALSE);
 
+    vw->canvas_hwnd = CreateWindowExW(
+        0, k_ccls, L"", WS_CHILD | WS_CLIPSIBLINGS,
+        0, rs_win_scale_px(34, vdpi), vw_w, vw_h,
+        vw->hwnd, nullptr, app->hinst, nullptr);
+
     vw->tb_hwnd = CreateWindowExW(
         0, k_tcls, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
         0, 0, vw_w, rs_win_scale_px(34, vdpi), vw->hwnd, nullptr, app->hinst, nullptr);
@@ -1162,7 +1286,14 @@ bool rs_win_viewer_open(
     }
 
     if (!proven_is_ok(rs_win_session_start(
-            vw->hwnd, prof, password_utf8, !prof->use_tls, &app->settings, &vw->sess))) {
+            vw->hwnd,
+            prof,
+            username_utf8,
+            password_utf8,
+            auth_mode,
+            !prof->use_tls,
+            &app->settings,
+            &vw->sess))) {
         rs_viewer_close_to_list(vw);
         return false;
     }

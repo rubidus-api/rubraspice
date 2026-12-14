@@ -34,6 +34,7 @@ enum {
     ID_SET_EDT_WEBDAV_DIR    = 6021,
     ID_SET_BTN_WEBDAV_BROWSE = 6022,
     ID_SET_CHK_SMARTCARD     = 6023,
+    ID_SET_CMB_RENDERER      = 6024,
 };
 
 typedef struct {
@@ -50,6 +51,8 @@ typedef struct {
     HWND cmb_scale;
     HWND lbl_hidpi;
     HWND cmb_hidpi;
+    HWND lbl_renderer;
+    HWND cmb_renderer;
     HWND chk_force;
     HWND edt_fw;
     HWND lbl_x;
@@ -118,6 +121,12 @@ static const wchar_t *const k_hidpi_items[] = {
     L"Client UI only (Unscaled, ignore DPI move)",
 };
 
+static const wchar_t *const k_renderer_items[] = {
+    L"Auto (Direct3D 11 / GDI fallback)",
+    L"Direct3D 11 (DXGI)",
+    L"Win32 GDI (Software)",
+};
+
 _Static_assert(sizeof(k_scale_items) / sizeof(k_scale_items[0]) == RS_SCALE_MODE_COUNT,
                "k_scale_items must match RS_SCALE_MODE_COUNT");
 _Static_assert(sizeof(k_clip_items) / sizeof(k_clip_items[0]) == RS_CLIP_MODE_COUNT,
@@ -126,6 +135,8 @@ _Static_assert(sizeof(k_dl_policy_items) / sizeof(k_dl_policy_items[0]) == RS_DL
                "k_dl_policy_items must match RS_DL_POLICY_COUNT");
 _Static_assert(sizeof(k_hidpi_items) / sizeof(k_hidpi_items[0]) == RS_HIDPI_SYNC_COUNT,
                "k_hidpi_items must match RS_HIDPI_SYNC_COUNT");
+_Static_assert(sizeof(k_renderer_items) / sizeof(k_renderer_items[0]) == RS_RENDERER_COUNT,
+               "k_renderer_items must match RS_RENDERER_COUNT");
 
 static void rs_sync_force_edits_enabled(rs_settings_dlg_state_t *st) {
     BOOL en = (SendMessageW(st->chk_force, BM_GETCHECK, 0, 0) == BST_CHECKED) ? TRUE : FALSE;
@@ -153,32 +164,34 @@ static void rs_settings_apply_layout(rs_settings_dlg_state_t *st, int dpi) {
         { st->cmb_scale,   228,  80, 252, 180 },
         { st->lbl_hidpi,    16, 118, 205,  22 },
         { st->cmb_hidpi,   228, 114, 252, 150 },
-        { st->chk_force,    16, 148, 256,  24 },
-        { st->edt_fw,      280, 148,  86,  26 },
-        { st->lbl_x,       370, 151,  18,  22 },
-        { st->edt_fh,      392, 148,  88,  26 },
-        { st->chk_pin,      16, 184, 464,  24 },
-        { st->chk_auto_cap, 16, 212, 464,  24 },
-        { st->chk_cap_conn, 16, 240, 464,  24 },
-        { st->lbl_clip,     16, 276, 205,  22 },
-        { st->cmb_clip,    228, 272, 252, 150 },
-        { st->chk_xfer,     16, 308, 464,  24 },
-        { st->lbl_dlp,      16, 342, 205,  22 },
-        { st->cmb_dl_pol,  228, 338, 252, 140 },
-        { st->lbl_dl,       16, 376, 220,  22 },
-        { st->edt_dl,      242, 372, 238,  26 },
-        { st->chk_audio_pb,      16, 408, 224,  24 },
-        { st->chk_audio_rec,    248, 408, 232,  24 },
-        { st->chk_webdav,        16, 436, 238,  24 },
-        { st->chk_webdav_ro,    260, 436, 220,  24 },
-        { st->lbl_webdav_dir,    16, 469, 120,  22 },
-        { st->edt_webdav_dir,   140, 466, 300,  26 },
-        { st->btn_webdav_browse,446, 466,  34,  26 },
-        { st->chk_smartcard,     16, 500, 464,  24 },
-        { st->chk_log_open,      16, 528, 250,  24 },
-        { st->chk_log_verb,     272, 528, 208,  24 },
-        { st->btn_ok,           280, 564,  96,  32 },
-        { st->btn_cancel,       384, 564,  96,  32 },
+        { st->lbl_renderer, 16, 152, 205,  22 },
+        { st->cmb_renderer,228, 148, 252, 140 },
+        { st->chk_force,    16, 182, 256,  24 },
+        { st->edt_fw,      280, 182,  86,  26 },
+        { st->lbl_x,       370, 185,  18,  22 },
+        { st->edt_fh,      392, 182,  88,  26 },
+        { st->chk_pin,      16, 218, 464,  24 },
+        { st->chk_auto_cap, 16, 246, 464,  24 },
+        { st->chk_cap_conn, 16, 274, 464,  24 },
+        { st->lbl_clip,     16, 310, 205,  22 },
+        { st->cmb_clip,    228, 306, 252, 150 },
+        { st->chk_xfer,     16, 342, 464,  24 },
+        { st->lbl_dlp,      16, 376, 205,  22 },
+        { st->cmb_dl_pol,  228, 372, 252, 140 },
+        { st->lbl_dl,       16, 410, 220,  22 },
+        { st->edt_dl,      242, 406, 238,  26 },
+        { st->chk_audio_pb,      16, 442, 224,  24 },
+        { st->chk_audio_rec,    248, 442, 232,  24 },
+        { st->chk_webdav,        16, 470, 238,  24 },
+        { st->chk_webdav_ro,    260, 470, 220,  24 },
+        { st->lbl_webdav_dir,    16, 503, 120,  22 },
+        { st->edt_webdav_dir,   140, 500, 300,  26 },
+        { st->btn_webdav_browse,446, 500,  34,  26 },
+        { st->chk_smartcard,     16, 534, 464,  24 },
+        { st->chk_log_open,      16, 562, 250,  24 },
+        { st->chk_log_verb,     272, 562, 208,  24 },
+        { st->btn_ok,           280, 598,  96,  32 },
+        { st->btn_cancel,       384, 598,  96,  32 },
     };
     for (size_t i = 0u; i < sizeof(items) / sizeof(items[0]); ++i) {
         if (items[i].h != nullptr) {
@@ -247,6 +260,10 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
             LRESULT hi = SendMessageW(st->cmb_hidpi, CB_GETCURSEL, 0, 0);
             if (hi >= 0 && hi < RS_HIDPI_SYNC_COUNT) {
                 out.hidpi_sync = (rs_hidpi_sync_t)hi;
+            }
+            LRESULT ri = SendMessageW(st->cmb_renderer, CB_GETCURSEL, 0, 0);
+            if (ri >= 0 && ri < RS_RENDERER_COUNT) {
+                out.renderer = (rs_renderer_mode_t)ri;
             }
             out.force_resolution = (SendMessageW(st->chk_force, BM_GETCHECK, 0, 0) == BST_CHECKED);
             wchar_t wb[16] = { 0 }, hb[16] = { 0 };
@@ -348,7 +365,7 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
         return 0;
 
     case WM_DESTROY:
-        if (st != nullptr) {
+        if (st != nullptr && !st->done) {
             st->accepted = false;
             st->done = true;
         }
@@ -391,7 +408,7 @@ bool rs_win_settings_dialog(
     int odpi = rs_win_get_dpi(owner != nullptr ? owner : GetDesktopWindow());
     int w = 0, h = 0;
     rs_win_adjust_window_size(
-        rs_win_scale_px(496, odpi), rs_win_scale_px(610, odpi),
+        rs_win_scale_px(496, odpi), rs_win_scale_px(644, odpi),
         k_style, k_ex_style, odpi, &w, &h);
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     RECT or = { 0 };
@@ -412,7 +429,7 @@ bool rs_win_settings_dialog(
     int dpi = rs_win_get_dpi(dlg);
     if (dpi != odpi) {
         rs_win_adjust_window_size(
-            rs_win_scale_px(496, dpi), rs_win_scale_px(610, dpi),
+            rs_win_scale_px(496, dpi), rs_win_scale_px(644, dpi),
             k_style, k_ex_style, dpi, &w, &h);
         if (owner != nullptr && GetWindowRect(owner, &or)) {
             x = or.left + ((or.right - or.left) - w) / 2;
@@ -461,6 +478,18 @@ bool rs_win_settings_dialog(
     rs_hidpi_sync_t cur_hs = ((unsigned)inout_settings->hidpi_sync < (unsigned)RS_HIDPI_SYNC_COUNT)
         ? inout_settings->hidpi_sync : RS_HIDPI_SYNC_LOGICAL;
     SendMessageW(st.cmb_hidpi, CB_SETCURSEL, (WPARAM)cur_hs, 0);
+
+    st.lbl_renderer = CreateWindowExW(0, L"STATIC", L"Display renderer:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    st.cmb_renderer = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CMB_RENDERER, hinst, nullptr);
+    for (size_t i = 0u; i < RS_RENDERER_COUNT; ++i) {
+        SendMessageW(st.cmb_renderer, CB_ADDSTRING, 0, (LPARAM)k_renderer_items[i]);
+    }
+    rs_renderer_mode_t cur_rm = ((unsigned)inout_settings->renderer < (unsigned)RS_RENDERER_COUNT)
+        ? inout_settings->renderer : RS_RENDERER_AUTO;
+    SendMessageW(st.cmb_renderer, CB_SETCURSEL, (WPARAM)cur_rm, 0);
 
     st.chk_force = CreateWindowExW(0, L"BUTTON", L"Force guest resolution via vdagent:",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,

@@ -27,7 +27,7 @@ ca_path=C:\certs\spice-ca.pem
 
 ## 현재 지원 범위 및 제한사항
 
-- **인증**: RedLink v2.2와 SPICE 티켓 비밀번호(`RSA-OAEP-SHA1`) 방식을 지원하며, SASL / Kerberos 인증은 `v0.1.0` 이후 과제로 예정되어 있습니다.
+- **인증**: RedLink v2.2의 SPICE 티켓 비밀번호(`RSA-OAEP-SHA1`)와 `AUTH_SASL`(동적 `secur32.dll` Windows SSPI Kerberos `GSSAPI` — `spice/<host>` SPN·RFC 4752 보안 계층·RFC 4422 SSF 프레이밍, 그리고 검증 TLS 위 RFC 4616 `PLAIN`)을 지원합니다.
 - **채널 및 에이전트**: Main, Display(최대 4모니터), Cursor, Inputs, SPICE `vdagent`(UTF-8 클립보드 동기화, 선택형 `off`/`ask`/`auto` 다운로드 정책과 MOTW를 포함한 파일 업로드/다운로드, HiDPI 동기화, `MONITORS_CONFIG` 해상도 제어), 오디오(`Playback` / `Record`), WebDAV 공유 폴더(`spice-webdavd`), 스마트카드(`winscard.dll`), USB 리디렉션(`usbredir` 1.x + 동적 `UsbDkHelper.dll`)을 구현했습니다.
-- **경로 및 실행 격리**: WebDAV 파일 접근은 경로를 정규화하고 심볼릭 링크·재분석 지점(`FILE_FLAG_OPEN_REPARSE_POINT`) 탈출을 차단해 지정 `shared_dir` 안에만 머뭅니다. `UsbDkHelper.dll` 및 `winscard.dll` 로드 시 시스템 검색 경로(`LOAD_LIBRARY_SEARCH_SYSTEM32` 등)를 엄격히 적용하며, `daynix/UsbDk`(Apache-2.0)는 사용자 확인 없이 자동 설치하지 않습니다.
+- **경로 및 실행 격리**: WebDAV 파일 접근은 경로를 정규화하고 심볼릭 링크·재분석 지점(`FILE_FLAG_OPEN_REPARSE_POINT`) 탈출을 차단해 지정 `shared_dir` 안에만 머뭅니다. `d3d11.dll`, `d3dcompiler_47.dll`, `secur32.dll`, `mfplat.dll`, `winscard.dll`, `UsbDkHelper.dll`은 시스템 경로(`LOAD_LIBRARY_SEARCH_SYSTEM32` 및 `%ProgramFiles%\UsbDk Runtime Library\`)로만 동적 로드해 12개 표준 Windows OS 정적 임포트 DLL 구성을 유지하며, `daynix/UsbDk`(Apache-2.0)는 사용자 확인 없이 자동 설치하지 않습니다.
 - **코덱**: `BITMAP`, `LZ_RGB`, `GLZ`, `LZ4`, `QUIC` 소프트웨어 디코더와 Windows WIC JPEG 디코딩, Windows 11 `MSOpusDecoder` 오디오 MFT를 확인했습니다. Media Foundation(`H.264`/`VP8`/`VP9`) 비디오 디코딩은 `mfplat.dll` / `mfuuid`와 컴파일·링크까지 확인했으며 실시간 비디오 스트림 서버 검증이 남아 있습니다.

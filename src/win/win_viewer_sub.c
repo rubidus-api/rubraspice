@@ -101,16 +101,35 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
             rs_viewport_layout_t vp = rs_sub_layout_calc(sv, cw, ch, mi.width, mi.height);
             RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
             RECT src = { vp.src_rect.left, vp.src_rect.top, vp.src_rect.right, vp.src_rect.bottom };
-            RECT r_top = { 0, 0, cw, dst.top };
-            RECT r_bot = { 0, dst.bottom, cw, ch };
-            RECT r_l = { 0, dst.top, dst.left, dst.bottom };
-            RECT r_r = { dst.right, dst.top, cw, dst.bottom };
-            if (r_top.bottom > r_top.top) FillRect(hdc, &r_top, bg);
-            if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
-            if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
-            if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
-            if (!rs_win_session_paint_monitor(vw->sess, sv->mon_idx, hdc, src, dst, vp.crisp_nearest)) {
-                FillRect(hdc, &cr, bg);
+            bool presented_d3d = false;
+            if (vw->app != nullptr && vw->app->settings.renderer != RS_RENDERER_GDI &&
+                !sv->d3d_failed && cw > 0 && ch > 0) {
+                if (sv->d3d == nullptr) {
+                    sv->d3d = rs_win_d3d11_create(hwnd, vw->app->alloc, nullptr, 0u);
+                    if (sv->d3d == nullptr) sv->d3d_failed = true;
+                }
+                if (sv->d3d != nullptr) {
+                    presented_d3d = rs_win_session_present_monitor_d3d11(
+                        vw->sess, sv->mon_idx, sv->d3d, src, dst, cw, ch, vp.crisp_nearest);
+                    if (!presented_d3d) {
+                        rs_win_d3d11_destroy(sv->d3d);
+                        sv->d3d = nullptr;
+                        sv->d3d_failed = true;
+                    }
+                }
+            }
+            if (!presented_d3d) {
+                RECT r_top = { 0, 0, cw, dst.top };
+                RECT r_bot = { 0, dst.bottom, cw, ch };
+                RECT r_l = { 0, dst.top, dst.left, dst.bottom };
+                RECT r_r = { dst.right, dst.top, cw, dst.bottom };
+                if (r_top.bottom > r_top.top) FillRect(hdc, &r_top, bg);
+                if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
+                if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
+                if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
+                if (!rs_win_session_paint_monitor(vw->sess, sv->mon_idx, hdc, src, dst, vp.crisp_nearest)) {
+                    FillRect(hdc, &cr, bg);
+                }
             }
         } else {
             FillRect(hdc, &cr, bg);
@@ -220,7 +239,12 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
 
     case WM_NCDESTROY:
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        if (sv->d3d != nullptr) {
+            rs_win_d3d11_destroy(sv->d3d);
+            sv->d3d = nullptr;
+        }
         sv->hwnd = nullptr;
+        sv->d3d_failed = false;
         sv->last_w = 0u;
         sv->last_h = 0u;
         sv->closing_programmatic = false;
@@ -339,6 +363,10 @@ void rs_sub_viewers_close_all(rs_viewer_win_t *vw) {
             HWND old = sv->hwnd;
             sv->closing_programmatic = true;
             DestroyWindow(old);
+        }
+        if (sv->d3d != nullptr) {
+            rs_win_d3d11_destroy(sv->d3d);
+            sv->d3d = nullptr;
         }
         memset(sv, 0, sizeof(*sv));
     }

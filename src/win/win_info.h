@@ -15,7 +15,8 @@ void rs_win_info_show(
     rs_scale_mode_t scale_mode,
     int client_w,
     int client_h,
-    int host_dpi);
+    int host_dpi,
+    const char *renderer_name);
 
 void rs_win_info_update_context(
     rs_win_session_t *sess,
@@ -23,7 +24,8 @@ void rs_win_info_update_context(
     rs_scale_mode_t scale_mode,
     int client_w,
     int client_h,
-    int host_dpi);
+    int host_dpi,
+    const char *renderer_name);
 
 void rs_win_info_close(void);
 

@@ -11,6 +11,7 @@
 #include "rs_display.h"
 #include "rs_inputs.h"
 #include "rs_profiles.h"
+#include "rs_sasl.h"
 #include "rs_settings.h"
 #include "rs_vdagent.h"
 #include "win_usbdk.h"
@@ -89,6 +90,8 @@ typedef struct {
     char                   host[RS_PROFILE_HOST_CAP];
     uint16_t               port;
     bool                   use_tls;
+    char                   auth_mech[32];
+    uint32_t               auth_ssf;
     uint32_t               session_id;
     uint64_t               uptime_ms;
     rs_win_session_phase_t phase;
@@ -159,11 +162,14 @@ typedef struct {
 } rs_win_session_info_t;
 
 typedef struct rs_win_session rs_win_session_t;
+struct rs_win_d3d11;
 
 proven_err_t rs_win_session_start(
     HWND notify_hwnd,
     const rs_profile_t *profile,
+    proven_u8str_view_t username_utf8,
     proven_u8str_view_t password_utf8,
+    rs_spice_auth_mode_t auth_mode,
     bool allow_insecure_plaintext,
     const rs_global_settings_t *settings,
     rs_win_session_t **out_sess);
@@ -207,6 +213,15 @@ bool rs_win_session_paint_monitor(
     HDC hdc,
     RECT src_rect,
     RECT dst_rect,
+    bool crisp_nearest);
+bool rs_win_session_present_monitor_d3d11(
+    rs_win_session_t *sess,
+    uint32_t mon_idx,
+    struct rs_win_d3d11 *d3d,
+    RECT src_rect,
+    RECT dst_rect,
+    int canvas_w,
+    int canvas_h,
     bool crisp_nearest);
 bool rs_win_session_has_frame(rs_win_session_t *sess);
 rs_win_session_phase_t rs_win_session_get_status(

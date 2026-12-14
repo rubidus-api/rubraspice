@@ -51,6 +51,13 @@ typedef enum {
     RS_HIDPI_SYNC_COUNT        = 3,
 } rs_hidpi_sync_t;
 
+typedef enum {
+    RS_RENDERER_AUTO  = 0, /* Try D3D11/DXGI (Hardware -> WARP), fallback to GDI */
+    RS_RENDERER_D3D11 = 1, /* Prefer D3D11/DXGI (fallback GDI only if unavailable) */
+    RS_RENDERER_GDI   = 2, /* Force Win32 GDI StretchDIBits */
+    RS_RENDERER_COUNT = 3,
+} rs_renderer_mode_t;
+
 typedef struct {
     bool                         default_tls;
     rs_spice_image_compression_t preferred_compression;
@@ -66,6 +73,7 @@ typedef struct {
     uint32_t                     forced_width;
     uint32_t                     forced_height;
     rs_hidpi_sync_t              hidpi_sync;
+    rs_renderer_mode_t           renderer;
     bool                         audio_playback_enabled;
     bool                         audio_record_enabled;
     bool                         webdav_enabled;
@@ -93,6 +101,9 @@ rs_spice_image_compression_t rs_compression_parse(proven_u8str_view_t v);
 
 const char *rs_hidpi_sync_name(rs_hidpi_sync_t mode);
 rs_hidpi_sync_t rs_hidpi_sync_parse(proven_u8str_view_t v);
+
+const char *rs_renderer_mode_name(rs_renderer_mode_t mode);
+rs_renderer_mode_t rs_renderer_mode_parse(proven_u8str_view_t v);
 
 proven_err_t rs_config_parse(
     rs_profile_list_t *profiles,

@@ -1584,6 +1584,9 @@ static proven_err_t rs_main_init_sub_cb(void *vctx, uint16_t sub_type, proven_me
 
 static void rs_main_cleanup_creds(rs_win_session_t *s, proven_mem_t *ca_pem) {
     proven_mem_wipe((proven_mem_mut_t){
+        .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username)
+    });
+    proven_mem_wipe((proven_mem_mut_t){
         .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password)
     });
     if (ca_pem != nullptr && ca_pem->size > 0u) {
@@ -1622,6 +1625,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     rs_spice_connect_options_t opt = {
         .host = proven_u8str_view_from_cstr(s->profile.host),
         .port = s->profile.port,
+        .username = proven_u8str_view_from_cstr(s->temp_username),
         .password = proven_u8str_view_from_cstr(s->temp_password),
         .connection_id = 0u,
         .channel_type = RS_SPICE_CH_MAIN,
@@ -1633,6 +1637,9 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         .ca_pem = proven_mem_view_from_owned(ca_pem),
         .tls_hostname = proven_u8str_view_from_cstr(s->profile.host),
         .diag = &diag,
+        .auth_mode = s->auth_mode,
+        .allow_insecure_sasl_plain = false,
+        .sasl_provider = rs_win_sasl_provider(),
     };
 
     rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
@@ -1649,9 +1656,11 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
 
     rs_win_log_appendf_utf8(
         "INFO",
-        "[Main] Connected to %s:%u (mini_header=%u, common_caps=0x%x)",
+        "[Main] Connected to %s:%u (auth=%s ssf=%u, mini_header=%u, common_caps=0x%x)",
         s->profile.host,
         (unsigned)s->profile.port,
+        (s->main_ch.auth_mech[0] != '\0') ? s->main_ch.auth_mech : "SPICE",
+        (unsigned)s->main_ch.auth_ssf,
         s->main_ch.mini_header ? 1u : 0u,
         (unsigned)s->main_ch.common_caps);
 
@@ -2237,13 +2246,16 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
 proven_err_t rs_win_session_start(
     HWND notify_hwnd,
     const rs_profile_t *profile,
+    proven_u8str_view_t username_utf8,
     proven_u8str_view_t password_utf8,
+    rs_spice_auth_mode_t auth_mode,
     bool allow_insecure_plaintext,
     const rs_global_settings_t *settings,
     rs_win_session_t **out_sess) {
     if (profile == nullptr || out_sess == nullptr) return PROVEN_ERR_INVALID_ARG;
     *out_sess = nullptr;
-    if (password_utf8.size >= sizeof(((rs_win_session_t *)0)->temp_password)) {
+    if (username_utf8.size >= sizeof(((rs_win_session_t *)0)->temp_username) ||
+        password_utf8.size >= sizeof(((rs_win_session_t *)0)->temp_password)) {
         return PROVEN_ERR_OUT_OF_BOUNDS;
     }
 
@@ -2257,6 +2269,11 @@ proven_err_t rs_win_session_start(
     s->notify_hwnd = notify_hwnd;
     s->profile = *profile;
     s->allow_plaintext = allow_insecure_plaintext;
+    s->auth_mode = auth_mode;
+    if (username_utf8.size > 0u && username_utf8.ptr != nullptr) {
+        memcpy(s->temp_username, username_utf8.ptr, username_utf8.size);
+    }
+    s->temp_username[username_utf8.size] = '\0';
     if (password_utf8.size > 0u && password_utf8.ptr != nullptr) {
         memcpy(s->temp_password, password_utf8.ptr, password_utf8.size);
     }
@@ -2315,6 +2332,7 @@ proven_err_t rs_win_session_start(
         DeleteCriticalSection(&s->display_lock);
         DeleteCriticalSection(&s->state_lock);
         alloc.free_fn(alloc.ctx, s->tx_q);
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username) });
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
         alloc.free_fn(alloc.ctx, s);
         return PROVEN_ERR_NOMEM;
@@ -2410,6 +2428,9 @@ void rs_win_session_stop(rs_win_session_t *s) {
     DeleteCriticalSection(&s->display_lock);
     DeleteCriticalSection(&s->state_lock);
 
+    proven_mem_wipe((proven_mem_mut_t){
+        .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username)
+    });
     proven_mem_wipe((proven_mem_mut_t){
         .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password)
     });
@@ -2550,6 +2571,9 @@ void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
 
     uint64_t rmsg = 0u, tmsg = 0u;
     if (out->main_connected) {
+        memcpy(out->auth_mech, s->main_ch.auth_mech, sizeof(out->auth_mech));
+        out->auth_mech[sizeof(out->auth_mech) - 1u] = '\0';
+        out->auth_ssf = s->main_ch.auth_ssf;
         rs_spice_channel_get_stats(&s->main_ch, &out->main_rx_bytes, &out->main_tx_bytes, &rmsg, &tmsg);
         out->total_rx_msgs += rmsg;
         out->total_tx_msgs += tmsg;

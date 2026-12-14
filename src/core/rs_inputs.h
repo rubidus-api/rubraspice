@@ -192,4 +192,17 @@ bool rs_map_client_to_guest_viewport(
     uint32_t *out_gx,
     uint32_t *out_gy);
 
+typedef struct {
+    float u0;
+    float v0;
+    float u_span;
+    float v_span;
+} rs_uv_rect_t;
+
+bool rs_compute_uv_rect(
+    uint32_t surf_w,
+    uint32_t surf_h,
+    rs_rect_i32_t src_rect,
+    rs_uv_rect_t *out_uv);
+
 #endif /* RUBRASPICE_INPUTS_H */

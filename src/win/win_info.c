@@ -31,6 +31,7 @@ static rs_scale_mode_t      g_info_scale_mode = RS_SCALE_FIT;
 static int                  g_info_client_w = 0;
 static int                  g_info_client_h = 0;
 static int                  g_info_host_dpi = 96;
+static char                 g_info_renderer[48] = "GDI";
 static rs_bw_meter_t        g_info_bw;
 
 static const char *rs_phase_label(rs_win_session_phase_t ph) {
@@ -134,10 +135,20 @@ static void rs_info_refresh_text(void) {
         snprintf(rec_audio_str, sizeof(rec_audio_str), g_info_settings.audio_record_enabled ? "down" : "disabled");
     }
 
+    char auth_str[64];
+    if (info.auth_mech[0] != '\0' && strcmp(info.auth_mech, "SPICE") != 0) {
+        snprintf(auth_str, sizeof(auth_str), "SASL (%s, SSF=%u)",
+                 info.auth_mech, (unsigned)info.auth_ssf);
+    } else if (info.auth_mech[0] != '\0') {
+        snprintf(auth_str, sizeof(auth_str), "SPICE Ticket");
+    } else {
+        snprintf(auth_str, sizeof(auth_str), "-");
+    }
+
     char text_u8[4096];
     snprintf(text_u8, sizeof(text_u8),
         "=== Connection ===\r\n"
-        "Target:        %s:%u (TLS=%s)\r\n"
+        "Target:        %s:%u (TLS=%s, Auth=%s)\r\n"
         "Status:        %s (session_id=0x%x, uptime=%02u:%02u:%02u)\r\n"
         "Channels:      Main[%s] Display[%s] Cursor[%s] Inputs[%s] Playback[%s] Record[%s] WebDAV[%s] Smartcard[%s] USB[%u]\r\n"
         "\r\n"
@@ -155,6 +166,7 @@ static void rs_info_refresh_text(void) {
         "Guest Res:     %ux%u\r\n"
         "Monitors:      %u active (max %u)\r\n"
         "Client View:   %dx%d (scale=%s, forced=%s)\r\n"
+        "Renderer:      %s\r\n"
         "Host DPI:      %d%% (%d DPI)   |   HiDPI Sync: %s\r\n"
         "Pref Comp:     %s\r\n"
         "Audio:         Playback=%s   |   Record=%s\r\n"
@@ -168,7 +180,7 @@ static void rs_info_refresh_text(void) {
         "File Transfer: %s\r\n"
         "WebDAV Share:  %s (reqs=%u)   |   Smartcard: %s (readers=%u)\r\n"
         "USB Redir:     %u/%u active slot(s)\r\n",
-        info.host, (unsigned)info.port, info.use_tls ? "yes" : "no",
+        info.host, (unsigned)info.port, info.use_tls ? "yes" : "no", auth_str,
         rs_phase_label(info.phase), (unsigned)info.session_id, uh, um, us,
         info.main_connected ? "up" : "down",
         info.disp_connected ? "up" : "down",
@@ -192,6 +204,7 @@ static void rs_info_refresh_text(void) {
         (unsigned)info.monitor_count, (unsigned)info.max_monitors,
         g_info_client_w, g_info_client_h,
         rs_scale_mode_name(g_info_scale_mode), forced_str,
+        g_info_renderer,
         (g_info_host_dpi * 100 + 48) / 96, g_info_host_dpi,
         rs_hidpi_sync_name(g_info_settings.hidpi_sync),
         rs_compression_name((rs_spice_image_compression_t)info.preferred_compression),
@@ -367,7 +380,8 @@ void rs_win_info_update_context(
     rs_scale_mode_t scale_mode,
     int client_w,
     int client_h,
-    int host_dpi) {
+    int host_dpi,
+    const char *renderer_name) {
     if (sess != g_info_sess) {
         rs_bw_meter_init(&g_info_bw);
     }
@@ -379,6 +393,8 @@ void rs_win_info_update_context(
     g_info_client_w = client_w;
     g_info_client_h = client_h;
     g_info_host_dpi = (host_dpi >= 96) ? host_dpi : 96;
+    snprintf(g_info_renderer, sizeof(g_info_renderer), "%s",
+             (renderer_name != nullptr && renderer_name[0] != '\0') ? renderer_name : "GDI");
     if (g_info_hwnd != nullptr && IsWindow(g_info_hwnd)) {
         rs_info_refresh_text();
     }
@@ -392,9 +408,11 @@ void rs_win_info_show(
     rs_scale_mode_t scale_mode,
     int client_w,
     int client_h,
-    int host_dpi) {
+    int host_dpi,
+    const char *renderer_name) {
     if (hinst == nullptr) hinst = GetModuleHandleW(nullptr);
-    rs_win_info_update_context(sess, settings, scale_mode, client_w, client_h, host_dpi);
+    rs_win_info_update_context(
+        sess, settings, scale_mode, client_w, client_h, host_dpi, renderer_name);
 
     if (g_info_hwnd != nullptr && IsWindow(g_info_hwnd)) {
         ShowWindow(g_info_hwnd, IsIconic(g_info_hwnd) ? SW_RESTORE : SW_SHOWNORMAL);

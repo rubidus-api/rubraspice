@@ -7,6 +7,7 @@
 #include "win_usbdk.h"
 #include "rs_usbredir.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -125,8 +126,24 @@ static bool rs_ensure_usbdk(void) {
         return true;
     }
 
-    HMODULE dll = LoadLibraryExW(L"UsbDkHelper.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (dll == nullptr) dll = LoadLibraryW(L"UsbDkHelper.dll");
+    /* Never use bare LoadLibraryW (avoids CWD/Downloads DLL hijack). */
+    HMODULE dll = LoadLibraryExW(L"UsbDkHelper.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (dll == nullptr) {
+        wchar_t pf[260];
+        DWORD pf_len = GetEnvironmentVariableW(L"ProgramFiles", pf, (DWORD)(sizeof(pf) / sizeof(pf[0])));
+        if (pf_len > 0u && pf_len < (DWORD)(sizeof(pf) / sizeof(pf[0])) &&
+            wcsstr(pf, L"..") == nullptr) {
+            wchar_t full_path[512];
+            int n = _snwprintf(
+                full_path, sizeof(full_path) / sizeof(full_path[0]),
+                L"%ls\\UsbDk Runtime Library\\UsbDkHelper.dll", pf);
+            if (n > 0 && (size_t)n < (sizeof(full_path) / sizeof(full_path[0]))) {
+                dll = LoadLibraryExW(
+                    full_path, nullptr,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+            }
+        }
+    }
     if (dll == nullptr) {
         ReleaseSRWLockExclusive(&g_usbdk_lock);
         return false;

@@ -24,6 +24,8 @@ void rs_spice_channel_reset_fields(rs_spice_channel_t *ch, bool init_atomics) {
     ch->channel_type = 0u;
     ch->channel_id = 0u;
     ch->max_msg_bytes = 0u;
+    memset(ch->auth_mech, 0, sizeof(ch->auth_mech));
+    ch->auth_ssf = 0u;
     if (init_atomics) {
         atomic_init(&ch->rx_bytes, 0u);
         atomic_init(&ch->tx_bytes, 0u);

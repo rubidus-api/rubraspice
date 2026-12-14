@@ -1,4 +1,4 @@
-[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.5-en.pdf)
+[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.1.0-en.pdf)
 
 # RubraSpice
 
@@ -10,12 +10,12 @@ Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib
 
 - **Minimal native footprint**: Single statically linked Windows x64 executable (`rubraspice.exe`) with zero GTK, GLib, GStreamer, `spice-client-glib`, or external DLL dependencies.
 - **Security-first SPICE transport**: RedLink v2.2 with 1024-bit RSA-OAEP-SHA1 ticket authentication, verified TLS by default (with CA PEM support; plaintext requires explicitly unchecking TLS), password-free `rubraspice.ini` saved beside the executable, and immediate memory wiping (`proven_mem_wipe` / `SecureZeroMemory`) after handshake.
-- **Image & stream decoders**: Clean-room MIT software decoders for `BITMAP`, `LZ_RGB`, `GLZ`, `LZ4`, and `QUIC`, Windows Imaging Component (`WIC`) JPEG/MJPEG decoding, and a dynamic `mfplat.dll` Media Foundation MFT hook for `H.264` / `VP8` / `VP9`.
-- **Win32 GDI viewer & SlitGUI interface**: Per-Monitor v2 DPI awareness, saved connection manager panel with **Settings** and **Messages**, masked password modal, 5 display scaling modes (`Fit`, `1:1` scrolled, `Stretch`, `Integer`, `Auto-Resize`), fullscreen mode (`Ctrl+Alt+Enter`), custom guest `HCURSOR` sync, `WH_KEYBOARD_LL` XT Set 1 passthrough input (**Key**, `Ctrl+Alt+F12`), live `vdagent` clipboard indicator (**Clip.**), native Windows `GetOpenFileNameW` **Up**/**Dn** file transfers + drag-and-drop, live bandwidth & codec **Session Info**, and a separate `[YY-MM-DD HH:MM:SS]` **Messages & Log** window.
+- **Image, stream & audio codecs**: Clean-room MIT software decoders for `BITMAP`, `LZ_RGB`, `GLZ` (full multi-surface dictionary), `LZ4`, and `QUIC`, Windows Imaging Component (`WIC`) JPEG/MJPEG decoding, a dynamic `mfplat.dll` Media Foundation MFT hook for `H.264` / `VP8` / `VP9`, and SPICE `Playback`/`Record` audio via WASAPI + dynamic Media Foundation `MSOpusDecoder` (Opus + PCM fallback).
+- **Win32 GDI viewer & SlitGUI interface**: Per-Monitor DPI v2 across all windows with 3-mode Host <-> Guest HiDPI sync (`hidpi_sync`), multi-monitor guest display windows (up to 4 heads), saved connection manager panel with **Settings** and **Messages**, masked password modal, 5 display scaling modes (`Fit`, `1:1` scrolled, `Stretch`, `Integer`, `Auto-Resize`), fullscreen mode (`Ctrl+Alt+Enter`), custom guest `HCURSOR` sync, `WH_KEYBOARD_LL` XT Set 1 passthrough input (**Key**, `Ctrl+Alt+F12`), live `vdagent` clipboard indicator (**Clip.**), native `GetOpenFileNameW` **Up**/**Dn** file transfers + drag-and-drop (configurable `off`/`ask`/`auto` download policy + MOTW), shared folder WebDAV (`spice-webdavd`), PC/SC Smartcard (`winscard.dll`), USB redirection (`usbredir` + optional `daynix/UsbDk` Apache-2.0 runtime), live bandwidth & codec **Session Info**, and a separate `[YY-MM-DD HH:MM:SS]` **Messages & Log** window.
 
 ## Download & Usage
 
-Download the single standalone executable (`rubraspice-0.0.5-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable.
+Download the single standalone executable (`rubraspice-0.1.0-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable. USB redirection optionally uses the open-source [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) filter driver if installed on Windows (the **USB Devices...** dialog offers an **Install UsbDk...** button opening a visible `winget` terminal for user confirmation).
 
 ![RubraSpice Connections panel](screenshots/connections-panel.png)
 
@@ -25,15 +25,15 @@ Download the single standalone executable (`rubraspice-0.0.5-win-x64.exe`, or `r
 
 ## Current Scope
 
-- **Supported**: SPICE ticket password auth (`SPICE_COMMON_CAP_AUTH_SPICE`), verified TLS or opt-in plaintext TCP, Main / Display / Cursor / Inputs channels, `vdagent` clipboard sync, file upload/download, and `MONITORS_CONFIG` resolution control, `BITMAP` / `LZ_RGB` / `LZ_PLT` / `LZ4` / `QUIC` / WIC JPEG decoding, live bandwidth/codec diagnostics, and separate timestamped **Messages & Log** window.
-- **Deferred / Unverified in `v0.0.5`**: SASL / Kerberos authentication, SPICE audio (`Playback`/`Record`), USB / smartcard redirection, and runtime testing against live Media Foundation H.264/VP8/VP9 streams.
+- **Supported (`v0.1.0`)**: SPICE ticket password auth (`SPICE_COMMON_CAP_AUTH_SPICE`), verified TLS or opt-in plaintext TCP, Main / Display (up to 4 monitors) / Cursor / Inputs channels, `vdagent` clipboard sync, file upload/download, HiDPI & `MONITORS_CONFIG` resolution control, Audio (`Playback`/`Record`), Shared Folder WebDAV (`spice-webdavd`), Smartcard (PC/SC), USB redirection (`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG decoding, live bandwidth/codec diagnostics, and separate timestamped **Messages & Log** window.
+- **Planned / Deferred**: Extended P5 30-minute streaming soak, D3D11/DXGI GPU presentation, SASL / Kerberos authentication, Virgl 3D (`GL` scanout), and live QEMU H.264/VP8/VP9 video stream testing.
 
 ## Architecture
 
-- **Core (`src/core/`)**: Portable C23 SPICE protocol, RedLink/RSA-OAEP-SHA1/TLS transport + bandwidth meter (`rs_spice_conn`), Display state & pixmap cache (`rs_display`), Inputs/XT scancodes & viewport scaling (`rs_inputs`), Cursor state (`rs_cursor`), INI profiles & global settings (`rs_profiles`, `rs_settings`), and `vdagent` framing (`rs_vdagent`) — tested on Linux under ASan/UBSan incl. P5 100x soak.
+- **Core (`src/core/`)**: Portable C23 SPICE protocol, RedLink/RSA-OAEP-SHA1/TLS transport + bandwidth meter (`rs_spice_conn`), Display state & pixmap cache (`rs_display`), Inputs/XT scancodes & viewport scaling (`rs_inputs`), Cursor state (`rs_cursor`), Audio/WebDAV/Smartcard/USBRedir codecs (`rs_audio`, `rs_webdav`, `rs_smartcard`, `rs_usbredir`), INI profiles & global settings (`rs_profiles`, `rs_settings`), and `vdagent` framing (`rs_vdagent`) — 10 test groups passing under Linux ASan/UBSan and native Windows 11 x64.
 - **Software codecs (`src/codec/`)**: Clean-room BITMAP, LZ/GLZ, and QUIC decoders plus codec routing (`rs_codec.h`).
-- **Windows frontend (`src/win/`)**: Direct Win32/WinAPI DPI-aware viewer, WIC/MF decoders (`win_codec.c`), thread-per-channel + `vdagent` worker engine (`win_session.c`), **Res.** / **Settings** / **Info** / **Messages & Log** windows, and compact SlitGUI interface (`win_ui.c`).
-- **Base stack (`vendor/proven/`, `vendor/slit/`)**: Vendored `proven_c_lib` `v0.136.0` and `slit_gui_lib` `v0.0.3` (`cbc1838`).
+- **Windows frontend (`src/win/`)**: Direct Win32/WinAPI Per-Monitor v2 DPI viewer & multi-monitor windows (`win_viewer_sub.c`), WIC/MF decoders (`win_codec.c`), WASAPI + MF Opus audio (`win_audio.c`), WebDAV jail server (`win_webdav.c`), PC/SC Smartcard (`win_smartcard.c`), dynamic `UsbDkHelper.dll` USB redirection (`win_usbdk.c`, `win_usb_dlg.c`), worker engine (`win_session.c`), **Res.** / **Settings** / **Info** / **Messages & Log** windows, and compact SlitGUI interface (`win_ui.c`).
+- **Base stack (`vendor/proven/`, `vendor/slit/`)**: Vendored `proven_c_lib` `v0.137.0` (`854be2fb`) and `slit_gui_lib` `v0.0.10` (`7f08620`).
 
 ## Build and Test
 

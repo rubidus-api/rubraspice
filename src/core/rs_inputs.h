@@ -32,6 +32,8 @@ enum {
     RS_SPICE_MOUSE_BUTTON_MASK_RIGHT = (1u << 2),
     RS_SPICE_MOUSE_BUTTON_MASK_UP = (1u << 3),
     RS_SPICE_MOUSE_BUTTON_MASK_DOWN = (1u << 4),
+    RS_SPICE_MOUSE_BUTTON_MASK_SIDE = (1u << 5),
+    RS_SPICE_MOUSE_BUTTON_MASK_EXTRA = (1u << 6),
 };
 
 typedef struct {
@@ -50,6 +52,7 @@ typedef struct {
 typedef struct {
     uint64_t normal_bits[4];
     uint64_t ext_bits[4];
+    bool     pause_down;
     uint32_t mouse_buttons_mask;
 } rs_input_tracker_t;
 
@@ -150,6 +153,26 @@ bool rs_map_client_to_guest(
     uint32_t guest_h,
     uint32_t *out_gx,
     uint32_t *out_gy);
+
+void rs_compute_guest_target_resolution(
+    rs_hidpi_sync_t sync_mode,
+    int32_t client_w,
+    int32_t client_h,
+    uint32_t host_dpi,
+    uint32_t *out_w,
+    uint32_t *out_h);
+
+rs_viewport_layout_t rs_compute_viewport_layout_dpi(
+    rs_scale_mode_t mode,
+    rs_hidpi_sync_t sync_mode,
+    int32_t client_w,
+    int32_t client_h,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t top_inset,
+    int32_t scroll_x,
+    int32_t scroll_y,
+    uint32_t host_dpi);
 
 rs_viewport_layout_t rs_compute_viewport_layout(
     rs_scale_mode_t mode,

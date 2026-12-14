@@ -20,7 +20,7 @@ fi
 }
 
 mkdir -p "$dist"
-rm -f "$dist/rubraspice-$ver-win-x64.zip" "$dist/$exe_name"
+rm -f "$dist"/rubraspice-*-win-x64.* "$dist"/rubraspice-manual-*.pdf "$dist/SHA256SUMS"
 cp "$root/build/windows/rubraspice.exe" "$dist/$exe_name"
 if command -v x86_64-w64-mingw32-strip >/dev/null 2>&1; then
   x86_64-w64-mingw32-strip --strip-unneeded "$dist/$exe_name"

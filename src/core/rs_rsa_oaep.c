@@ -37,26 +37,21 @@ static void rs_u1024_to_be(const rs_u1024_t *in, uint8_t be[RS_RSA1024_BYTES]) {
     }
 }
 
-static int rs_u1024_cmp(const rs_u1024_t *a, const rs_u1024_t *b) {
-    for (size_t i = RS_U1024_LIMBS; i > 0; --i) {
-        uint32_t av = a->w[i - 1u];
-        uint32_t bv = b->w[i - 1u];
-        if (av < bv) return -1;
-        if (av > bv) return 1;
-    }
-    return 0;
-}
-
 static void rs_u1024_sub_mod(rs_u1024_t *a, uint32_t a_carry, const rs_u1024_t *n) {
-    if (a_carry == 0 && rs_u1024_cmp(a, n) < 0) {
-        return;
-    }
-    uint64_t borrow = 0;
-    for (size_t i = 0; i < RS_U1024_LIMBS; ++i) {
+    rs_u1024_t tmp;
+    uint64_t borrow = 0u;
+    for (size_t i = 0u; i < RS_U1024_LIMBS; ++i) {
         uint64_t diff = (uint64_t)a->w[i] - (uint64_t)n->w[i] - borrow;
-        a->w[i] = (uint32_t)diff;
+        tmp.w[i] = (uint32_t)diff;
         borrow = (diff >> 63) & 1u;
     }
+    uint32_t carry_nz = (a_carry | (0u - a_carry)) >> 31;
+    uint32_t take = carry_nz | (uint32_t)(borrow ^ 1u);
+    uint32_t mask = 0u - take;
+    for (size_t i = 0u; i < RS_U1024_LIMBS; ++i) {
+        a->w[i] = (a->w[i] & ~mask) | (tmp.w[i] & mask);
+    }
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)&tmp, .size = sizeof(tmp) });
 }
 
 static void rs_u1024_add_mod(rs_u1024_t *a, const rs_u1024_t *b, const rs_u1024_t *n) {
@@ -85,16 +80,22 @@ static void rs_u1024_mul_mod(
     const rs_u1024_t *b,
     const rs_u1024_t *n) {
     rs_u1024_t r = { 0 };
-    for (size_t i = RS_U1024_LIMBS; i > 0; --i) {
+    rs_u1024_t tmp = { 0 };
+    for (size_t i = RS_U1024_LIMBS; i > 0u; --i) {
         uint32_t limb = a->w[i - 1u];
         for (int bit = 31; bit >= 0; --bit) {
             rs_u1024_shl1_mod(&r, n);
-            if (((limb >> (unsigned)bit) & 1u) != 0u) {
-                rs_u1024_add_mod(&r, b, n);
+            tmp = r;
+            rs_u1024_add_mod(&tmp, b, n);
+            uint32_t bit_on = (limb >> (unsigned)bit) & 1u;
+            uint32_t mask = 0u - bit_on;
+            for (size_t k = 0u; k < RS_U1024_LIMBS; ++k) {
+                r.w[k] = (r.w[k] & ~mask) | (tmp.w[k] & mask);
             }
         }
     }
     *out = r;
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)&tmp, .size = sizeof(tmp) });
     proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)&r, .size = sizeof(r) });
 }
 
@@ -108,9 +109,7 @@ static void rs_u1024_pow_mod(
     acc.w[0] = 1u;
 
     rs_u1024_t cur = *base;
-    if (rs_u1024_cmp(&cur, n) >= 0) {
-        rs_u1024_sub_mod(&cur, 0, n);
-    }
+    rs_u1024_sub_mod(&cur, 0u, n);
 
     for (size_t byte_idx = 0; byte_idx < exp_len; ++byte_idx) {
         uint8_t byte_val = exp_be[byte_idx];

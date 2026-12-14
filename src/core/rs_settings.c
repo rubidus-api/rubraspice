@@ -6,39 +6,51 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool rs_parse_bool_view(proven_u8str_view_t v, bool fallback) {
+static bool rs_parse_bool_strict(proven_u8str_view_t v, bool *out_val) {
     if (proven_u8str_view_eq(v, PROVEN_LIT("1")) != 0 ||
         proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("true")) != 0 ||
         proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("yes")) != 0 ||
         proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("on")) != 0) {
+        *out_val = true;
         return true;
     }
     if (proven_u8str_view_eq(v, PROVEN_LIT("0")) != 0 ||
         proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("false")) != 0 ||
         proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("no")) != 0 ||
         proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("off")) != 0) {
-        return false;
+        *out_val = false;
+        return true;
     }
-    return fallback;
+    return false;
+}
+
+static bool rs_parse_bool_view(proven_u8str_view_t v, bool fallback) {
+    bool val = fallback;
+    (void)rs_parse_bool_strict(v, &val);
+    return val;
 }
 
 static proven_err_t rs_copy_clean_path(char *dst, size_t cap, proven_u8str_view_t v) {
     if (dst == nullptr || cap == 0u) return PROVEN_ERR_INVALID_ARG;
-    size_t n = v.size < (cap - 1u) ? v.size : (cap - 1u);
-    size_t out_n = 0u;
-    for (size_t i = 0u; i < n; ++i) {
+    if (v.size > 0u && v.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
+    if (v.size >= cap) return PROVEN_ERR_OUT_OF_BOUNDS;
+    for (size_t i = 0u; i < v.size; ++i) {
         unsigned char ch = (unsigned char)v.ptr[i];
-        if (ch < 0x20u) continue;
-        dst[out_n++] = (char)ch;
+        if (ch < 0x20u || ch == 0x7fu) return PROVEN_ERR_INVALID_FORMAT;
     }
-    dst[out_n] = '\0';
+    if (v.size > 0u) {
+        memcpy(dst, v.ptr, v.size);
+    }
+    dst[v.size] = '\0';
     return PROVEN_OK;
 }
 
 static proven_err_t rs_copy_section_cstr(char *dst, size_t cap, proven_u8str_view_t v) {
     if (dst == nullptr || cap == 0u) return PROVEN_ERR_INVALID_ARG;
+    if (v.size > 0u && v.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
     if (v.size >= cap) return PROVEN_ERR_OUT_OF_BOUNDS;
-    if (v.size > 0u && v.ptr != nullptr) {
+    if (v.size > 0u && memchr(v.ptr, '\0', v.size) != nullptr) return PROVEN_ERR_INVALID_FORMAT;
+    if (v.size > 0u) {
         memcpy(dst, v.ptr, v.size);
     }
     dst[v.size] = '\0';
@@ -61,8 +73,28 @@ void rs_settings_defaults(rs_global_settings_t *s) {
     s->force_resolution = false;
     s->forced_width = 1920u;
     s->forced_height = 1080u;
+    s->hidpi_sync = RS_HIDPI_SYNC_LOGICAL;
+    s->audio_playback_enabled = true;
+    s->audio_record_enabled = false;
+    s->webdav_enabled = false;
+    s->webdav_readonly = true;
+    s->webdav_share_dir[0] = '\0';
+    s->smartcard_enabled = false;
     s->log_auto_open_on_error = true;
     s->log_verbose = false;
+}
+
+static void rs_sanitize_dir_buf(char *buf, size_t cap) {
+    if (buf == nullptr || cap == 0u) return;
+    buf[cap - 1u] = '\0';
+    size_t w = 0u;
+    for (size_t i = 0u; buf[i] != '\0'; ++i) {
+        unsigned char ch = (unsigned char)buf[i];
+        if (ch >= 0x20u && ch != 0x7fu) {
+            buf[w++] = (char)ch;
+        }
+    }
+    buf[w] = '\0';
 }
 
 void rs_settings_normalize(rs_global_settings_t *s) {
@@ -75,6 +107,9 @@ void rs_settings_normalize(rs_global_settings_t *s) {
     }
     if ((int)s->download_policy < 0 || (int)s->download_policy >= RS_DL_POLICY_COUNT) {
         s->download_policy = RS_DL_POLICY_ASK;
+    }
+    if ((unsigned)s->hidpi_sync >= (unsigned)RS_HIDPI_SYNC_COUNT) {
+        s->hidpi_sync = RS_HIDPI_SYNC_LOGICAL;
     }
     switch (s->preferred_compression) {
     case RS_SPICE_IMAGE_COMPRESSION_OFF:
@@ -96,14 +131,8 @@ void rs_settings_normalize(rs_global_settings_t *s) {
     if (s->forced_height < RS_FORCED_H_MIN) s->forced_height = RS_FORCED_H_MIN;
     if (s->forced_height > RS_FORCED_H_MAX) s->forced_height = RS_FORCED_H_MAX;
 
-    s->download_dir[sizeof(s->download_dir) - 1u] = '\0';
-    size_t w = 0u;
-    for (size_t i = 0u; s->download_dir[i] != '\0'; ++i) {
-        if ((unsigned char)s->download_dir[i] >= 0x20u) {
-            s->download_dir[w++] = s->download_dir[i];
-        }
-    }
-    s->download_dir[w] = '\0';
+    rs_sanitize_dir_buf(s->download_dir, sizeof(s->download_dir));
+    rs_sanitize_dir_buf(s->webdav_share_dir, sizeof(s->webdav_share_dir));
 }
 
 const char *rs_scale_mode_name(rs_scale_mode_t mode) {
@@ -201,11 +230,30 @@ rs_spice_image_compression_t rs_compression_parse(proven_u8str_view_t v) {
     return RS_SPICE_IMAGE_COMPRESSION_LZ;
 }
 
-static void rs_apply_setting_kv(
+const char *rs_hidpi_sync_name(rs_hidpi_sync_t mode) {
+    switch (mode) {
+    case RS_HIDPI_SYNC_LOGICAL:      return "logical";
+    case RS_HIDPI_SYNC_GUEST_NATIVE: return "guest_native";
+    case RS_HIDPI_SYNC_CLIENT_ONLY:  return "client_only";
+    default:                         return "logical";
+    }
+}
+
+rs_hidpi_sync_t rs_hidpi_sync_parse(proven_u8str_view_t v) {
+    if (proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("guest_native")) != 0) {
+        return RS_HIDPI_SYNC_GUEST_NATIVE;
+    }
+    if (proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("client_only")) != 0) {
+        return RS_HIDPI_SYNC_CLIENT_ONLY;
+    }
+    return RS_HIDPI_SYNC_LOGICAL;
+}
+
+static proven_err_t rs_apply_setting_kv(
     rs_global_settings_t *s,
     proven_u8str_view_t key,
     proven_u8str_view_t val) {
-    if (s == nullptr) return;
+    if (s == nullptr) return PROVEN_ERR_INVALID_ARG;
     if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("default_tls")) != 0) {
         s->default_tls = rs_parse_bool_view(val, s->default_tls);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("preferred_compression")) != 0) {
@@ -225,7 +273,7 @@ static void rs_apply_setting_kv(
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("download_policy")) != 0) {
         s->download_policy = rs_download_policy_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("download_dir")) != 0) {
-        (void)rs_copy_clean_path(s->download_dir, sizeof(s->download_dir), val);
+        return rs_copy_clean_path(s->download_dir, sizeof(s->download_dir), val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("force_resolution")) != 0) {
         s->force_resolution = rs_parse_bool_view(val, s->force_resolution);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("forced_width")) != 0) {
@@ -238,11 +286,26 @@ static void rs_apply_setting_kv(
         if (proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
             s->forced_height = u;
         }
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("hidpi_sync")) != 0) {
+        s->hidpi_sync = rs_hidpi_sync_parse(val);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("audio_playback")) != 0) {
+        s->audio_playback_enabled = rs_parse_bool_view(val, s->audio_playback_enabled);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("audio_record")) != 0) {
+        s->audio_record_enabled = rs_parse_bool_view(val, s->audio_record_enabled);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("webdav_enabled")) != 0) {
+        s->webdav_enabled = rs_parse_bool_view(val, s->webdav_enabled);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("webdav_readonly")) != 0) {
+        s->webdav_readonly = rs_parse_bool_view(val, s->webdav_readonly);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("webdav_share_dir")) != 0) {
+        return rs_copy_clean_path(s->webdav_share_dir, sizeof(s->webdav_share_dir), val);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("smartcard_enabled")) != 0) {
+        s->smartcard_enabled = rs_parse_bool_view(val, s->smartcard_enabled);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("log_auto_open_on_error")) != 0) {
         s->log_auto_open_on_error = rs_parse_bool_view(val, s->log_auto_open_on_error);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("log_verbose")) != 0) {
         s->log_verbose = rs_parse_bool_view(val, s->log_verbose);
     }
+    return PROVEN_OK;
 }
 
 proven_err_t rs_config_parse(
@@ -252,13 +315,25 @@ proven_err_t rs_config_parse(
     if (profiles == nullptr || settings == nullptr) {
         return PROVEN_ERR_INVALID_ARG;
     }
-    rs_profile_list_init(profiles);
-    rs_settings_defaults(settings);
-    if (text.size == 0u) return PROVEN_OK;
-    if (text.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
+    if (text.size > 0u && text.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
+    if (text.size > 0u && memchr(text.ptr, '\0', text.size) != nullptr) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+
+    rs_profile_list_t tmp_profiles;
+    rs_global_settings_t tmp_settings;
+    rs_profile_list_init(&tmp_profiles);
+    rs_settings_defaults(&tmp_settings);
+
+    if (text.size == 0u) {
+        *profiles = tmp_profiles;
+        *settings = tmp_settings;
+        return PROVEN_OK;
+    }
 
     enum { SEC_NONE = 0, SEC_SETTINGS = 1, SEC_PROFILE = 2 } sec = SEC_NONE;
     rs_profile_t cur = { 0 };
+    cur.use_tls = true;
 
     proven_u8str_view_split_t lines = proven_u8str_view_split(text, PROVEN_LIT("\n"));
     proven_u8str_view_t raw_line = { 0 };
@@ -272,10 +347,11 @@ proven_err_t rs_config_parse(
                 return PROVEN_ERR_INVALID_FORMAT;
             }
             if (sec == SEC_PROFILE) {
-                proven_err_t err = rs_profile_list_add_or_update(profiles, &cur);
+                proven_err_t err = rs_profile_list_add_or_update(&tmp_profiles, &cur);
                 if (!proven_is_ok(err)) return err;
             }
             memset(&cur, 0, sizeof(cur));
+            cur.use_tls = true;
             proven_u8str_view_t sec_name = proven_u8str_view_trim(
                 proven_u8str_view_slice(line, 1u, line.size - 2u));
             if (proven_u8str_view_eq_ascii_ci(sec_name, PROVEN_LIT("settings")) != 0) {
@@ -301,7 +377,8 @@ proven_err_t rs_config_parse(
             proven_u8str_view_slice(line, eq_idx + 1u, line.size - (eq_idx + 1u)));
 
         if (sec == SEC_SETTINGS) {
-            rs_apply_setting_kv(settings, key, val);
+            proven_err_t err = rs_apply_setting_kv(&tmp_settings, key, val);
+            if (!proven_is_ok(err)) return err;
         } else {
             if (proven_u8str_view_eq(key, PROVEN_LIT("host")) != 0) {
                 if (!proven_is_ok(rs_copy_section_cstr(cur.host, sizeof(cur.host), val))) {
@@ -315,7 +392,11 @@ proven_err_t rs_config_parse(
                 }
                 cur.port = (uint16_t)port_u32;
             } else if (proven_u8str_view_eq(key, PROVEN_LIT("tls")) != 0) {
-                cur.use_tls = rs_parse_bool_view(val, false);
+                bool tls_v = true;
+                if (!rs_parse_bool_strict(val, &tls_v)) {
+                    return PROVEN_ERR_INVALID_FORMAT;
+                }
+                cur.use_tls = tls_v;
             } else if (proven_u8str_view_eq(key, PROVEN_LIT("ca_path")) != 0) {
                 if (!proven_is_ok(rs_copy_section_cstr(cur.ca_path, sizeof(cur.ca_path), val))) {
                     return PROVEN_ERR_INVALID_FORMAT;
@@ -325,10 +406,12 @@ proven_err_t rs_config_parse(
     }
 
     if (sec == SEC_PROFILE) {
-        proven_err_t err = rs_profile_list_add_or_update(profiles, &cur);
+        proven_err_t err = rs_profile_list_add_or_update(&tmp_profiles, &cur);
         if (!proven_is_ok(err)) return err;
     }
-    rs_settings_normalize(settings);
+    rs_settings_normalize(&tmp_settings);
+    *profiles = tmp_profiles;
+    *settings = tmp_settings;
     return PROVEN_OK;
 }
 
@@ -381,6 +464,13 @@ proven_err_t rs_config_format(
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "force_resolution", norm.force_resolution ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "forced_width", w_buf)) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "forced_height", h_buf)) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "hidpi_sync", rs_hidpi_sync_name(norm.hidpi_sync))) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "audio_playback", norm.audio_playback_enabled ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "audio_record", norm.audio_record_enabled ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "webdav_enabled", norm.webdav_enabled ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "webdav_readonly", norm.webdav_readonly ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "webdav_share_dir", norm.webdav_share_dir)) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "smartcard_enabled", norm.smartcard_enabled ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "log_auto_open_on_error", norm.log_auto_open_on_error ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "log_verbose", norm.log_verbose ? "1" : "0")) ||
         !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\n")))) {

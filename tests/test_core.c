@@ -10,7 +10,11 @@
 #include "test_p2.h"
 #include "test_p3.h"
 #include "test_p4.h"
+#include "test_audio.h"
+#include "test_multimon.h"
 #include "test_security.h"
+#include "test_usbredir.h"
+#include "test_webdav_scard.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -27,14 +31,25 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.1.0-dev")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.1.0")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.1.0-dev")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.1.0")) == 1);
     proven_u8str_destroy(alloc, &s);
+
+    /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */
+    proven_u8str_t empty_s = { 0 };
+    ASSERT_TRUE(proven_u8str_as_view(&empty_s).size == 0u);
+    proven_result_u8str_t exact_res = proven_u8str_create(alloc, 4u);
+    ASSERT_TRUE(proven_is_ok(exact_res.err));
+    proven_u8str_t exact_s = exact_res.value;
+    ASSERT_TRUE(proven_is_ok(proven_u8str_append(&exact_s, PROVEN_LIT("abcd"))));
+    ASSERT_TRUE(proven_u8str_as_view(&exact_s).size == 4u);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&exact_s), PROVEN_LIT("abcd")) == 1);
+    proven_u8str_destroy(alloc, &exact_s);
     return 0;
 }
 
@@ -170,7 +185,11 @@ int main(int argc, char **argv) {
     if (test_p2_run_all() != 0) return 1;
     if (test_p3_run_all() != 0) return 1;
     if (test_p4_run_all() != 0) return 1;
+    if (test_audio_run_all() != 0) return 1;
+    if (test_multimon_run_all() != 0) return 1;
+    if (test_webdav_scard_run_all() != 0) return 1;
+    if (test_usbredir_run_all() != 0) return 1;
     if (test_security_run_all() != 0) return 1;
-    printf("rubraspice test_core: all 6 test groups passed\n");
+    printf("rubraspice test_core: all 10 test groups passed\n");
     return 0;
 }

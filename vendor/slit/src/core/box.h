@@ -12,7 +12,9 @@ enum { SLIT__PICK_RADIO, SLIT__PICK_CHOICE, SLIT__PICK_TAB };                  /
 enum { SLIT__S_NORMAL, SLIT__S_MUTED, SLIT__S_HEADING, SLIT__S_ERROR, SLIT__S_KEY,
        SLIT__S_BOLD = 0x10 };                                                  /* style */
 enum { SLIT__BF_DISABLED = 1, SLIT__BF_DEFAULT = 2, SLIT__BF_CANCEL = 4, SLIT__BF_MULTILINE = 8,
-       SLIT__BF_RGB = 16 /* fill with rgb: a swatch */ };
+       SLIT__BF_RGB = 16 /* fill with rgb: a swatch */,
+       SLIT__BF_ALIGN_LEFT = 32, SLIT__BF_ALIGN_CENTER = 64, SLIT__BF_ALIGN_RIGHT = 128,
+       SLIT__BF_EDIT_INLINE = 256, SLIT__BF_EDIT_NOWRAP = 512, SLIT__BF_EDIT_DOCKED = 1024 };
 
 /* Look roles (D10): plan theme-inanis' values, as gates_gui_lib's theme carries them. */
 enum { SLIT__C_BG, SLIT__C_BG2, SLIT__C_BG3, SLIT__C_EDIT_BG, SLIT__C_FG, SLIT__C_MUTED,
@@ -34,19 +36,19 @@ typedef struct {
     int width;                              /* px; 0: content */
 } slit__box;
 
-/* The glyph table (D10): ASCII by default, Unicode where the system draws it (U1). */
+/* The glyph table (D10): equal-width geometric shapes by default, alternate Unicode set with UNICODE_GLYPHS. */
 enum { SLIT__G_ON, SLIT__G_OFF, SLIT__G_RADIO_ON, SLIT__G_RADIO_OFF, SLIT__G_PREV, SLIT__G_NEXT,
        SLIT__G_FULL, SLIT__G_EMPTY, SLIT__G_UP, SLIT__G_DOWN, SLIT__G_COUNT };
 const wchar_t *slit__glyph(int unicode, int g);
 
-/* The text a box shows: "[x] Mute", "< 2-set >", "[######----] 60". Returns its length, or -1
+/* The text a box shows: "\x25A0 Mute", "< 2-set >", "\x25A0...\x25A1 60". Returns its length, or -1
  * if out (cap units, a 0 added) is too small. */
 int slit__box_label(const slit__box *b, int unicode, wchar_t *out, int cap);
 /* Overflow-safe 0..10 gauge cells for a RANGE value within lo..hi (no 64-bit divide). */
 int slit__range_full(int val, int lo, int hi);
 
-/* Focus, pressed: the state's look. has_fill 0 means the panel's background shows. */
-enum { SLIT__ST_FOCUS = 1, SLIT__ST_PRESSED = 2 };
+/* Focus, pressed, hover: the state's look. has_fill 0 means the panel's background shows. */
+enum { SLIT__ST_FOCUS = 1, SLIT__ST_PRESSED = 2, SLIT__ST_HOVER = 4 };
 typedef struct { int has_fill; unsigned fill, fg; int font; } slit__paint;
 slit__paint slit__box_paint(const slit__box *b, unsigned state, const slit__look *k);
 

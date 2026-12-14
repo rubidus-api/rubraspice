@@ -13,6 +13,8 @@ static uint32_t rs_button_to_mask(uint8_t button) {
     case RS_SPICE_MOUSE_BUTTON_RIGHT:  return RS_SPICE_MOUSE_BUTTON_MASK_RIGHT;
     case RS_SPICE_MOUSE_BUTTON_UP:     return RS_SPICE_MOUSE_BUTTON_MASK_UP;
     case RS_SPICE_MOUSE_BUTTON_DOWN:   return RS_SPICE_MOUSE_BUTTON_MASK_DOWN;
+    case RS_SPICE_MOUSE_BUTTON_SIDE:   return RS_SPICE_MOUSE_BUTTON_MASK_SIDE;
+    case RS_SPICE_MOUSE_BUTTON_EXTRA:  return RS_SPICE_MOUSE_BUTTON_MASK_EXTRA;
     default:                           return 0u;
     }
 }
@@ -76,7 +78,7 @@ uint32_t rs_win_llhook_to_xt_scancode(uint32_t vk, uint32_t scan_code, bool is_e
     if (vk == 0x5cu) return 0x5ce0u; /* VK_RWIN */
     if (vk == 0x5du) return 0x5de0u; /* VK_APPS */
     if (vk == 0x2cu) return 0x37e0u; /* VK_SNAPSHOT (PrintScreen) */
-    if (vk == 0x13u) return 0x1d45e1u; /* VK_PAUSE */
+    if (vk == 0x13u) return 0x451de1u; /* VK_PAUSE (E1 1D 45) */
 
     uint32_t sc = scan_code & 0xffu;
     if (sc == 0u) return 0u;
@@ -232,6 +234,10 @@ void rs_input_tracker_init(rs_input_tracker_t *t) {
 
 void rs_input_tracker_on_key(rs_input_tracker_t *t, uint32_t make_scancode, bool down) {
     if (t == nullptr || make_scancode == 0u) return;
+    if (make_scancode == 0x451de1u) {
+        t->pause_down = down;
+        return;
+    }
     bool is_ext = (make_scancode & 0xffu) == 0xe0u;
     uint32_t code = is_ext ? ((make_scancode >> 8) & 0xffu) : (make_scancode & 0xffu);
     if (!is_ext && make_scancode > 0xffu) return;
@@ -265,32 +271,52 @@ size_t rs_input_tracker_drain(
     if (t == nullptr) return 0u;
     if (out_buttons_mask != nullptr) {
         *out_buttons_mask = t->mouse_buttons_mask;
+        t->mouse_buttons_mask = 0u;
+    } else if (out_scancodes == nullptr) {
+        t->mouse_buttons_mask = 0u;
     }
-    t->mouse_buttons_mask = 0u;
 
+    bool can_store = (out_scancodes != nullptr);
     size_t count = 0u;
     for (uint32_t word = 0u; word < 4u; ++word) {
         uint64_t nb = t->normal_bits[word];
-        t->normal_bits[word] = 0u;
         for (uint32_t bit = 0u; nb != 0u && bit < 64u; ++bit) {
-            if ((nb & ((uint64_t)1u << bit)) != 0u) {
+            uint64_t bm = (uint64_t)1u << bit;
+            if ((nb & bm) != 0u) {
+                if (can_store && count >= max_scancodes) {
+                    return count;
+                }
                 uint32_t sc = (word << 6) | bit;
-                if (out_scancodes != nullptr && count < max_scancodes) {
+                if (can_store) {
                     out_scancodes[count] = sc;
                 }
+                t->normal_bits[word] &= ~bm;
                 ++count;
             }
         }
         uint64_t eb = t->ext_bits[word];
-        t->ext_bits[word] = 0u;
         for (uint32_t bit = 0u; eb != 0u && bit < 64u; ++bit) {
-            if ((eb & ((uint64_t)1u << bit)) != 0u) {
+            uint64_t bm = (uint64_t)1u << bit;
+            if ((eb & bm) != 0u) {
+                if (can_store && count >= max_scancodes) {
+                    return count;
+                }
                 uint32_t sc = 0xe0u | (((word << 6) | bit) << 8);
-                if (out_scancodes != nullptr && count < max_scancodes) {
+                if (can_store) {
                     out_scancodes[count] = sc;
                 }
+                t->ext_bits[word] &= ~bm;
                 ++count;
             }
+        }
+    }
+    if (t->pause_down) {
+        if (!can_store || count < max_scancodes) {
+            if (can_store) {
+                out_scancodes[count] = 0x451de1u;
+            }
+            t->pause_down = false;
+            ++count;
         }
     }
     return count;
@@ -301,10 +327,10 @@ proven_err_t rs_input_tracker_release_all(
     rs_spice_channel_t *ch,
     proven_net_deadline_t until) {
     if (t == nullptr) return PROVEN_ERR_INVALID_ARG;
-    uint32_t scs[512];
-    uint32_t btn_mask = 0u;
-    size_t n = rs_input_tracker_drain(t, scs, 512u, &btn_mask);
-    if (ch == nullptr) return PROVEN_OK;
+    if (ch == nullptr) {
+        rs_input_tracker_init(t);
+        return PROVEN_OK;
+    }
 
     proven_err_t first_err = PROVEN_OK;
     static const struct { uint32_t mask; uint8_t btn; } k_btns[] = {
@@ -313,21 +339,64 @@ proven_err_t rs_input_tracker_release_all(
         { RS_SPICE_MOUSE_BUTTON_MASK_RIGHT,  RS_SPICE_MOUSE_BUTTON_RIGHT },
         { RS_SPICE_MOUSE_BUTTON_MASK_UP,     RS_SPICE_MOUSE_BUTTON_UP },
         { RS_SPICE_MOUSE_BUTTON_MASK_DOWN,   RS_SPICE_MOUSE_BUTTON_DOWN },
+        { RS_SPICE_MOUSE_BUTTON_MASK_SIDE,   RS_SPICE_MOUSE_BUTTON_SIDE },
+        { RS_SPICE_MOUSE_BUTTON_MASK_EXTRA,  RS_SPICE_MOUSE_BUTTON_EXTRA },
     };
-    uint32_t cur_mask = btn_mask;
     for (size_t i = 0; i < sizeof(k_btns) / sizeof(k_btns[0]); ++i) {
-        if ((btn_mask & k_btns[i].mask) != 0u) {
-            cur_mask &= ~k_btns[i].mask;
-            proven_err_t err = rs_inputs_send_mouse_release(ch, k_btns[i].btn, cur_mask, until);
-            if (!proven_is_ok(err) && proven_is_ok(first_err)) first_err = err;
+        if ((t->mouse_buttons_mask & k_btns[i].mask) != 0u) {
+            uint32_t next_mask = t->mouse_buttons_mask & ~k_btns[i].mask;
+            proven_err_t err = rs_inputs_send_mouse_release(ch, k_btns[i].btn, next_mask, until);
+            if (proven_is_ok(err)) {
+                t->mouse_buttons_mask = next_mask;
+            } else if (proven_is_ok(first_err)) {
+                first_err = err;
+            }
         }
     }
-    size_t send_n = n < 512u ? n : 512u;
-    for (size_t i = 0; i < send_n; ++i) {
-        proven_err_t err = rs_inputs_send_key_up(ch, scs[i], until);
-        if (!proven_is_ok(err) && proven_is_ok(first_err)) first_err = err;
+
+    for (uint32_t word = 0u; word < 4u; ++word) {
+        uint64_t nb = t->normal_bits[word];
+        for (uint32_t bit = 0u; nb != 0u && bit < 64u; ++bit) {
+            uint64_t bm = (uint64_t)1u << bit;
+            if ((nb & bm) != 0u) {
+                uint32_t sc = (word << 6) | bit;
+                proven_err_t err = rs_inputs_send_key_up(ch, sc, until);
+                if (proven_is_ok(err)) {
+                    t->normal_bits[word] &= ~bm;
+                } else if (proven_is_ok(first_err)) {
+                    first_err = err;
+                }
+            }
+        }
+        uint64_t eb = t->ext_bits[word];
+        for (uint32_t bit = 0u; eb != 0u && bit < 64u; ++bit) {
+            uint64_t bm = (uint64_t)1u << bit;
+            if ((eb & bm) != 0u) {
+                uint32_t sc = 0xe0u | (((word << 6) | bit) << 8);
+                proven_err_t err = rs_inputs_send_key_up(ch, sc, until);
+                if (proven_is_ok(err)) {
+                    t->ext_bits[word] &= ~bm;
+                } else if (proven_is_ok(first_err)) {
+                    first_err = err;
+                }
+            }
+        }
+    }
+    if (t->pause_down) {
+        proven_err_t err = rs_inputs_send_key_up(ch, 0x451de1u, until);
+        if (proven_is_ok(err)) {
+            t->pause_down = false;
+        } else if (proven_is_ok(first_err)) {
+            first_err = err;
+        }
     }
     return first_err;
+}
+
+static int32_t rs_clamp_i64_i32(int64_t v) {
+    if (v < (int64_t)INT32_MIN) return INT32_MIN;
+    if (v > (int64_t)INT32_MAX) return INT32_MAX;
+    return (int32_t)v;
 }
 
 rs_rect_i32_t rs_compute_fit_rect(
@@ -337,34 +406,34 @@ rs_rect_i32_t rs_compute_fit_rect(
     uint32_t guest_h,
     int32_t top_inset) {
     rs_rect_i32_t empty = { 0, 0, 0, 0 };
-    if (top_inset < 0) top_inset = 0;
-    int32_t avail_w = client_w;
-    int32_t avail_h = client_h - top_inset;
+    int64_t top_i = (top_inset < 0) ? 0 : (int64_t)top_inset;
+    int64_t avail_w = (int64_t)client_w;
+    int64_t avail_h = (int64_t)client_h - top_i;
     if (avail_w <= 0 || avail_h <= 0 || guest_w == 0u || guest_h == 0u) {
         return empty;
     }
 
-    int64_t lhs = (int64_t)avail_w * (int64_t)guest_h;
-    int64_t rhs = (int64_t)avail_h * (int64_t)guest_w;
-    int32_t dst_w = 0;
-    int32_t dst_h = 0;
+    int64_t lhs = avail_w * (int64_t)guest_h;
+    int64_t rhs = avail_h * (int64_t)guest_w;
+    int64_t dst_w = 0;
+    int64_t dst_h = 0;
     if (lhs <= rhs) {
         dst_w = avail_w;
-        dst_h = (int32_t)(((int64_t)avail_w * (int64_t)guest_h) / (int64_t)guest_w);
+        dst_h = (avail_w * (int64_t)guest_h) / (int64_t)guest_w;
     } else {
         dst_h = avail_h;
-        dst_w = (int32_t)(((int64_t)avail_h * (int64_t)guest_w) / (int64_t)guest_h);
+        dst_w = (avail_h * (int64_t)guest_w) / (int64_t)guest_h;
     }
     if (dst_w <= 0) dst_w = 1;
     if (dst_h <= 0) dst_h = 1;
 
-    int32_t left = (avail_w - dst_w) / 2;
-    int32_t top = top_inset + (avail_h - dst_h) / 2;
+    int64_t left = (avail_w - dst_w) / 2;
+    int64_t top = top_i + (avail_h - dst_h) / 2;
     return (rs_rect_i32_t){
-        .left = left,
-        .top = top,
-        .right = left + dst_w,
-        .bottom = top + dst_h,
+        .left = rs_clamp_i64_i32(left),
+        .top = rs_clamp_i64_i32(top),
+        .right = rs_clamp_i64_i32(left + dst_w),
+        .bottom = rs_clamp_i64_i32(top + dst_h),
     };
 }
 
@@ -379,19 +448,203 @@ bool rs_map_client_to_guest(
     if (out_gx == nullptr || out_gy == nullptr || guest_w == 0u || guest_h == 0u) {
         return false;
     }
-    int32_t fit_w = fit.right - fit.left;
-    int32_t fit_h = fit.bottom - fit.top;
+    int64_t fit_w = (int64_t)fit.right - (int64_t)fit.left;
+    int64_t fit_h = (int64_t)fit.bottom - (int64_t)fit.top;
     if (fit_w <= 0 || fit_h <= 0) return false;
     if (cx < fit.left || cx >= fit.right || cy < fit.top || cy >= fit.bottom) {
         return false;
     }
-    int64_t gx = ((int64_t)(cx - fit.left) * (int64_t)guest_w) / (int64_t)fit_w;
-    int64_t gy = ((int64_t)(cy - fit.top) * (int64_t)guest_h) / (int64_t)fit_h;
+    int64_t dx = (int64_t)cx - (int64_t)fit.left;
+    int64_t dy = (int64_t)cy - (int64_t)fit.top;
+    int64_t gx = (int64_t)(((uint64_t)dx * (uint64_t)guest_w) / (uint64_t)fit_w);
+    int64_t gy = (int64_t)(((uint64_t)dy * (uint64_t)guest_h) / (uint64_t)fit_h);
     if (gx >= (int64_t)guest_w) gx = (int64_t)guest_w - 1;
     if (gy >= (int64_t)guest_h) gy = (int64_t)guest_h - 1;
     *out_gx = (uint32_t)gx;
     *out_gy = (uint32_t)gy;
     return true;
+}
+
+void rs_compute_guest_target_resolution(
+    rs_hidpi_sync_t sync_mode,
+    int32_t client_w,
+    int32_t client_h,
+    uint32_t host_dpi,
+    uint32_t *out_w,
+    uint32_t *out_h) {
+    if (out_w == nullptr || out_h == nullptr) return;
+    if (client_w <= 0 || client_h <= 0) {
+        *out_w = 0u;
+        *out_h = 0u;
+        return;
+    }
+    uint32_t dpi = (host_dpi < 96u) ? 96u : host_dpi;
+    uint32_t tw = (uint32_t)client_w;
+    uint32_t th = (uint32_t)client_h;
+    if (sync_mode == RS_HIDPI_SYNC_LOGICAL && dpi > 96u) {
+        tw = (uint32_t)(((uint64_t)(uint32_t)client_w * 96u + (dpi / 2u)) / dpi);
+        th = (uint32_t)(((uint64_t)(uint32_t)client_h * 96u + (dpi / 2u)) / dpi);
+    }
+    if (tw < RS_FORCED_W_MIN) tw = RS_FORCED_W_MIN;
+    if (tw > RS_FORCED_W_MAX) tw = RS_FORCED_W_MAX;
+    if (th < RS_FORCED_H_MIN) th = RS_FORCED_H_MIN;
+    if (th > RS_FORCED_H_MAX) th = RS_FORCED_H_MAX;
+    *out_w = tw;
+    *out_h = th;
+}
+
+rs_viewport_layout_t rs_compute_viewport_layout_dpi(
+    rs_scale_mode_t mode,
+    rs_hidpi_sync_t sync_mode,
+    int32_t client_w,
+    int32_t client_h,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t top_inset,
+    int32_t scroll_x,
+    int32_t scroll_y,
+    uint32_t host_dpi) {
+    rs_viewport_layout_t vp = { 0 };
+    int64_t top_i = (top_inset < 0) ? 0 : (int64_t)top_inset;
+    int64_t avail_w = (int64_t)client_w;
+    int64_t avail_h = (int64_t)client_h - top_i;
+    if (avail_w <= 0 || avail_h <= 0 || guest_w == 0u || guest_h == 0u) {
+        return vp;
+    }
+
+    uint32_t dpi = (host_dpi < 96u) ? 96u : host_dpi;
+    int64_t gw = (guest_w > (uint32_t)INT32_MAX) ? (int64_t)INT32_MAX : (int64_t)guest_w;
+    int64_t gh = (guest_h > (uint32_t)INT32_MAX) ? (int64_t)INT32_MAX : (int64_t)guest_h;
+
+    switch (mode) {
+    case RS_SCALE_ONE_TO_ONE:
+        if (sync_mode == RS_HIDPI_SYNC_LOGICAL && dpi > 96u) {
+            int64_t phys_w = (gw * (int64_t)dpi + 48) / 96;
+            int64_t phys_h = (gh * (int64_t)dpi + 48) / 96;
+            if (phys_w < 1) phys_w = 1;
+            if (phys_h < 1) phys_h = 1;
+
+            if (phys_w <= avail_w) {
+                int64_t l = (avail_w - phys_w) / 2;
+                vp.dst_rect.left = rs_clamp_i64_i32(l);
+                vp.dst_rect.right = rs_clamp_i64_i32(l + phys_w);
+                vp.src_rect.left = 0;
+                vp.src_rect.right = (int32_t)gw;
+                vp.scroll_max_x = 0;
+            } else {
+                int64_t vis_gw = (avail_w * 96 + (int64_t)dpi / 2) / (int64_t)dpi;
+                if (vis_gw < 1) vis_gw = 1;
+                if (vis_gw > gw) vis_gw = gw;
+                int64_t smax = gw - vis_gw;
+                vp.scroll_max_x = rs_clamp_i64_i32(smax);
+                int64_t sx = (int64_t)scroll_x;
+                if (sx < 0) sx = 0;
+                if (sx > smax) sx = smax;
+                vp.dst_rect.left = 0;
+                vp.dst_rect.right = rs_clamp_i64_i32(avail_w);
+                vp.src_rect.left = rs_clamp_i64_i32(sx);
+                vp.src_rect.right = rs_clamp_i64_i32(sx + vis_gw);
+            }
+            if (phys_h <= avail_h) {
+                int64_t t = top_i + (avail_h - phys_h) / 2;
+                vp.dst_rect.top = rs_clamp_i64_i32(t);
+                vp.dst_rect.bottom = rs_clamp_i64_i32(t + phys_h);
+                vp.src_rect.top = 0;
+                vp.src_rect.bottom = (int32_t)gh;
+                vp.scroll_max_y = 0;
+            } else {
+                int64_t vis_gh = (avail_h * 96 + (int64_t)dpi / 2) / (int64_t)dpi;
+                if (vis_gh < 1) vis_gh = 1;
+                if (vis_gh > gh) vis_gh = gh;
+                int64_t smax = gh - vis_gh;
+                vp.scroll_max_y = rs_clamp_i64_i32(smax);
+                int64_t sy = (int64_t)scroll_y;
+                if (sy < 0) sy = 0;
+                if (sy > smax) sy = smax;
+                vp.dst_rect.top = rs_clamp_i64_i32(top_i);
+                vp.dst_rect.bottom = rs_clamp_i64_i32(top_i + avail_h);
+                vp.src_rect.top = rs_clamp_i64_i32(sy);
+                vp.src_rect.bottom = rs_clamp_i64_i32(sy + vis_gh);
+            }
+            vp.integer_scale = ((dpi % 96u) == 0u) ? (int32_t)(dpi / 96u) : 1;
+            vp.crisp_nearest = ((dpi % 96u) == 0u);
+            return vp;
+        }
+        if (gw <= avail_w) {
+            int64_t l = (avail_w - gw) / 2;
+            vp.dst_rect.left = rs_clamp_i64_i32(l);
+            vp.dst_rect.right = rs_clamp_i64_i32(l + gw);
+            vp.src_rect.left = 0;
+            vp.src_rect.right = (int32_t)gw;
+            vp.scroll_max_x = 0;
+        } else {
+            int64_t smax = gw - avail_w;
+            vp.scroll_max_x = rs_clamp_i64_i32(smax);
+            int64_t sx = (int64_t)scroll_x;
+            if (sx < 0) sx = 0;
+            if (sx > smax) sx = smax;
+            vp.dst_rect.left = 0;
+            vp.dst_rect.right = (int32_t)avail_w;
+            vp.src_rect.left = rs_clamp_i64_i32(sx);
+            vp.src_rect.right = rs_clamp_i64_i32(sx + avail_w);
+        }
+        if (gh <= avail_h) {
+            int64_t t = top_i + (avail_h - gh) / 2;
+            vp.dst_rect.top = rs_clamp_i64_i32(t);
+            vp.dst_rect.bottom = rs_clamp_i64_i32(t + gh);
+            vp.src_rect.top = 0;
+            vp.src_rect.bottom = (int32_t)gh;
+            vp.scroll_max_y = 0;
+        } else {
+            int64_t smax = gh - avail_h;
+            vp.scroll_max_y = rs_clamp_i64_i32(smax);
+            int64_t sy = (int64_t)scroll_y;
+            if (sy < 0) sy = 0;
+            if (sy > smax) sy = smax;
+            vp.dst_rect.top = rs_clamp_i64_i32(top_i);
+            vp.dst_rect.bottom = rs_clamp_i64_i32(top_i + avail_h);
+            vp.src_rect.top = rs_clamp_i64_i32(sy);
+            vp.src_rect.bottom = rs_clamp_i64_i32(sy + avail_h);
+        }
+        vp.integer_scale = 1;
+        vp.crisp_nearest = false;
+        return vp;
+
+    case RS_SCALE_STRETCH:
+        vp.dst_rect = (rs_rect_i32_t){ 0, rs_clamp_i64_i32(top_i), (int32_t)avail_w, rs_clamp_i64_i32(top_i + avail_h) };
+        vp.src_rect = (rs_rect_i32_t){ 0, 0, (int32_t)gw, (int32_t)gh };
+        return vp;
+
+    case RS_SCALE_INTEGER: {
+        int64_t sx = avail_w / gw;
+        int64_t sy = avail_h / gh;
+        int64_t s = (sx < sy) ? sx : sy;
+        if (s >= 1) {
+            int64_t dw = gw * s;
+            int64_t dh = gh * s;
+            int64_t l = (avail_w - dw) / 2;
+            int64_t t = top_i + (avail_h - dh) / 2;
+            vp.dst_rect = (rs_rect_i32_t){
+                rs_clamp_i64_i32(l), rs_clamp_i64_i32(t),
+                rs_clamp_i64_i32(l + dw), rs_clamp_i64_i32(t + dh)
+            };
+            vp.src_rect = (rs_rect_i32_t){ 0, 0, (int32_t)gw, (int32_t)gh };
+            vp.integer_scale = rs_clamp_i64_i32(s);
+            vp.crisp_nearest = (s >= 2);
+            return vp;
+        }
+        vp.dst_rect = rs_compute_fit_rect(client_w, client_h, guest_w, guest_h, top_inset);
+        vp.src_rect = (rs_rect_i32_t){ 0, 0, (int32_t)gw, (int32_t)gh };
+        return vp;
+    }
+
+    case RS_SCALE_FIT:
+    case RS_SCALE_AUTO_RESIZE:
+    default:
+        vp.dst_rect = rs_compute_fit_rect(client_w, client_h, guest_w, guest_h, top_inset);
+        vp.src_rect = (rs_rect_i32_t){ 0, 0, (int32_t)gw, (int32_t)gh };
+        return vp;
+    }
 }
 
 rs_viewport_layout_t rs_compute_viewport_layout(
@@ -403,89 +656,10 @@ rs_viewport_layout_t rs_compute_viewport_layout(
     int32_t top_inset,
     int32_t scroll_x,
     int32_t scroll_y) {
-    rs_viewport_layout_t vp = { 0 };
-    if (top_inset < 0) top_inset = 0;
-    int32_t avail_w = client_w;
-    int32_t avail_h = client_h - top_inset;
-    if (avail_w <= 0 || avail_h <= 0 || guest_w == 0u || guest_h == 0u) {
-        return vp;
-    }
-
-    int32_t gw = (guest_w > (uint32_t)INT32_MAX) ? INT32_MAX : (int32_t)guest_w;
-    int32_t gh = (guest_h > (uint32_t)INT32_MAX) ? INT32_MAX : (int32_t)guest_h;
-
-    switch (mode) {
-    case RS_SCALE_ONE_TO_ONE:
-        if (gw <= avail_w) {
-            int32_t l = (avail_w - gw) / 2;
-            vp.dst_rect.left = l;
-            vp.dst_rect.right = l + gw;
-            vp.src_rect.left = 0;
-            vp.src_rect.right = gw;
-            vp.scroll_max_x = 0;
-        } else {
-            vp.scroll_max_x = gw - avail_w;
-            int32_t sx = scroll_x;
-            if (sx < 0) sx = 0;
-            if (sx > vp.scroll_max_x) sx = vp.scroll_max_x;
-            vp.dst_rect.left = 0;
-            vp.dst_rect.right = avail_w;
-            vp.src_rect.left = sx;
-            vp.src_rect.right = sx + avail_w;
-        }
-        if (gh <= avail_h) {
-            int32_t t = top_inset + (avail_h - gh) / 2;
-            vp.dst_rect.top = t;
-            vp.dst_rect.bottom = t + gh;
-            vp.src_rect.top = 0;
-            vp.src_rect.bottom = gh;
-            vp.scroll_max_y = 0;
-        } else {
-            vp.scroll_max_y = gh - avail_h;
-            int32_t sy = scroll_y;
-            if (sy < 0) sy = 0;
-            if (sy > vp.scroll_max_y) sy = vp.scroll_max_y;
-            vp.dst_rect.top = top_inset;
-            vp.dst_rect.bottom = top_inset + avail_h;
-            vp.src_rect.top = sy;
-            vp.src_rect.bottom = sy + avail_h;
-        }
-        vp.integer_scale = 1;
-        vp.crisp_nearest = false;
-        return vp;
-
-    case RS_SCALE_STRETCH:
-        vp.dst_rect = (rs_rect_i32_t){ 0, top_inset, avail_w, top_inset + avail_h };
-        vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
-        return vp;
-
-    case RS_SCALE_INTEGER: {
-        int32_t sx = avail_w / gw;
-        int32_t sy = avail_h / gh;
-        int32_t s = (sx < sy) ? sx : sy;
-        if (s >= 1) {
-            int32_t dw = gw * s;
-            int32_t dh = gh * s;
-            int32_t l = (avail_w - dw) / 2;
-            int32_t t = top_inset + (avail_h - dh) / 2;
-            vp.dst_rect = (rs_rect_i32_t){ l, t, l + dw, t + dh };
-            vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
-            vp.integer_scale = s;
-            vp.crisp_nearest = (s >= 2);
-            return vp;
-        }
-        vp.dst_rect = rs_compute_fit_rect(client_w, client_h, guest_w, guest_h, top_inset);
-        vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
-        return vp;
-    }
-
-    case RS_SCALE_FIT:
-    case RS_SCALE_AUTO_RESIZE:
-    default:
-        vp.dst_rect = rs_compute_fit_rect(client_w, client_h, guest_w, guest_h, top_inset);
-        vp.src_rect = (rs_rect_i32_t){ 0, 0, gw, gh };
-        return vp;
-    }
+    return rs_compute_viewport_layout_dpi(
+        mode, RS_HIDPI_SYNC_GUEST_NATIVE,
+        client_w, client_h, guest_w, guest_h,
+        top_inset, scroll_x, scroll_y, 96u);
 }
 
 bool rs_map_client_to_guest_viewport(
@@ -500,10 +674,10 @@ bool rs_map_client_to_guest_viewport(
         guest_w == 0u || guest_h == 0u) {
         return false;
     }
-    int32_t dst_w = vp->dst_rect.right - vp->dst_rect.left;
-    int32_t dst_h = vp->dst_rect.bottom - vp->dst_rect.top;
-    int32_t src_w = vp->src_rect.right - vp->src_rect.left;
-    int32_t src_h = vp->src_rect.bottom - vp->src_rect.top;
+    int64_t dst_w = (int64_t)vp->dst_rect.right - (int64_t)vp->dst_rect.left;
+    int64_t dst_h = (int64_t)vp->dst_rect.bottom - (int64_t)vp->dst_rect.top;
+    int64_t src_w = (int64_t)vp->src_rect.right - (int64_t)vp->src_rect.left;
+    int64_t src_h = (int64_t)vp->src_rect.bottom - (int64_t)vp->src_rect.top;
     if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) {
         return false;
     }
@@ -511,10 +685,10 @@ bool rs_map_client_to_guest_viewport(
         cy < vp->dst_rect.top || cy >= vp->dst_rect.bottom) {
         return false;
     }
-    int64_t gx = (int64_t)vp->src_rect.left +
-                 (((int64_t)(cx - vp->dst_rect.left) * (int64_t)src_w) / (int64_t)dst_w);
-    int64_t gy = (int64_t)vp->src_rect.top +
-                 (((int64_t)(cy - vp->dst_rect.top) * (int64_t)src_h) / (int64_t)dst_h);
+    int64_t dx = (int64_t)cx - (int64_t)vp->dst_rect.left;
+    int64_t dy = (int64_t)cy - (int64_t)vp->dst_rect.top;
+    int64_t gx = (int64_t)vp->src_rect.left + (int64_t)(((uint64_t)dx * (uint64_t)src_w) / (uint64_t)dst_w);
+    int64_t gy = (int64_t)vp->src_rect.top + (int64_t)(((uint64_t)dy * (uint64_t)src_h) / (uint64_t)dst_h);
     if (gx < 0) gx = 0;
     if (gy < 0) gy = 0;
     if (gx >= (int64_t)guest_w) gx = (int64_t)guest_w - 1;

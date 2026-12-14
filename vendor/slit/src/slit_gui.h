@@ -23,7 +23,9 @@ enum { SLIT_GUI_RADIO, SLIT_GUI_CHOICE, SLIT_GUI_TAB };                       /*
 enum { SLIT_GUI_NORMAL, SLIT_GUI_MUTED, SLIT_GUI_HEADING, SLIT_GUI_ERROR, SLIT_GUI_KEY,
        SLIT_GUI_BOLD = 0x10 };                                                /* style */
 enum { SLIT_GUI_DISABLED = 1, SLIT_GUI_DEFAULT = 2, SLIT_GUI_CANCEL = 4,      /* box flags */
-       SLIT_GUI_MULTILINE = 8, SLIT_GUI_SWATCH = 16 };
+       SLIT_GUI_MULTILINE = 8, SLIT_GUI_SWATCH = 16,
+       SLIT_GUI_ALIGN_LEFT = 32, SLIT_GUI_ALIGN_CENTER = 64, SLIT_GUI_ALIGN_RIGHT = 128,
+       SLIT_GUI_EDIT_INLINE = 256, SLIT_GUI_EDIT_NOWRAP = 512, SLIT_GUI_EDIT_DOCKED = 1024 };
 
 typedef struct slit_gui_box {
     int id, index;                  /* identity across rebuilds; plain text may leave both 0 */
@@ -48,7 +50,10 @@ typedef struct slit_gui_event {
 } slit_gui_event;
 
 enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, SLIT_GUI_TOUCH = 8,
-       SLIT_GUI_QUIT_ON_CLOSE = 16 };
+       SLIT_GUI_QUIT_ON_CLOSE = 16, SLIT_GUI_NO_WRAP = 32, SLIT_GUI_FOCUSABLE = 64,
+       SLIT_GUI_TIGHT = 128, SLIT_GUI_HIDDEN = 256, SLIT_GUI_INLINE_EDIT = 512,
+       SLIT_GUI_DOCKED_EDIT = 1024 };
+typedef enum { SLIT_GUI_THEME_SYSTEM, SLIT_GUI_THEME_LIGHT, SLIT_GUI_THEME_DARK } slit_gui_theme;
 typedef struct slit_gui_desc {
     slit_gui_kind kind;
     const wchar_t *title;
@@ -68,7 +73,7 @@ typedef struct slit_gui_desc {
 slit_gui_status slit_gui_attach(HWND hwnd, const slit_gui_desc *d, slit_gui_win **out); /* bind to caller HWND (GWLP_USERDATA untouched) */
 bool            slit_gui_handle_msg(slit_gui_win *w, HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT *out);
 slit_gui_status slit_gui_detach(slit_gui_win *w);
-slit_gui_status slit_gui_create(const slit_gui_desc *d, slit_gui_win **out);   /* convenience wrapper: PANEL shown; POPUP/OVERLAY hidden */
+slit_gui_status slit_gui_create(const slit_gui_desc *d, slit_gui_win **out);   /* convenience wrapper: PANEL/CHILD shown unless HIDDEN; POPUP/OVERLAY hidden */
 
 /* Symmetric 4-role syntactic sugar over slit_gui_create. */
 static inline slit_gui_status slit_gui_create_panel(
@@ -131,9 +136,11 @@ bool            slit_gui_visible(const slit_gui_win *w);
 slit_gui_status slit_gui_close(slit_gui_win *w);       /* on_close runs; w is gone after */
 slit_gui_status slit_gui_invalidate(slit_gui_win *w);  /* state changed elsewhere: describe again */
 slit_gui_status slit_gui_set_status(slit_gui_win *w, const wchar_t *text);   /* the idle edit line */
+slit_gui_status slit_gui_set_theme(slit_gui_win *w, slit_gui_theme theme);   /* system, light or dark */
 slit_gui_status slit_gui_edit_open(slit_gui_win *w, int id, int index);      /* as a click on it */
 HWND slit_gui_hwnd(const slit_gui_win *w);
 int  slit_gui_px(const slit_gui_win *w, int dip);      /* the one DIP conversion (D11) */
+bool slit_gui_box_rect(const slit_gui_win *w, int id, int index, RECT *out_rect); /* client px; false if hidden/absent */
 
 /* ---- inside describe ---- */
 slit_gui_status slit_gui_put(slit_gui_win *w, const slit_gui_box *b);   /* copies b and its text */

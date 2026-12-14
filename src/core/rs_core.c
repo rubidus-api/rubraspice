@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "rs_core.h"
-#include "rs_codec.h"
 
 #include <limits.h>
 
 proven_u8str_view_t rs_version_string(void) {
-    return PROVEN_LIT("0.1.0-dev");
+    return PROVEN_LIT("0.1.0");
 }
 
 proven_err_t rs_surface_validate(
@@ -50,22 +49,4 @@ proven_err_t rs_surface_validate(
         *out_total_bytes = total_bytes;
     }
     return PROVEN_OK;
-}
-
-rs_codec_backend_t rs_codec_preferred_backend(rs_codec_id_t codec) {
-    switch (codec) {
-    case RS_CODEC_JPEG:
-    case RS_CODEC_MJPEG:
-        return RS_CODEC_BACKEND_WIN_WIC;
-    case RS_CODEC_H264:
-    case RS_CODEC_VP8:
-    case RS_CODEC_VP9:
-        return RS_CODEC_BACKEND_WIN_MF;
-    case RS_CODEC_RAW:
-    case RS_CODEC_QUIC:
-    case RS_CODEC_LZ:
-    case RS_CODEC_GLZ:
-    default:
-        return RS_CODEC_BACKEND_BUILTIN_SW;
-    }
 }

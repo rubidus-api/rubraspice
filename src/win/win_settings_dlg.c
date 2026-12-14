@@ -3,13 +3,14 @@
 
 #include "win_settings_dlg.h"
 #include "win_modal.h"
+#include "win_resources.h"
 
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum {
-    RS_SET_IDI_APP        = 1,
     ID_SET_CHK_TLS        = 6001,
     ID_SET_CMB_COMP       = 6002,
     ID_SET_CMB_SCALE      = 6003,
@@ -25,29 +26,56 @@ enum {
     ID_SET_CHK_LOG_OPEN   = 6013,
     ID_SET_CHK_LOG_VERB   = 6014,
     ID_SET_CMB_DL_POL     = 6015,
+    ID_SET_CMB_HIDPI      = 6016,
+    ID_SET_CHK_AUDIO_PB      = 6017,
+    ID_SET_CHK_AUDIO_REC     = 6018,
+    ID_SET_CHK_WEBDAV        = 6019,
+    ID_SET_CHK_WEBDAV_RO     = 6020,
+    ID_SET_EDT_WEBDAV_DIR    = 6021,
+    ID_SET_BTN_WEBDAV_BROWSE = 6022,
+    ID_SET_CHK_SMARTCARD     = 6023,
 };
 
 typedef struct {
     HWND                 hwnd;
     rs_global_settings_t *settings;
+    HFONT                font;
     bool                 accepted;
     bool                 done;
 
     HWND chk_tls;
+    HWND lbl_comp;
     HWND cmb_comp;
+    HWND lbl_scale;
     HWND cmb_scale;
+    HWND lbl_hidpi;
+    HWND cmb_hidpi;
     HWND chk_force;
     HWND edt_fw;
+    HWND lbl_x;
     HWND edt_fh;
     HWND chk_pin;
     HWND chk_auto_cap;
     HWND chk_cap_conn;
+    HWND lbl_clip;
     HWND cmb_clip;
     HWND chk_xfer;
+    HWND lbl_dlp;
     HWND cmb_dl_pol;
+    HWND lbl_dl;
     HWND edt_dl;
+    HWND chk_audio_pb;
+    HWND chk_audio_rec;
+    HWND chk_webdav;
+    HWND chk_webdav_ro;
+    HWND lbl_webdav_dir;
+    HWND edt_webdav_dir;
+    HWND btn_webdav_browse;
+    HWND chk_smartcard;
     HWND chk_log_open;
     HWND chk_log_verb;
+    HWND btn_ok;
+    HWND btn_cancel;
 } rs_settings_dlg_state_t;
 
 static const struct {
@@ -84,17 +112,89 @@ static const wchar_t *const k_dl_policy_items[] = {
     L"Auto-save to Downloads folder",
 };
 
+static const wchar_t *const k_hidpi_items[] = {
+    L"Logical DIPs (Sync Host DPI)",
+    L"Guest native pixels (Guest handles HiDPI)",
+    L"Client UI only (Unscaled, ignore DPI move)",
+};
+
 _Static_assert(sizeof(k_scale_items) / sizeof(k_scale_items[0]) == RS_SCALE_MODE_COUNT,
                "k_scale_items must match RS_SCALE_MODE_COUNT");
 _Static_assert(sizeof(k_clip_items) / sizeof(k_clip_items[0]) == RS_CLIP_MODE_COUNT,
                "k_clip_items must match RS_CLIP_MODE_COUNT");
 _Static_assert(sizeof(k_dl_policy_items) / sizeof(k_dl_policy_items[0]) == RS_DL_POLICY_COUNT,
                "k_dl_policy_items must match RS_DL_POLICY_COUNT");
+_Static_assert(sizeof(k_hidpi_items) / sizeof(k_hidpi_items[0]) == RS_HIDPI_SYNC_COUNT,
+               "k_hidpi_items must match RS_HIDPI_SYNC_COUNT");
 
 static void rs_sync_force_edits_enabled(rs_settings_dlg_state_t *st) {
     BOOL en = (SendMessageW(st->chk_force, BM_GETCHECK, 0, 0) == BST_CHECKED) ? TRUE : FALSE;
     EnableWindow(st->edt_fw, en);
     EnableWindow(st->edt_fh, en);
+}
+
+static void rs_sync_webdav_enabled(rs_settings_dlg_state_t *st) {
+    BOOL en = (SendMessageW(st->chk_webdav, BM_GETCHECK, 0, 0) == BST_CHECKED) ? TRUE : FALSE;
+    EnableWindow(st->chk_webdav_ro, en);
+    EnableWindow(st->edt_webdav_dir, en);
+    EnableWindow(st->btn_webdav_browse, en);
+}
+
+static void rs_settings_apply_layout(rs_settings_dlg_state_t *st, int dpi) {
+    if (st == nullptr) return;
+    HFONT new_font = rs_win_create_ui_font_pt(dpi, 10, false);
+    HFONT f = (new_font != nullptr) ? new_font : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+    const struct { HWND h; int x; int y; int w; int hgt; } items[] = {
+        { st->chk_tls,      16,  14, 464,  24 },
+        { st->lbl_comp,     16,  50, 205,  22 },
+        { st->cmb_comp,    228,  46, 252, 180 },
+        { st->lbl_scale,    16,  84, 205,  22 },
+        { st->cmb_scale,   228,  80, 252, 180 },
+        { st->lbl_hidpi,    16, 118, 205,  22 },
+        { st->cmb_hidpi,   228, 114, 252, 150 },
+        { st->chk_force,    16, 148, 256,  24 },
+        { st->edt_fw,      280, 148,  86,  26 },
+        { st->lbl_x,       370, 151,  18,  22 },
+        { st->edt_fh,      392, 148,  88,  26 },
+        { st->chk_pin,      16, 184, 464,  24 },
+        { st->chk_auto_cap, 16, 212, 464,  24 },
+        { st->chk_cap_conn, 16, 240, 464,  24 },
+        { st->lbl_clip,     16, 276, 205,  22 },
+        { st->cmb_clip,    228, 272, 252, 150 },
+        { st->chk_xfer,     16, 308, 464,  24 },
+        { st->lbl_dlp,      16, 342, 205,  22 },
+        { st->cmb_dl_pol,  228, 338, 252, 140 },
+        { st->lbl_dl,       16, 376, 220,  22 },
+        { st->edt_dl,      242, 372, 238,  26 },
+        { st->chk_audio_pb,      16, 408, 224,  24 },
+        { st->chk_audio_rec,    248, 408, 232,  24 },
+        { st->chk_webdav,        16, 436, 238,  24 },
+        { st->chk_webdav_ro,    260, 436, 220,  24 },
+        { st->lbl_webdav_dir,    16, 469, 120,  22 },
+        { st->edt_webdav_dir,   140, 466, 300,  26 },
+        { st->btn_webdav_browse,446, 466,  34,  26 },
+        { st->chk_smartcard,     16, 500, 464,  24 },
+        { st->chk_log_open,      16, 528, 250,  24 },
+        { st->chk_log_verb,     272, 528, 208,  24 },
+        { st->btn_ok,           280, 564,  96,  32 },
+        { st->btn_cancel,       384, 564,  96,  32 },
+    };
+    for (size_t i = 0u; i < sizeof(items) / sizeof(items[0]); ++i) {
+        if (items[i].h != nullptr) {
+            MoveWindow(items[i].h,
+                rs_win_scale_px(items[i].x, dpi),
+                rs_win_scale_px(items[i].y, dpi),
+                rs_win_scale_px(items[i].w, dpi),
+                rs_win_scale_px(items[i].hgt, dpi),
+                TRUE);
+            SendMessageW(items[i].h, WM_SETFONT, (WPARAM)f, TRUE);
+        }
+    }
+    if (st->font != nullptr) {
+        DeleteObject(st->font);
+    }
+    st->font = new_font;
 }
 
 static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -112,6 +212,26 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
             rs_sync_force_edits_enabled(st);
             return 0;
         }
+        if (LOWORD(wp) == ID_SET_CHK_WEBDAV) {
+            rs_sync_webdav_enabled(st);
+            return 0;
+        }
+        if (LOWORD(wp) == ID_SET_BTN_WEBDAV_BROWSE) {
+            BROWSEINFOW bi = {
+                .hwndOwner = hwnd,
+                .lpszTitle = L"Select folder to share over SPICE WebDAV",
+                .ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            };
+            PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+            if (pidl != nullptr) {
+                wchar_t picked[MAX_PATH] = { 0 };
+                if (SHGetPathFromIDListW(pidl, picked)) {
+                    SetWindowTextW(st->edt_webdav_dir, picked);
+                }
+                CoTaskMemFree(pidl);
+            }
+            return 0;
+        }
         if (LOWORD(wp) == IDOK) {
             rs_global_settings_t out = *st->settings;
             out.default_tls = (SendMessageW(st->chk_tls, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -124,14 +244,17 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
             if (si >= 0 && si < RS_SCALE_MODE_COUNT) {
                 out.scale_mode = (rs_scale_mode_t)si;
             }
+            LRESULT hi = SendMessageW(st->cmb_hidpi, CB_GETCURSEL, 0, 0);
+            if (hi >= 0 && hi < RS_HIDPI_SYNC_COUNT) {
+                out.hidpi_sync = (rs_hidpi_sync_t)hi;
+            }
             out.force_resolution = (SendMessageW(st->chk_force, BM_GETCHECK, 0, 0) == BST_CHECKED);
             wchar_t wb[16] = { 0 }, hb[16] = { 0 };
             GetWindowTextW(st->edt_fw, wb, 16);
             GetWindowTextW(st->edt_fh, hb, 16);
-            unsigned long pw = wcstoul(wb, nullptr, 10);
-            unsigned long ph = wcstoul(hb, nullptr, 10);
-            if (pw > 0ul) out.forced_width = (uint32_t)pw;
-            if (ph > 0ul) out.forced_height = (uint32_t)ph;
+            uint32_t pw = 0u, ph = 0u;
+            if (rs_win_parse_u32_strict(wb, 1u, 65535u, &pw)) out.forced_width = pw;
+            if (rs_win_parse_u32_strict(hb, 1u, 65535u, &ph)) out.forced_height = ph;
 
             out.toolbar_pinned = (SendMessageW(st->chk_pin, BM_GETCHECK, 0, 0) == BST_CHECKED);
             out.auto_capture_fullscreen = (SendMessageW(st->chk_auto_cap, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -142,15 +265,49 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
                 out.clipboard_mode = (rs_clipboard_mode_t)li;
             }
             out.file_xfer_enabled = (SendMessageW(st->chk_xfer, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            LRESULT dpi = SendMessageW(st->cmb_dl_pol, CB_GETCURSEL, 0, 0);
-            if (dpi >= 0 && dpi < RS_DL_POLICY_COUNT) {
-                out.download_policy = (rs_download_policy_t)dpi;
+            LRESULT dlpi = SendMessageW(st->cmb_dl_pol, CB_GETCURSEL, 0, 0);
+            if (dlpi >= 0 && dlpi < RS_DL_POLICY_COUNT) {
+                out.download_policy = (rs_download_policy_t)dlpi;
             }
             wchar_t dlw[260] = { 0 };
             GetWindowTextW(st->edt_dl, dlw, 260);
-            (void)WideCharToMultiByte(CP_UTF8, 0, dlw, -1, out.download_dir, sizeof(out.download_dir), nullptr, nullptr);
-            out.download_dir[sizeof(out.download_dir) - 1u] = '\0';
+            if (dlw[0] == L'\0') {
+                out.download_dir[0] = '\0';
+            } else {
+                int dl_n = WideCharToMultiByte(
+                    CP_UTF8, 0, dlw, -1, out.download_dir, (int)sizeof(out.download_dir), nullptr, nullptr);
+                if (dl_n <= 0) {
+                    MessageBoxW(
+                        hwnd,
+                        L"Download directory path is too long (UTF-8 limit is 259 bytes).",
+                        L"RubraSpice Settings",
+                        MB_OK | MB_ICONWARNING);
+                    return 0;
+                }
+            }
 
+            out.audio_playback_enabled = (SendMessageW(st->chk_audio_pb, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            out.audio_record_enabled = (SendMessageW(st->chk_audio_rec, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            out.webdav_enabled = (SendMessageW(st->chk_webdav, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            out.webdav_readonly = (SendMessageW(st->chk_webdav_ro, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            wchar_t wdw[260] = { 0 };
+            GetWindowTextW(st->edt_webdav_dir, wdw, 260);
+            if (wdw[0] == L'\0') {
+                out.webdav_share_dir[0] = '\0';
+            } else {
+                int wd_n = WideCharToMultiByte(
+                    CP_UTF8, 0, wdw, -1, out.webdav_share_dir,
+                    (int)sizeof(out.webdav_share_dir), nullptr, nullptr);
+                if (wd_n <= 0) {
+                    MessageBoxW(
+                        hwnd,
+                        L"WebDAV share folder path is too long (UTF-8 limit is 259 bytes).",
+                        L"RubraSpice Settings",
+                        MB_OK | MB_ICONWARNING);
+                    return 0;
+                }
+            }
+            out.smartcard_enabled = (SendMessageW(st->chk_smartcard, BM_GETCHECK, 0, 0) == BST_CHECKED);
             out.log_auto_open_on_error = (SendMessageW(st->chk_log_open, BM_GETCHECK, 0, 0) == BST_CHECKED);
             out.log_verbose = (SendMessageW(st->chk_log_verb, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
@@ -166,6 +323,22 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
             return 0;
         }
         break;
+
+    case WM_DPICHANGED:
+        if (st != nullptr) {
+            int new_dpi = HIWORD(wp);
+            const RECT *r = (const RECT *)lp;
+            if (r != nullptr) {
+                SetWindowPos(
+                    hwnd, nullptr,
+                    r->left, r->top,
+                    r->right - r->left, r->bottom - r->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            rs_settings_apply_layout(st, new_dpi);
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
 
     case WM_CLOSE:
         if (st != nullptr) {
@@ -213,7 +386,13 @@ bool rs_win_settings_dialog(
     }
 
     rs_settings_dlg_state_t st = { .settings = inout_settings };
-    int w = 470, h = 506;
+    static const DWORD k_style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    static const DWORD k_ex_style = WS_EX_DLGMODALFRAME;
+    int odpi = rs_win_get_dpi(owner != nullptr ? owner : GetDesktopWindow());
+    int w = 0, h = 0;
+    rs_win_adjust_window_size(
+        rs_win_scale_px(496, odpi), rs_win_scale_px(610, odpi),
+        k_style, k_ex_style, odpi, &w, &h);
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     RECT or = { 0 };
     if (owner != nullptr && GetWindowRect(owner, &or)) {
@@ -222,159 +401,199 @@ bool rs_win_settings_dialog(
     }
 
     HWND dlg = CreateWindowExW(
-        WS_EX_DLGMODALFRAME, k_cls, L"RubraSpice \u2014 Global Settings",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        k_ex_style, k_cls, L"RubraSpice \u2014 Global Settings",
+        k_style,
         x, y, w, h, owner, nullptr, hinst, &st);
     if (dlg == nullptr) return false;
     st.hwnd = dlg;
 
-    HICON big = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(RS_SET_IDI_APP), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED);
-    HICON sm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(RS_SET_IDI_APP), IMAGE_ICON,
-                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED);
-    if (big != nullptr) SendMessageW(dlg, WM_SETICON, ICON_BIG, (LPARAM)big);
-    if (sm != nullptr) SendMessageW(dlg, WM_SETICON, ICON_SMALL, (LPARAM)sm);
+    rs_win_apply_window_icon(dlg, hinst);
 
-    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    int ycur = 14;
+    int dpi = rs_win_get_dpi(dlg);
+    if (dpi != odpi) {
+        rs_win_adjust_window_size(
+            rs_win_scale_px(496, dpi), rs_win_scale_px(610, dpi),
+            k_style, k_ex_style, dpi, &w, &h);
+        if (owner != nullptr && GetWindowRect(owner, &or)) {
+            x = or.left + ((or.right - or.left) - w) / 2;
+            y = or.top + ((or.bottom - or.top) - h) / 2;
+            SetWindowPos(dlg, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            SetWindowPos(dlg, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
 
     st.chk_tls = CreateWindowExW(0, L"BUTTON", L"Default new profiles to Verified TLS",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 420, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_TLS, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_TLS, hinst, nullptr);
     SendMessageW(st.chk_tls, BM_SETCHECK, inout_settings->default_tls ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 30;
 
-    HWND lcomp = CreateWindowExW(0, L"STATIC", L"Preferred image compression:", WS_CHILD | WS_VISIBLE,
-        16, ycur + 4, 185, 20, dlg, nullptr, hinst, nullptr);
+    st.lbl_comp = CreateWindowExW(0, L"STATIC", L"Preferred image compression:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     st.cmb_comp = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        208, ycur, 236, 180, dlg, (HMENU)(INT_PTR)ID_SET_CMB_COMP, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CMB_COMP, hinst, nullptr);
     int sel_comp = 0;
     for (size_t i = 0u; i < sizeof(k_comp_items) / sizeof(k_comp_items[0]); ++i) {
         SendMessageW(st.cmb_comp, CB_ADDSTRING, 0, (LPARAM)k_comp_items[i].label);
         if (k_comp_items[i].val == inout_settings->preferred_compression) sel_comp = (int)i;
     }
     SendMessageW(st.cmb_comp, CB_SETCURSEL, (WPARAM)sel_comp, 0);
-    ycur += 32;
 
-    HWND lscale = CreateWindowExW(0, L"STATIC", L"Default display scaling:", WS_CHILD | WS_VISIBLE,
-        16, ycur + 4, 185, 20, dlg, nullptr, hinst, nullptr);
+    st.lbl_scale = CreateWindowExW(0, L"STATIC", L"Default display scaling:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     st.cmb_scale = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        208, ycur, 236, 160, dlg, (HMENU)(INT_PTR)ID_SET_CMB_SCALE, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CMB_SCALE, hinst, nullptr);
     for (size_t i = 0u; i < RS_SCALE_MODE_COUNT; ++i) {
         SendMessageW(st.cmb_scale, CB_ADDSTRING, 0, (LPARAM)k_scale_items[i]);
     }
     SendMessageW(st.cmb_scale, CB_SETCURSEL, (WPARAM)inout_settings->scale_mode, 0);
-    ycur += 32;
+
+    st.lbl_hidpi = CreateWindowExW(0, L"STATIC", L"Host <-> Guest HiDPI sync:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    st.cmb_hidpi = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CMB_HIDPI, hinst, nullptr);
+    for (size_t i = 0u; i < RS_HIDPI_SYNC_COUNT; ++i) {
+        SendMessageW(st.cmb_hidpi, CB_ADDSTRING, 0, (LPARAM)k_hidpi_items[i]);
+    }
+    rs_hidpi_sync_t cur_hs = ((unsigned)inout_settings->hidpi_sync < (unsigned)RS_HIDPI_SYNC_COUNT)
+        ? inout_settings->hidpi_sync : RS_HIDPI_SYNC_LOGICAL;
+    SendMessageW(st.cmb_hidpi, CB_SETCURSEL, (WPARAM)cur_hs, 0);
 
     st.chk_force = CreateWindowExW(0, L"BUTTON", L"Force guest resolution via vdagent:",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 240, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_FORCE_RES, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_FORCE_RES, hinst, nullptr);
     SendMessageW(st.chk_force, BM_SETCHECK, inout_settings->force_resolution ? BST_CHECKED : BST_UNCHECKED, 0);
     wchar_t fwb[16], fhb[16];
     _snwprintf(fwb, 16u, L"%u", (unsigned)inout_settings->forced_width);
     _snwprintf(fhb, 16u, L"%u", (unsigned)inout_settings->forced_height);
     st.edt_fw = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", fwb,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-        264, ycur, 72, 22, dlg, (HMENU)(INT_PTR)ID_SET_EDT_FORCE_W, hinst, nullptr);
-    HWND lx = CreateWindowExW(0, L"STATIC", L"x", WS_CHILD | WS_VISIBLE | SS_CENTER,
-        340, ycur + 3, 18, 20, dlg, nullptr, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_EDT_FORCE_W, hinst, nullptr);
+    st.lbl_x = CreateWindowExW(0, L"STATIC", L"x", WS_CHILD | WS_VISIBLE | SS_CENTER,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     st.edt_fh = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", fhb,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-        362, ycur, 72, 22, dlg, (HMENU)(INT_PTR)ID_SET_EDT_FORCE_H, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_EDT_FORCE_H, hinst, nullptr);
+    if (st.edt_fw != nullptr) SendMessageW(st.edt_fw, EM_LIMITTEXT, (WPARAM)5u, 0);
+    if (st.edt_fh != nullptr) SendMessageW(st.edt_fh, EM_LIMITTEXT, (WPARAM)5u, 0);
     rs_sync_force_edits_enabled(&st);
-    ycur += 32;
 
     st.chk_pin = CreateWindowExW(0, L"BUTTON", L"Pin viewer toolbar by default",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 420, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_PIN_TB, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_PIN_TB, hinst, nullptr);
     SendMessageW(st.chk_pin, BM_SETCHECK, inout_settings->toolbar_pinned ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 26;
 
     st.chk_auto_cap = CreateWindowExW(0, L"BUTTON", L"Auto-enable Input Capture in Fullscreen",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 420, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_AUTO_CAP, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_AUTO_CAP, hinst, nullptr);
     SendMessageW(st.chk_auto_cap, BM_SETCHECK, inout_settings->auto_capture_fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 26;
 
     st.chk_cap_conn = CreateWindowExW(0, L"BUTTON", L"Enable Input Capture automatically on connect",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 420, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_CAP_CONN, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_CAP_CONN, hinst, nullptr);
     SendMessageW(st.chk_cap_conn, BM_SETCHECK, inout_settings->capture_on_connect ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 32;
 
-    HWND lclip = CreateWindowExW(0, L"STATIC", L"Clipboard sharing (vdagent):", WS_CHILD | WS_VISIBLE,
-        16, ycur + 4, 185, 20, dlg, nullptr, hinst, nullptr);
+    st.lbl_clip = CreateWindowExW(0, L"STATIC", L"Clipboard sharing (vdagent):", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     st.cmb_clip = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        208, ycur, 236, 140, dlg, (HMENU)(INT_PTR)ID_SET_CMB_CLIP, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CMB_CLIP, hinst, nullptr);
     for (size_t i = 0u; i < RS_CLIP_MODE_COUNT; ++i) {
         SendMessageW(st.cmb_clip, CB_ADDSTRING, 0, (LPARAM)k_clip_items[i]);
     }
     SendMessageW(st.cmb_clip, CB_SETCURSEL, (WPARAM)inout_settings->clipboard_mode, 0);
-    ycur += 32;
 
     st.chk_xfer = CreateWindowExW(0, L"BUTTON", L"Enable vdagent file upload / download",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 420, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_XFER, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_XFER, hinst, nullptr);
     SendMessageW(st.chk_xfer, BM_SETCHECK, inout_settings->file_xfer_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 28;
 
-    HWND ldlp = CreateWindowExW(0, L"STATIC", L"Guest -> Host download policy:", WS_CHILD | WS_VISIBLE,
-        16, ycur + 4, 185, 20, dlg, nullptr, hinst, nullptr);
+    st.lbl_dlp = CreateWindowExW(0, L"STATIC", L"Guest -> Host download policy:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     st.cmb_dl_pol = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        208, ycur, 236, 120, dlg, (HMENU)(INT_PTR)ID_SET_CMB_DL_POL, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CMB_DL_POL, hinst, nullptr);
     for (size_t i = 0u; i < RS_DL_POLICY_COUNT; ++i) {
         SendMessageW(st.cmb_dl_pol, CB_ADDSTRING, 0, (LPARAM)k_dl_policy_items[i]);
     }
     SendMessageW(st.cmb_dl_pol, CB_SETCURSEL, (WPARAM)inout_settings->download_policy, 0);
-    ycur += 32;
 
-    HWND ldl = CreateWindowExW(0, L"STATIC", L"Download dir (blank=exe/downloads):", WS_CHILD | WS_VISIBLE,
-        16, ycur + 4, 210, 20, dlg, nullptr, hinst, nullptr);
+    st.lbl_dl = CreateWindowExW(0, L"STATIC", L"Download dir (blank=exe/downloads):", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     wchar_t dlw[260] = { 0 };
     if (inout_settings->download_dir[0] != '\0') {
         (void)MultiByteToWideChar(CP_UTF8, 0, inout_settings->download_dir, -1, dlw, 260);
     }
     st.edt_dl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", dlw,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-        228, ycur, 216, 22, dlg, (HMENU)(INT_PTR)ID_SET_EDT_DL_DIR, hinst, nullptr);
-    ycur += 32;
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_EDT_DL_DIR, hinst, nullptr);
 
-    st.chk_log_open = CreateWindowExW(0, L"BUTTON", L"Auto-open Log window on connection error",
+    st.chk_audio_pb = CreateWindowExW(0, L"BUTTON", L"Audio Playback (WASAPI)",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 420, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_LOG_OPEN, hinst, nullptr);
-    SendMessageW(st.chk_log_open, BM_SETCHECK, inout_settings->log_auto_open_on_error ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 26;
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_AUDIO_PB, hinst, nullptr);
+    SendMessageW(st.chk_audio_pb, BM_SETCHECK, inout_settings->audio_playback_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 
-    st.chk_log_verb = CreateWindowExW(0, L"BUTTON", L"Verbose diagnostic logging",
+    st.chk_audio_rec = CreateWindowExW(0, L"BUTTON", L"Mic Recording (WASAPI)",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 420, 22, dlg, (HMENU)(INT_PTR)ID_SET_CHK_LOG_VERB, hinst, nullptr);
-    SendMessageW(st.chk_log_verb, BM_SETCHECK, inout_settings->log_verbose ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 38;
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_AUDIO_REC, hinst, nullptr);
+    SendMessageW(st.chk_audio_rec, BM_SETCHECK, inout_settings->audio_record_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 
-    HWND okb = CreateWindowExW(0, L"BUTTON", L"Save",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        266, ycur, 86, 28, dlg, (HMENU)(INT_PTR)IDOK, hinst, nullptr);
-    HWND cnb = CreateWindowExW(0, L"BUTTON", L"Cancel",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        358, ycur, 86, 28, dlg, (HMENU)(INT_PTR)IDCANCEL, hinst, nullptr);
+    st.chk_webdav = CreateWindowExW(0, L"BUTTON", L"Enable WebDAV folder sharing",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_WEBDAV, hinst, nullptr);
+    SendMessageW(st.chk_webdav, BM_SETCHECK, inout_settings->webdav_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 
-    HWND ctrls[] = {
-        st.chk_tls, lcomp, st.cmb_comp, lscale, st.cmb_scale,
-        st.chk_force, st.edt_fw, lx, st.edt_fh, st.chk_pin,
-        st.chk_auto_cap, st.chk_cap_conn, lclip, st.cmb_clip,
-        st.chk_xfer, ldlp, st.cmb_dl_pol, ldl, st.edt_dl, st.chk_log_open, st.chk_log_verb,
-        okb, cnb,
-    };
-    for (size_t i = 0u; i < sizeof(ctrls) / sizeof(ctrls[0]); ++i) {
-        if (ctrls[i] != nullptr) SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)font, FALSE);
+    st.chk_webdav_ro = CreateWindowExW(0, L"BUTTON", L"Read-only share",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_WEBDAV_RO, hinst, nullptr);
+    SendMessageW(st.chk_webdav_ro, BM_SETCHECK, inout_settings->webdav_readonly ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    st.lbl_webdav_dir = CreateWindowExW(0, L"STATIC", L"Shared folder:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    wchar_t wdw[260] = { 0 };
+    if (inout_settings->webdav_share_dir[0] != '\0') {
+        (void)MultiByteToWideChar(CP_UTF8, 0, inout_settings->webdav_share_dir, -1, wdw, 260);
     }
+    st.edt_webdav_dir = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wdw,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_EDT_WEBDAV_DIR, hinst, nullptr);
+    st.btn_webdav_browse = CreateWindowExW(0, L"BUTTON", L"...",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_BTN_WEBDAV_BROWSE, hinst, nullptr);
+    rs_sync_webdav_enabled(&st);
 
+    st.chk_smartcard = CreateWindowExW(0, L"BUTTON", L"Enable Smartcard redirection (PC/SC)",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_SMARTCARD, hinst, nullptr);
+    SendMessageW(st.chk_smartcard, BM_SETCHECK, inout_settings->smartcard_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    st.chk_log_open = CreateWindowExW(0, L"BUTTON", L"Auto-open Log on error",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_LOG_OPEN, hinst, nullptr);
+    SendMessageW(st.chk_log_open, BM_SETCHECK, inout_settings->log_auto_open_on_error ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    st.chk_log_verb = CreateWindowExW(0, L"BUTTON", L"Verbose logging",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_SET_CHK_LOG_VERB, hinst, nullptr);
+    SendMessageW(st.chk_log_verb, BM_SETCHECK, inout_settings->log_verbose ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    st.btn_ok = CreateWindowExW(0, L"BUTTON", L"Save",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)IDOK, hinst, nullptr);
+    st.btn_cancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)IDCANCEL, hinst, nullptr);
+
+    rs_settings_apply_layout(&st, dpi);
     SetFocus(st.chk_tls);
     rs_win_modal_run(dlg, owner, &st.done);
+    if (st.font != nullptr) {
+        DeleteObject(st.font);
+        st.font = nullptr;
+    }
     return st.accepted;
 }
 

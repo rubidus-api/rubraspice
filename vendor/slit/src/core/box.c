@@ -19,7 +19,7 @@ const slit__look slit__look_dark = { {
     [SLIT__C_SELECT] = RGB_(74, 64, 99), [SLIT__C_DANGER] = RGB_(240, 122, 140), [SLIT__C_RING] = RGB_(212, 136, 59) } };
 
 static const wchar_t *const glyphs[2][SLIT__G_COUNT] = {
-    { L"[x]", L"[ ]", L"(*)", L"( )", L"< ", L" >", L"#", L"-", L"^", L"v" },
+    { L"\x25A0", L"\x25A1", L"\x25CF", L"\x25CB", L"< ", L" >", L"\x25A0", L"\x25A1", L"^", L"v" },
     { L"\x2611", L"\x2610", L"\x25C9", L"\x25CB", L"\x25C0 ", L" \x25B6", L"\x25A0", L"\x25A1", L"\x25B2", L"\x25BC" },
 };
 const wchar_t *slit__glyph(int unicode, int g) {
@@ -72,9 +72,7 @@ int slit__box_label(const slit__box *b, int unicode, wchar_t *o, int cap) {
         break;
     case SLIT__B_RANGE: {
         int full = slit__range_full(b->value, b->min, b->max);
-        if (!unicode) add(&w, L"[", 1);
         for (int k = 0; k < 10; k++) add(&w, slit__glyph(unicode, k < full ? SLIT__G_FULL : SLIT__G_EMPTY), 1);
-        if (!unicode) add(&w, L"]", 1);
         add(&w, L" ", 1); add_int(&w, b->value);
         goto done;
     }
@@ -108,8 +106,15 @@ slit__paint slit__box_paint(const slit__box *b, unsigned state, const slit__look
         if (b->flags & SLIT__BF_DEFAULT) { p.fill = k->c[SLIT__C_ACCENT]; p.fg = k->c[SLIT__C_ON_ACCENT]; }
     }
     if (b->behaviour == SLIT__B_EDIT) { p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; }
+    if (b->behaviour == SLIT__B_PICK && b->form == SLIT__PICK_CHOICE) { p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; }
     if (b->behaviour == SLIT__B_PICK && b->form == SLIT__PICK_TAB && b->value) {
         p.has_fill = 1; p.fill = k->c[SLIT__C_SELECT]; p.font = SLIT__FONT_BOLD;
+    }
+    if ((state & SLIT__ST_HOVER) && !(state & SLIT__ST_PRESSED) && !(b->flags & (SLIT__BF_DISABLED | SLIT__BF_RGB))) {
+        if (!p.has_fill) { p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; }
+        else if (b->behaviour == SLIT__B_EDIT || (b->behaviour == SLIT__B_PICK && b->form == SLIT__PICK_CHOICE))
+            p.fill = k->c[SLIT__C_BG3];
+        else if (b->behaviour == SLIT__B_PRESS && !(b->flags & SLIT__BF_DEFAULT)) p.fill = k->c[SLIT__C_SELECT];
     }
     if (state & SLIT__ST_PRESSED) { p.has_fill = 1; p.fill = k->c[SLIT__C_SELECT]; p.fg = k->c[SLIT__C_FG]; }
     if (b->flags & SLIT__BF_RGB) { p.has_fill = 1; p.fill = b->rgb; p.fg = slit__text_on(b->rgb); }

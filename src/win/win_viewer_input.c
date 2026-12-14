@@ -1,0 +1,210 @@
+/* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+
+#include "win_ui_internal.h"
+
+static rs_viewer_win_t *g_hook_viewer = nullptr;
+
+static LRESULT CALLBACK rs_ll_kbd_proc(int code, WPARAM wp, LPARAM lp) {
+    rs_viewer_win_t *vw = g_hook_viewer;
+    if (code == HC_ACTION && vw != nullptr && !vw->disconnecting &&
+        (vw->captured || vw->fullscreen) &&
+        GetForegroundWindow() == vw->hwnd) {
+        const KBDLLHOOKSTRUCT *kb = (const KBDLLHOOKSTRUCT *)lp;
+        if (kb != nullptr && (kb->flags & LLKHF_INJECTED) == 0u) {
+            bool is_down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+            bool is_up = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
+            if (is_down || is_up) {
+                switch (kb->vkCode) {
+                case VK_LCONTROL: vw->hook_lctrl = is_down; break;
+                case VK_RCONTROL: vw->hook_rctrl = is_down; break;
+                case VK_LMENU:    vw->hook_lalt = is_down; break;
+                case VK_RMENU:    vw->hook_ralt = is_down; break;
+                default: break;
+                }
+                bool ctrl = vw->hook_lctrl || vw->hook_rctrl;
+                bool alt = vw->hook_lalt || vw->hook_ralt;
+                if (is_down && ctrl && alt) {
+                    if (kb->vkCode == VK_F12) {
+                        vw->suppressed_hotkey_vk = VK_F12;
+                        PostMessageW(vw->hwnd, WM_APP_TOGGLE_CAPTURE, 0, 0);
+                        return 1;
+                    }
+                    if (kb->vkCode == VK_RETURN) {
+                        vw->suppressed_hotkey_vk = VK_RETURN;
+                        PostMessageW(vw->hwnd, WM_APP_TOGGLE_FULLSCREEN, 0, 0);
+                        return 1;
+                    }
+                    if (kb->vkCode == VK_END || kb->vkCode == VK_INSERT) {
+                        vw->suppressed_hotkey_vk = (uint32_t)kb->vkCode;
+                        PostMessageW(vw->hwnd, WM_APP_SEND_CAD, 0, 0);
+                        return 1;
+                    }
+                }
+                if (is_up && vw->suppressed_hotkey_vk != 0u &&
+                    kb->vkCode == vw->suppressed_hotkey_vk) {
+                    vw->suppressed_hotkey_vk = 0u;
+                    return 1;
+                }
+                if (vw->sess != nullptr) {
+                    uint32_t sc = rs_win_llhook_to_xt_scancode(
+                        (uint32_t)kb->vkCode,
+                        (uint32_t)kb->scanCode,
+                        (kb->flags & LLKHF_EXTENDED) != 0u);
+                    if (sc != 0u) {
+                        rs_win_input_cmd_t cmd = {
+                            .kind = is_down ? RS_INP_CMD_KEY_DOWN : RS_INP_CMD_KEY_UP,
+                            .u1 = sc,
+                        };
+                        rs_win_session_enqueue_input(vw->sess, &cmd);
+                    }
+                }
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void rs_viewer_clear_kbd_hook(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    if (vw->kbd_hook != nullptr) {
+        UnhookWindowsHookEx(vw->kbd_hook);
+        vw->kbd_hook = nullptr;
+    }
+    vw->hook_lctrl = false;
+    vw->hook_rctrl = false;
+    vw->hook_lalt = false;
+    vw->hook_ralt = false;
+    vw->suppressed_hotkey_vk = 0u;
+    if (g_hook_viewer == vw) g_hook_viewer = nullptr;
+}
+
+void rs_viewer_sync_kbd_hook(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    bool want = !vw->disconnecting && vw->hwnd != nullptr &&
+                (vw->captured || vw->fullscreen) &&
+                GetForegroundWindow() == vw->hwnd;
+    if (want && vw->kbd_hook == nullptr) {
+        vw->hook_lctrl = (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0;
+        vw->hook_rctrl = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0;
+        vw->hook_lalt = (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0;
+        vw->hook_ralt = (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
+        vw->suppressed_hotkey_vk = 0u;
+        g_hook_viewer = vw;
+        vw->kbd_hook = SetWindowsHookExW(WH_KEYBOARD_LL, rs_ll_kbd_proc, vw->app->hinst, 0u);
+        if (vw->kbd_hook == nullptr) {
+            g_hook_viewer = nullptr;
+        }
+    } else if (!want && vw->kbd_hook != nullptr) {
+        rs_viewer_clear_kbd_hook(vw);
+    }
+}
+
+void rs_viewer_send_ctrl_alt_del(rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->sess == nullptr) return;
+    rs_win_input_cmd_t rel = { .kind = RS_INP_CMD_RELEASE_ALL };
+    rs_win_session_enqueue_input(vw->sess, &rel);
+    rs_win_input_cmd_t cad = { .kind = RS_INP_CMD_CTRL_ALT_DEL };
+    rs_win_session_enqueue_input(vw->sess, &cad);
+}
+
+void rs_viewer_release_capture(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    if (vw->captured) {
+        vw->captured = false;
+        ClipCursor(nullptr);
+        ReleaseCapture();
+        if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+    }
+    rs_viewer_sync_kbd_hook(vw);
+    if (vw->sess != nullptr) {
+        rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_RELEASE_ALL };
+        rs_win_session_enqueue_input(vw->sess, &cmd);
+    }
+}
+
+void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable) {
+    if (vw == nullptr) return;
+    if (enable) {
+        RECT cr;
+        GetClientRect(vw->hwnd, &cr);
+        POINT tl = { cr.left, cr.top };
+        POINT br = { cr.right, cr.bottom };
+        ClientToScreen(vw->hwnd, &tl);
+        ClientToScreen(vw->hwnd, &br);
+        RECT sr = { tl.x, tl.y, br.x, br.y };
+        vw->captured = true;
+        vw->have_last_pt = false;
+        ClipCursor(&sr);
+        SetFocus(vw->hwnd);
+    } else if (vw->captured) {
+        rs_viewer_release_capture(vw);
+    }
+    rs_viewer_sync_kbd_hook(vw);
+    if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+}
+
+uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp) {
+    switch (msg) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP: return RS_SPICE_MOUSE_BUTTON_LEFT;
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP: return RS_SPICE_MOUSE_BUTTON_MIDDLE;
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP: return RS_SPICE_MOUSE_BUTTON_RIGHT;
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+        return (HIWORD(wp) == XBUTTON1) ? RS_SPICE_MOUSE_BUTTON_SIDE : RS_SPICE_MOUSE_BUTTON_EXTRA;
+    default:
+        return RS_SPICE_MOUSE_BUTTON_INVALID;
+    }
+}
+
+void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
+    if (vw->sess == nullptr) return;
+    int hover_band = rs_win_scale_px(6, rs_win_get_dpi(vw->hwnd));
+    if (!vw->tb_pinned && cy >= 0 && cy <= hover_band) {
+        if (!vw->tb_floating_vis) {
+            vw->tb_floating_vis = true;
+            rs_viewer_layout_toolbar(vw);
+            SetTimer(vw->hwnd, IDT_TB_AUTOHIDE, 150u, nullptr);
+        }
+    }
+
+    uint32_t gw = 0u, gh = 0u;
+    if (!rs_win_session_get_surface_size(vw->sess, &gw, &gh)) return;
+
+    if (rs_win_session_is_abs_mouse(vw->sess)) {
+        RECT cr;
+        GetClientRect(vw->hwnd, &cr);
+        rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cr.right, cr.bottom, gw, gh);
+        uint32_t gx = 0u, gy = 0u;
+        if (rs_map_client_to_guest_viewport(cx, cy, &vp, gw, gh, &gx, &gy)) {
+            rs_win_input_cmd_t cmd = {
+                .kind = RS_INP_CMD_MOUSE_POS,
+                .u1 = gx,
+                .u2 = gy,
+                .u8 = 0u,
+            };
+            rs_win_session_enqueue_input(vw->sess, &cmd);
+        }
+    } else if (vw->captured) {
+        if (vw->have_last_pt) {
+            int dx = cx - vw->last_pt.x;
+            int dy = cy - vw->last_pt.y;
+            if (dx != 0 || dy != 0) {
+                rs_win_input_cmd_t cmd = {
+                    .kind = RS_INP_CMD_MOUSE_MOTION,
+                    .dx = dx,
+                    .dy = dy,
+                };
+                rs_win_session_enqueue_input(vw->sess, &cmd);
+            }
+        }
+        vw->last_pt = (POINT){ cx, cy };
+        vw->have_last_pt = true;
+    }
+}
+
+#endif /* _WIN32 */

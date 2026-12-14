@@ -6,12 +6,12 @@ RubraSpice separates platform-independent C23 protocol logic from Win32 platform
 
 | Path | Role |
 |---|---|
-| `src/core/` | Portable ISO C23 SPICE core: RedLink, RSA-OAEP-SHA1, TLS/TCP framing & bandwidth meter (`rs_spice_conn`), Display state & pixmap cache (`rs_display`), Inputs/viewport scaling (`rs_inputs`), Cursor state (`rs_cursor`), INI profiles & global settings (`rs_profiles`, `rs_settings`), and `vdagent` framing (`rs_vdagent`). Contains zero `<windows.h>`. |
+| `src/core/` | Portable ISO C23 SPICE core: RedLink, RSA-OAEP-SHA1, TLS/TCP framing & bandwidth meter (`rs_spice_conn`), Display state & pixmap cache (`rs_display`), Inputs/viewport scaling (`rs_inputs`), Cursor state (`rs_cursor`), Audio/WebDAV/Smartcard/USBRedir codecs (`rs_audio`, `rs_webdav`, `rs_smartcard`, `rs_usbredir`), INI profiles & global settings (`rs_profiles`, `rs_settings`), and `vdagent` framing (`rs_vdagent`). Contains zero `<windows.h>`. |
 | `src/codec/` | Codec routing (`rs_codec.h`) and clean-room MIT software decoders (`rs_img_bitmap.c`, `rs_img_lz.c`, `rs_img_quic.c`). |
-| `src/win/` | Direct Win32/WinAPI frontend: WIC & dynamic Media Foundation decoders (`win_codec.c`), thread-per-channel + `vdagent` worker engine (`win_session.c`), **Messages & Log** (`win_log.c`), **Session Info** (`win_info.c`), **Res.** & **Settings** dialogs (`win_res_dlg.c`, `win_settings_dlg.c`), SlitGUI interface (`win_ui.c`), DPI entry (`win_main.c`). |
-| `vendor/proven/` | Vendored `proven_c_lib` `v0.136.0` (MIT): checked math, allocators, length-carried strings, deflate, crypto, sockets, and TLS. |
-| `vendor/slit/` | Vendored `slit_gui_lib` `v0.0.3` (`cbc1838`, MIT): lightweight text-span Win32 GDI UI engine (`SLIT_GUI_PANEL` and `SLIT_GUI_CHILD`). |
-| `tests/` | Unit tests, negative TLS verification tests, and optional live SPICE protocol checks (`--live-p1`, `--live-p2`, `--live-soak`). |
+| `src/win/` | Direct Win32/WinAPI Per-Monitor v2 frontend: WIC & dynamic MF decoders (`win_codec.c`), WASAPI + MF Opus audio (`win_audio.c`), secondary monitor viewers (`win_viewer_sub.c`), WebDAV jail (`win_webdav.c`), PC/SC Smartcard (`win_smartcard.c`), dynamic `UsbDkHelper.dll` loader & picker (`win_usbdk.c`, `win_usb_dlg.c`), worker engine (`win_session.c`), **Messages & Log** (`win_log.c`), **Session Info** (`win_info.c`), **Res.** & **Settings** dialogs (`win_res_dlg.c`, `win_settings_dlg.c`), SlitGUI UI (`win_ui.c`), DPI entry (`win_main.c`). |
+| `vendor/proven/` | Vendored `proven_c_lib` `v0.137.0` (`854be2fb`, MIT): checked math, allocators, counted strings (RFC-0077), split `io`/`fmt`/`float` modules (RFC-0076), deflate, crypto, sockets, and TLS. |
+| `vendor/slit/` | Vendored `slit_gui_lib` `v0.0.10` (`7f08620`, MIT): lightweight text-span Win32 GDI UI engine (`SLIT_GUI_PANEL`, `SLIT_GUI_CHILD`, `SLIT_GUI_TIGHT`, runtime theme API). |
+| `tests/` | 10 unit/adversarial test groups under ASan+UBSan (`test_core`, `test_p1..p4`, `test_audio`, `test_multimon`, `test_webdav_scard`, `test_usbredir`, `test_security`) plus optional live SPICE checks. |
 
 ## Thread-Per-Channel Session Model
 

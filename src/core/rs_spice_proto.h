@@ -48,6 +48,11 @@ typedef enum {
     RS_SPICE_CH_CURSOR = 4,
     RS_SPICE_CH_PLAYBACK = 5,
     RS_SPICE_CH_RECORD = 6,
+    RS_SPICE_CH_TUNNEL = 7,
+    RS_SPICE_CH_SMARTCARD = 8,
+    RS_SPICE_CH_USBREDIR = 9,
+    RS_SPICE_CH_PORT = 10,
+    RS_SPICE_CH_WEBDAV = 11,
 } rs_spice_channel_type_t;
 
 /* Common server -> client messages */
@@ -361,5 +366,100 @@ typedef struct {
     int32_t bottom;
     int32_t right;
 } rs_spice_rect_t;
+
+/* SPICE Audio data modes and formats */
+enum {
+    RS_SPICE_AUDIO_DATA_MODE_INVALID    = 0u,
+    RS_SPICE_AUDIO_DATA_MODE_RAW        = 1u,
+    RS_SPICE_AUDIO_DATA_MODE_CELT_0_5_1 = 2u,
+    RS_SPICE_AUDIO_DATA_MODE_OPUS       = 3u,
+};
+
+enum {
+    RS_SPICE_AUDIO_FMT_INVALID = 0u,
+    RS_SPICE_AUDIO_FMT_S16     = 1u,
+};
+
+/* Playback channel (ch 5) capabilities & messages */
+enum {
+    RS_SPICE_PLAYBACK_CAP_CELT_0_5_1 = 0u,
+    RS_SPICE_PLAYBACK_CAP_VOLUME     = 1u,
+    RS_SPICE_PLAYBACK_CAP_LATENCY    = 2u,
+    RS_SPICE_PLAYBACK_CAP_OPUS       = 3u,
+};
+
+enum {
+    RS_SPICE_MSG_PLAYBACK_DATA    = 101u,
+    RS_SPICE_MSG_PLAYBACK_MODE    = 102u,
+    RS_SPICE_MSG_PLAYBACK_START   = 103u,
+    RS_SPICE_MSG_PLAYBACK_STOP    = 104u,
+    RS_SPICE_MSG_PLAYBACK_VOLUME  = 105u,
+    RS_SPICE_MSG_PLAYBACK_MUTE    = 106u,
+    RS_SPICE_MSG_PLAYBACK_LATENCY = 107u,
+};
+
+/* Record channel (ch 6) capabilities & messages */
+enum {
+    RS_SPICE_RECORD_CAP_CELT_0_5_1 = 0u,
+    RS_SPICE_RECORD_CAP_VOLUME     = 1u,
+    RS_SPICE_RECORD_CAP_OPUS       = 2u,
+};
+
+enum {
+    RS_SPICE_MSG_RECORD_START  = 101u,
+    RS_SPICE_MSG_RECORD_STOP   = 102u,
+    RS_SPICE_MSG_RECORD_VOLUME = 103u,
+    RS_SPICE_MSG_RECORD_MUTE   = 104u,
+};
+
+enum {
+    RS_SPICE_MSGC_RECORD_DATA       = 101u,
+    RS_SPICE_MSGC_RECORD_MODE       = 102u,
+    RS_SPICE_MSGC_RECORD_START_MARK = 103u,
+};
+
+/* SpiceVMC / Port / WebDAV channels (ch 10, ch 11) */
+enum {
+    RS_SPICE_MSG_SPICEVMC_DATA             = 101u,
+    RS_SPICE_MSG_SPICEVMC_COMPRESSED_DATA  = 102u,
+    RS_SPICE_MSGC_SPICEVMC_DATA            = 101u,
+    RS_SPICE_MSGC_SPICEVMC_COMPRESSED_DATA = 102u,
+    RS_SPICE_MSG_PORT_INIT                 = 201u,
+    RS_SPICE_MSG_PORT_EVENT                = 202u,
+    RS_SPICE_MSGC_PORT_EVENT               = 201u,
+};
+
+enum {
+    RS_SPICE_PORT_EVENT_OPENED = 0u,
+    RS_SPICE_PORT_EVENT_CLOSED = 1u,
+    RS_SPICE_PORT_EVENT_BREAK  = 2u,
+};
+
+/* Smartcard channel (ch 8) & VSCARD protocol messages */
+enum {
+    RS_SPICE_MSG_SMARTCARD_DATA  = 101u,
+    RS_SPICE_MSGC_SMARTCARD_DATA = 101u,
+};
+
+typedef enum {
+    RS_VSC_INIT           = 1u,
+    RS_VSC_ERROR          = 2u,
+    RS_VSC_READER_ADD     = 3u,
+    RS_VSC_READER_REMOVE  = 4u,
+    RS_VSC_ATR            = 5u,
+    RS_VSC_CARD_REMOVE    = 6u,
+    RS_VSC_APDU           = 7u,
+    RS_VSC_FLUSH          = 8u,
+    RS_VSC_FLUSH_COMPLETE = 9u,
+} rs_vsc_msg_type_t;
+
+enum {
+    RS_VSC_ERR_SUCCESS       = 0u,
+    RS_VSC_ERR_GENERAL       = 1u,
+    RS_VSC_ERR_CANNOT_ADD    = 2u,
+    RS_VSC_ERR_CARD_INSERTED = 3u,
+};
+
+static constexpr uint32_t RS_VSC_UNDEFINED_READER_ID = 0xFFFFFFFFu;
 
 #endif /* RUBRASPICE_SPICE_PROTO_H */

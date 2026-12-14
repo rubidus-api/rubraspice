@@ -12,9 +12,11 @@ typedef enum {
     RS_CODEC_GLZ,
     RS_CODEC_JPEG,
     RS_CODEC_MJPEG,
+    RS_CODEC_LZ4,
     RS_CODEC_H264,
     RS_CODEC_VP8,
     RS_CODEC_VP9,
+    RS_CODEC_H265,
 } rs_codec_id_t;
 
 /**

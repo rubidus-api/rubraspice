@@ -44,6 +44,13 @@ typedef enum {
     RS_DL_POLICY_COUNT = 3,
 } rs_download_policy_t;
 
+typedef enum {
+    RS_HIDPI_SYNC_LOGICAL      = 0, /* Auto-Resize sends logical DIPs; 1:1 & cursor scale by host DPI */
+    RS_HIDPI_SYNC_GUEST_NATIVE = 1, /* Auto-Resize sends physical px; 1:1 & cursor stay 1:1 physical */
+    RS_HIDPI_SYNC_CLIENT_ONLY  = 2, /* Host UI scales; guest/viewport/cursor stay raw physical px & ignore DPI resize */
+    RS_HIDPI_SYNC_COUNT        = 3,
+} rs_hidpi_sync_t;
+
 typedef struct {
     bool                         default_tls;
     rs_spice_image_compression_t preferred_compression;
@@ -58,6 +65,13 @@ typedef struct {
     bool                         force_resolution;
     uint32_t                     forced_width;
     uint32_t                     forced_height;
+    rs_hidpi_sync_t              hidpi_sync;
+    bool                         audio_playback_enabled;
+    bool                         audio_record_enabled;
+    bool                         webdav_enabled;
+    bool                         webdav_readonly;
+    char                         webdav_share_dir[RS_PROFILE_CA_CAP];
+    bool                         smartcard_enabled;
     bool                         log_auto_open_on_error;
     bool                         log_verbose;
 } rs_global_settings_t;
@@ -76,6 +90,9 @@ rs_download_policy_t rs_download_policy_parse(proven_u8str_view_t v);
 
 const char *rs_compression_name(rs_spice_image_compression_t comp);
 rs_spice_image_compression_t rs_compression_parse(proven_u8str_view_t v);
+
+const char *rs_hidpi_sync_name(rs_hidpi_sync_t mode);
+rs_hidpi_sync_t rs_hidpi_sync_parse(proven_u8str_view_t v);
 
 proven_err_t rs_config_parse(
     rs_profile_list_t *profiles,

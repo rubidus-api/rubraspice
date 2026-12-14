@@ -17,7 +17,16 @@ enum {
     RS_VD_AGENT_MSG_HDR_SIZE   = 20u,
     RS_VD_AGENT_MAX_CHUNK_BODY = (RS_VD_AGENT_MAX_DATA_SIZE - RS_VD_AGENT_VDI_HDR_SIZE),
     RS_VD_AGENT_MAX_MSG_BYTES  = (16u * 1024u * 1024u),
+    RS_VD_AGENT_MAX_MONITORS   = 4u,
 };
+
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t depth;
+    int32_t  x;
+    int32_t  y;
+} rs_vdagent_mon_cfg_t;
 
 /* VDAgentMessage types */
 enum {
@@ -89,8 +98,6 @@ enum {
 };
 
 typedef struct {
-    proven_allocator_t alloc;
-    size_t             max_msg_bytes;
     uint8_t            hdr_buf[RS_VD_AGENT_MSG_HDR_SIZE];
     size_t             hdr_have;
     bool               in_msg;
@@ -99,6 +106,12 @@ typedef struct {
     uint32_t           cur_size;
     uint8_t           *cur_buf;
     size_t             cur_have;
+} rs_vdagent_rx_port_t;
+
+typedef struct {
+    proven_allocator_t   alloc;
+    size_t               max_msg_bytes;
+    rs_vdagent_rx_port_t ports[2]; /* 0: RS_VDP_CLIENT_PORT, 1: RS_VDP_SERVER_PORT */
 } rs_vdagent_rx_t;
 
 typedef proven_err_t (*rs_vdagent_msg_cb_t)(
@@ -156,6 +169,21 @@ void rs_vdagent_caps_set(uint32_t *caps, size_t cap_words, uint32_t bit);
     uint32_t *out_depth,
     int32_t *out_x,
     int32_t *out_y);
+
+[[nodiscard]] proven_err_t rs_vdagent_encode_monitors_config_multi(
+    const rs_vdagent_mon_cfg_t *mons,
+    size_t count,
+    uint32_t flags,
+    uint8_t *out,
+    size_t cap,
+    size_t *out_len);
+
+[[nodiscard]] proven_err_t rs_vdagent_parse_monitors_config_multi(
+    proven_mem_view_t payload,
+    rs_vdagent_mon_cfg_t *out_mons,
+    size_t cap,
+    size_t *out_count,
+    uint32_t *out_flags);
 
 [[nodiscard]] proven_err_t rs_vdagent_encode_clipboard_grab(
     bool has_selection,

@@ -17,6 +17,9 @@
 
 static const char *proven_dirs[] = {
     "vendor/proven/src/proven", "vendor/proven/platform",
+    "vendor/proven/io/src",
+    "vendor/proven/fmt/src",
+    "vendor/proven/float/src",
     "vendor/proven/crypto/src", "vendor/proven/crypto/platform",
     "vendor/proven/codec/src", "vendor/proven/codec/platform",
     "vendor/proven/net/src", "vendor/proven/net/platform",
@@ -24,6 +27,9 @@ static const char *proven_dirs[] = {
 
 static const char *include_dirs[] = {
     "-Ivendor/proven/include", "-Ivendor/proven/platform",
+    "-Ivendor/proven/io/include",
+    "-Ivendor/proven/fmt/include",
+    "-Ivendor/proven/float/include",
     "-Ivendor/proven/crypto/include", "-Ivendor/proven/crypto/platform",
     "-Ivendor/proven/codec/include", "-Ivendor/proven/codec/platform",
     "-Ivendor/proven/net/include", "-Ivendor/proven/net/platform",
@@ -229,7 +235,11 @@ static bool build(const Target *t, const char **test_exe_out) {
             return false;
         }
         const char *res_obj = temp_sprintf("%s/win/rubraspice_res.o", t->out);
-        const char *res_deps[] = { "src/win/rubraspice.rc", "src/win/rubraspice.ico" };
+        const char *res_deps[] = {
+            "src/win/rubraspice.rc",
+            "src/win/rubraspice.ico",
+            "src/win/rubraspice.manifest",
+        };
         int res_rebuild = nob_needs_rebuild(res_obj, res_deps, ARRAY_LEN(res_deps));
         if (res_rebuild < 0) return false;
         if (res_rebuild != 0) {

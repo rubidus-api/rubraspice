@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.1.0] - 2026-12-14
+
+### Added
+
+- SPICE Audio (`Playback` channel 5 and `Record` channel 6) in `rs_audio` and `win_audio`: WASAPI playback/capture with dynamic Media Foundation `MSOpusDecoder` MFT (19-byte RFC 7845 `OpusHead` `MF_MT_USER_DATA`) and raw PCM fallback.
+- Multi-Monitor support (up to 4 displays) across `rs_vdagent`, `rs_display`, `win_gdi.c`, `win_res_dlg.c`, and secondary viewer windows (`win_viewer_sub.c`) with unified input/focus routing and `MONITORS_CONFIG` layout negotiation.
+- Shared Folder WebDAV channel (`spice-webdavd` channel 11, `rs_webdav` / `win_webdav`): HTTP/1.1 Class 1/2 mux server enforcing path-traversal and reparse-point filesystem jails (`FILE_FLAG_OPEN_REPARSE_POINT`).
+- Smartcard PC/SC bridge (`Smartcard` channel 8, `rs_smartcard` / `win_smartcard`) via dynamically loaded `winscard.dll` (`LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`).
+- USB Redirection (`USBREDIR` channel 9, `rs_usbredir`, `win_usbdk`, `win_usb_dlg`): `usbredir` 1.x wire codec, retryable dynamic `UsbDkHelper.dll` loader (`daynix/UsbDk`, Apache-2.0, 0 extra link-time DLLs), and USB device picker dialog with a user-confirmed console helper (`cmd.exe /k winget install -e --id daynix.UsbDk`).
+- Per-Monitor DPI v2 support across the viewer and all dialogs (`WM_DPICHANGED`) plus 3-mode Host <-> Guest HiDPI sync (`hidpi_sync`: `logical`, `guest_native`, `client_only`).
+- Full GLZ compression decoding and `DISPLAY_MSG_LIST` batching (RFC-0002 Phases R2–R4), plus Linux ASan+UBSan suites `test_audio`, `test_multimon`, `test_webdav_scard`, and `test_usbredir` (10 test groups total).
+
+### Changed
+
+- Re-vendored `proven_c_lib` to `v0.137.0` (`854be2fb`) adopting RFC-0076 split modules (`io/`, `fmt/`, `float/`) and RFC-0077 counted strings without implicit NUL termination.
+- Re-vendored `slit_gui_lib` to `v0.0.10` (`7f08620`) with default in-place editing, `SLIT_GUI_TIGHT` / `slit_gui_box_rect`, native 1-row wheel scrolling, and runtime theme API.
+- Decomposed core, codec, and Win32 UI/session modules (RFC-0002 R3–R4) while keeping `rubraspice.exe` statically linked against only standard Windows OS DLLs.
+
+### Security & Fixed
+
+- Applied constant-time RSA-OAEP padding verification (`rs_rsa_oaep.c`), stricter QUIC/GLZ/Media Foundation stride bounds checks (`rs_codec`, `win_codec.c`), and fail-closed WebDAV/file-transfer jail guards.
+
 ## [0.0.5] - 2026-12-14
 
 ### Added

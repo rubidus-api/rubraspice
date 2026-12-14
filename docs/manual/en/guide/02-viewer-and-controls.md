@@ -15,11 +15,18 @@ A compact 8-control `slit_gui_lib` child toolbar sits at the top edge of the vie
 | **Key** | **Passthrough Input (`Ctrl+Alt+F12`)**: locks the pointer inside the viewer and forwards `Win`, `Alt+Tab`, `Alt+Esc`, `Alt+F4`, `PrintScreen`, and all guest keys via foreground `WH_KEYBOARD_LL`. Hover for full shortcut reference. |
 | **Clip.** | Live `vdagent` clipboard indicator and toggle (disabled/unchecked when guest `vdagent` is offline; active/paused when connected, with bidirectional/one-way direction configurable in **Settings**). |
 | **Disconnect** | Sends release-all for pressed keys/buttons, stops worker threads, closes all SPICE channels, and returns to the Connections panel. |
-| **Res.** | Opens **Display & Resolution** for scaling mode, forced guest resolution (`VD_AGENT_MONITORS_CONFIG` + presets), Fullscreen (`Ctrl+Alt+Enter`), **Ctrl+Alt+Del** (`Ctrl+Alt+End`), **Session Info**, **Messages & Log**, and **Global Settings**. |
+| **Res.** | Opens **Display & Resolution** for scaling mode, monitor selector (`1..4`), forced guest resolution (`VD_AGENT_MONITORS_CONFIG` + presets), Fullscreen (`Ctrl+Alt+Enter`), **Ctrl+Alt+Del** (`Ctrl+Alt+End`), **Session Info**, **Messages & Log**, **USB Devices...**, and **Global Settings**. |
 | **Up** | Opens the native Windows file picker (`GetOpenFileNameW`) to upload a file to the guest via `vdagent` (you can also drag-and-drop files onto the viewer). |
 | **Dn** | Opens the native Windows file browser rooted in your Downloads folder (`rubraspice.ini` `download_dir` or `<exe_dir>\downloads`). |
 
 Guest resolution is displayed in the viewer window title (`RubraSpice — <profile> (WxH)`), while diagnostics and transfer/error entries open in the separate **Messages & Log** window (`[YY-MM-DD HH:MM:SS]`). Live RX/TX bandwidth rates and codec/cache counters are in **Session Info**.
+
+## Multi-Monitor, Audio, Shared Folder, Smartcard, and USB
+
+- **Multi-Monitor**: Up to 4 guest display heads are supported (`win_viewer_sub.c`). Secondary displays open in Per-Monitor DPI v2 viewer windows and negotiate combined virtual desktop bounds via `MONITORS_CONFIG`.
+- **Audio (`Playback` / `Record`)**: Streams guest playback and microphone capture over WASAPI using Windows Media Foundation `MSOpusDecoder` (RFC 7845 `OpusHead`) or raw PCM fallback (toggleable in **Global Settings**).
+- **Shared Folder & Smartcard**: Shares the configured local directory read-write or read-only over SPICE `spice-webdavd` HTTP/1.1 (`shared_dir`) and bridges local PC/SC smartcard readers via Windows `winscard.dll`.
+- **USB Redirection & HiDPI Sync**: **Global Settings** lets you choose Host <-> Guest **HiDPI Sync** (`logical`, `guest_native`, `client_only`). **USB Devices...** lists attached USB devices via `UsbDkHelper.dll` and provides an **Install UsbDk...** terminal prompt when `UsbDk` is not yet installed.
 
 ## Keyboard, Mouse, and Cursor
 

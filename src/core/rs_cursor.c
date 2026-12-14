@@ -206,6 +206,9 @@ static proven_err_t rs_cursor_apply_spice_cursor(
     if (w == 0u || h == 0u || w > RS_CURSOR_MAX_DIM || h > RS_CURSOR_MAX_DIM) {
         return PROVEN_ERR_INVALID_FORMAT;
     }
+    if (hot_x >= w || hot_y >= h) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
     if (!proven_alloc_is_valid(st->alloc)) {
         return PROVEN_ERR_INVALID_ARG;
     }
@@ -296,25 +299,41 @@ proven_err_t rs_cursor_handle_msg(
     size_t sz = body.size;
 
     switch (msg_type) {
-    case RS_SPICE_MSG_CURSOR_INIT:
+    case RS_SPICE_MSG_CURSOR_INIT: {
         if (p == nullptr || sz < 11u) return PROVEN_ERR_INVALID_FORMAT;
-        st->x = (int16_t)rs_get_u16_le(p + 0);
-        st->y = (int16_t)rs_get_u16_le(p + 2);
-        st->trail_length = rs_get_u16_le(p + 4);
-        st->trail_frequency = rs_get_u16_le(p + 6);
-        st->visible = p[8] != 0u;
-        return rs_cursor_apply_spice_cursor(st, p + 9u, sz - 9u);
+        int16_t nx = (int16_t)rs_get_u16_le(p + 0);
+        int16_t ny = (int16_t)rs_get_u16_le(p + 2);
+        uint16_t ntl = rs_get_u16_le(p + 4);
+        uint16_t ntf = rs_get_u16_le(p + 6);
+        bool nvis = p[8] != 0u;
+        proven_err_t err = rs_cursor_apply_spice_cursor(st, p + 9u, sz - 9u);
+        if (proven_is_ok(err)) {
+            st->x = nx;
+            st->y = ny;
+            st->trail_length = ntl;
+            st->trail_frequency = ntf;
+            st->visible = nvis;
+        }
+        return err;
+    }
 
     case RS_SPICE_MSG_CURSOR_RESET:
         rs_cursor_reset(st);
         return PROVEN_OK;
 
-    case RS_SPICE_MSG_CURSOR_SET:
+    case RS_SPICE_MSG_CURSOR_SET: {
         if (p == nullptr || sz < 7u) return PROVEN_ERR_INVALID_FORMAT;
-        st->x = (int16_t)rs_get_u16_le(p + 0);
-        st->y = (int16_t)rs_get_u16_le(p + 2);
-        st->visible = p[4] != 0u;
-        return rs_cursor_apply_spice_cursor(st, p + 5u, sz - 5u);
+        int16_t nx = (int16_t)rs_get_u16_le(p + 0);
+        int16_t ny = (int16_t)rs_get_u16_le(p + 2);
+        bool nvis = p[4] != 0u;
+        proven_err_t err = rs_cursor_apply_spice_cursor(st, p + 5u, sz - 5u);
+        if (proven_is_ok(err)) {
+            st->x = nx;
+            st->y = ny;
+            st->visible = nvis;
+        }
+        return err;
+    }
 
     case RS_SPICE_MSG_CURSOR_MOVE:
         if (p == nullptr || sz < 4u) return PROVEN_ERR_INVALID_FORMAT;

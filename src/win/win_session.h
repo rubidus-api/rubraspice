@@ -12,19 +12,34 @@
 #include "rs_inputs.h"
 #include "rs_profiles.h"
 #include "rs_settings.h"
+#include "rs_vdagent.h"
+#include "win_usbdk.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 enum {
-    WM_APP_FRAME_READY    = (WM_APP + 1),
-    WM_APP_CURSOR_READY   = (WM_APP + 2),
-    WM_APP_SESSION_STATE  = (WM_APP + 3),
-    WM_APP_CLIPBOARD_DATA = (WM_APP + 4),
-    WM_APP_XFER_UPDATE    = (WM_APP + 5),
-    WM_APP_XFER_ASK       = (WM_APP + 6),
+    WM_APP_FRAME_READY      = (WM_APP + 1),
+    WM_APP_CURSOR_READY     = (WM_APP + 2),
+    WM_APP_SESSION_STATE    = (WM_APP + 3),
+    WM_APP_CLIPBOARD_DATA   = (WM_APP + 4),
+    WM_APP_XFER_UPDATE      = (WM_APP + 5),
+    WM_APP_XFER_ASK         = (WM_APP + 6),
+    WM_APP_MONITORS_CHANGED = (WM_APP + 7),
 };
+
+#define RS_WIN_MAX_MONITORS  4u
+#define RS_WIN_MAX_USB_SLOTS 4u
+
+typedef struct {
+    bool     active;
+    uint8_t  display_id; /* SPICE Inputs display_id */
+    uint32_t width;
+    uint32_t height;
+    int32_t  x;
+    int32_t  y;
+} rs_win_monitor_info_t;
 
 typedef enum {
     RS_SESS_CONNECTING   = 0,
@@ -80,12 +95,18 @@ typedef struct {
 
     uint32_t               guest_w;
     uint32_t               guest_h;
+    uint32_t               monitor_count;
+    uint32_t               max_monitors;
     bool                   abs_mouse;
 
     bool                   main_connected;
     bool                   disp_connected;
     bool                   cur_connected;
     bool                   inp_connected;
+    bool                   pb_connected;
+    bool                   rec_connected;
+    bool                   webdav_connected;
+    bool                   scard_connected;
     bool                   vdagent_connected;
     uint32_t               vdagent_peer_caps;
 
@@ -97,10 +118,35 @@ typedef struct {
     uint64_t               cur_tx_bytes;
     uint64_t               inp_rx_bytes;
     uint64_t               inp_tx_bytes;
+    uint64_t               pb_rx_bytes;
+    uint64_t               pb_tx_bytes;
+    uint64_t               rec_rx_bytes;
+    uint64_t               rec_tx_bytes;
+    uint64_t               webdav_rx_bytes;
+    uint64_t               webdav_tx_bytes;
+    uint64_t               scard_rx_bytes;
+    uint64_t               scard_tx_bytes;
+    uint32_t               webdav_reqs;
+    uint32_t               scard_readers;
+    uint32_t               usb_slot_count;
+    uint32_t               usb_attached_count;
+    uint64_t               usb_rx_bytes;
+    uint64_t               usb_tx_bytes;
     uint64_t               total_rx_bytes;
     uint64_t               total_tx_bytes;
     uint64_t               total_rx_msgs;
     uint64_t               total_tx_msgs;
+
+    bool                   pb_active;
+    uint16_t               pb_mode;
+    uint32_t               pb_freq;
+    uint32_t               pb_channels;
+    bool                   pb_muted;
+    bool                   rec_active;
+    uint16_t               rec_mode;
+    uint32_t               rec_freq;
+    uint32_t               rec_channels;
+    bool                   rec_muted;
 
     rs_display_stats_t     disp_stats;
     uint32_t               surface_count;
@@ -128,6 +174,10 @@ void rs_win_session_update_settings(rs_win_session_t *sess, const rs_global_sett
 void rs_win_session_enqueue_input(rs_win_session_t *sess, const rs_win_input_cmd_t *cmd);
 
 void rs_win_session_send_monitors_config(rs_win_session_t *sess, uint32_t width, uint32_t height);
+void rs_win_session_send_monitors_config_multi(
+    rs_win_session_t *sess,
+    const rs_vdagent_mon_cfg_t *mons,
+    size_t count);
 void rs_win_session_set_host_clipboard_utf8(rs_win_session_t *sess, const char *utf8, size_t len);
 bool rs_win_session_take_guest_clipboard_utf8(rs_win_session_t *sess, char **out_utf8, size_t *out_len);
 void rs_win_session_free_buf(rs_win_session_t *sess, void *ptr);
@@ -146,6 +196,18 @@ bool rs_win_session_paint_surface_ex(
     RECT dst_rect,
     bool crisp_nearest);
 bool rs_win_session_get_surface_size(rs_win_session_t *sess, uint32_t *out_w, uint32_t *out_h);
+uint32_t rs_win_session_get_monitor_count(rs_win_session_t *sess, uint32_t *out_max_monitors);
+bool rs_win_session_get_monitor_info(
+    rs_win_session_t *sess,
+    uint32_t mon_idx,
+    rs_win_monitor_info_t *out);
+bool rs_win_session_paint_monitor(
+    rs_win_session_t *sess,
+    uint32_t mon_idx,
+    HDC hdc,
+    RECT src_rect,
+    RECT dst_rect,
+    bool crisp_nearest);
 bool rs_win_session_has_frame(rs_win_session_t *sess);
 rs_win_session_phase_t rs_win_session_get_status(
     rs_win_session_t *sess,
@@ -156,9 +218,22 @@ bool rs_win_session_sync_cursor(
     rs_win_session_t *sess,
     uint64_t *inout_gen,
     HCURSOR *inout_cursor,
-    bool *out_visible);
+    bool *out_visible,
+    uint32_t scale_dpi);
 bool rs_win_session_is_abs_mouse(rs_win_session_t *sess);
 bool rs_win_session_is_vdagent_connected(rs_win_session_t *sess);
+
+uint32_t rs_win_session_get_usb_slot_count(rs_win_session_t *sess);
+bool rs_win_session_get_usb_slot_device(
+    rs_win_session_t *sess,
+    uint32_t slot_idx,
+    bool *out_attached,
+    rs_win_usb_dev_t *out_dev);
+bool rs_win_session_usb_attach(
+    rs_win_session_t *sess,
+    uint32_t slot_idx,
+    const rs_win_usb_dev_t *dev);
+bool rs_win_session_usb_detach(rs_win_session_t *sess, uint32_t slot_idx);
 
 #endif /* _WIN32 */
 

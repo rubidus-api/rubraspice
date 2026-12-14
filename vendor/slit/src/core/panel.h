@@ -24,17 +24,34 @@ typedef struct {
     slit__flow_metrics m;                   /* m.width is set by layout */
     int bar_w, arrow_h, min_thumb;          /* the scroll bar, px */
     int ring;                               /* the focus ring's width, px (fills, D10) */
+    int pad_x, pad_y;                       /* outer content margins, px */
     int edit_lines, multi_lines;            /* the edit area's height in lines; 0: none */
     int unicode;                            /* the glyph set */
+    int no_wrap;                            /* 1: leave lines unwrapped for horizontal scroll */
+    int tight;                              /* 1: pack boxes by gap without 4U tab-stop alignment */
+    int framed;                             /* 1: 1 px LINE frame around view (for POPUPs) */
+    int inline_edit;                        /* 1: force EDIT controls in place over their box */
+    int docked_edit;                        /* 1: dock EDIT controls in bottom bar unless EDIT_INLINE */
     const slit__look *look;
     const wchar_t *status; int status_len;  /* the idle edit line */
     /* state */
-    slit__rect view, content, edit_area;
+    slit__rect view, content, edit_area, edit_box;
+    slit__rect edit_hdr, edit_ok, edit_cancel, edit_grip;
+    slit__rect edit_user, edit_drag_start;
     slit__scrollbar sb; int has_bar;
+    slit__hscrollbar hsb; int has_hbar;
     int top, visible;
+    int scroll_x, content_w, view_w;
     int focus, fid, findex;                 /* the focused box (-1: none) and its identity */
     int editing, eid, eindex;               /* the box in the edit area (-1: none) */
-    int drag, drag_off;                     /* scrollbar thumb drag */
+    int edit_custom, edit_dock_h;           /* inline custom rect active; docked multiline height override */
+    int edit_drag_mode, edit_drag_x, edit_drag_y;
+    int edit_btn_hover, edit_btn_press;     /* 1: commit ok, 2: cancel */
+    int drag, drag_off;                     /* 1: v thumb, 2: h thumb, 3: range, 4: edit move, 5: edit resize */
+    int hover, hover_sb, hover_hsb;         /* hovered box (-1: none) and scrollbar hits */
+    int pressed, press_inside;              /* held box (-1: none) while pointer is down */
+    int press_sb, press_hsb;                /* held scrollbar arrow button */
+    int show_keys;                          /* 1 while Alt is held to reveal access keys */
 } slit__panel;
 
 /* Zeroes the state: no focus, no edit, top line 0. Call once before the first layout. */
@@ -52,16 +69,29 @@ void slit__panel_paint(const slit__panel *p, const slit__port *port);
  * the program must hear of it. The caller repaints after a consumed input. */
 int slit__panel_key(slit__panel *p, const slit__port *port, unsigned vk, unsigned mods, slit__event *e);
 int slit__panel_click(slit__panel *p, const slit__port *port, int x, int y, slit__event *e);
+int slit__panel_hover(slit__panel *p, int x, int y);
+int slit__panel_hover_leave(slit__panel *p);
+int slit__panel_down(slit__panel *p, const slit__port *port, int x, int y, slit__event *e);
+int slit__panel_move(slit__panel *p, const slit__port *port, int x, int y, slit__event *e);
+int slit__panel_up(slit__panel *p, const slit__port *port, int x, int y, slit__event *e);
+int slit__panel_cancel_press(slit__panel *p);
 int slit__panel_drag(slit__panel *p, int y);
+int slit__panel_hdrag(slit__panel *p, int x);
 void slit__panel_drag_end(slit__panel *p);
-int slit__panel_wheel(slit__panel *p, int notches);      /* + up; 3 lines a notch */
+int slit__panel_edit_cursor(const slit__panel *p, int x, int y); /* 0: arrow, 1: move, 2: WE, 3: NS, 4: NWSE */
+int slit__panel_wheel(slit__panel *p, int notches);      /* + up; up to 3 lines a notch (clamped to visible) */
+int slit__panel_hwheel(slit__panel *p, int notches);     /* + right */
+int slit__panel_alt(slit__panel *p, int on);
 
 /* The edit area (RFC-0002). Open on an EDIT box: L1 shows the native box with its text. While
  * it is open the native box sends Enter, Ctrl+Enter, Esc and Tab here (slit__panel_key does). */
 int slit__panel_edit_open(slit__panel *p, const slit__port *port, int box);
 int slit__panel_edit_end(slit__panel *p, const slit__port *port, int commit, slit__event *e);
 
-/* Scroll so box b's lines are visible. */
+/* Scroll so box b's lines and horizontal span are visible. */
 void slit__panel_reveal(slit__panel *p, int b);
+/* Computes box b's on-screen client rect (first fragment). Returns 1 if visible, 0 otherwise. */
+int slit__panel_box_rect(const slit__panel *p, int b, slit__rect *out);
+int slit__panel_find_box_rect(const slit__panel *p, int id, int index, slit__rect *out);
 
 #endif

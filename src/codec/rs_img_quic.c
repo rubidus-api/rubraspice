@@ -226,7 +226,7 @@ static void rs_quic_update_model(
 }
 
 static inline int rs_quic_u2s(uint8_t sym) {
-    return (int)((sym >> 1) ^ (uint8_t)(-(int)(sym & 1u)));
+    return (int)(int8_t)((sym >> 1) ^ (uint8_t)(-(int)(sym & 1u)));
 }
 
 static uint32_t rs_quic_decode_runlen(rs_quic_bs_t *bs) {
@@ -308,13 +308,21 @@ proven_err_t rs_decode_quic(
         return PROVEN_ERR_INVALID_ARG;
     }
 
-    size_t corr_row_bytes = (size_t)width * sizeof(int);
-    proven_result_mem_mut_t corr_mem = alloc.alloc_fn(alloc.ctx, corr_row_bytes * n_channels * 2u, 8u);
+    size_t corr_row_bytes = 0u;
+    size_t corr_ch_bytes = 0u;
+    size_t corr_total = 0u;
+    if (PROVEN_CKD_MUL(&corr_row_bytes, (size_t)width, sizeof(int)) ||
+        PROVEN_CKD_MUL(&corr_ch_bytes, corr_row_bytes, (size_t)n_channels) ||
+        PROVEN_CKD_MUL(&corr_total, corr_ch_bytes, 2u) ||
+        corr_total > (64u * 1024u * 1024u)) {
+        return PROVEN_ERR_OVERFLOW;
+    }
+    proven_result_mem_mut_t corr_mem = alloc.alloc_fn(alloc.ctx, corr_total, 8u);
     if (!proven_is_ok(corr_mem.err)) {
         return corr_mem.err;
     }
     int *corr_buf = (int *)corr_mem.value.ptr;
-    memset(corr_buf, 0, corr_row_bytes * n_channels * 2u);
+    memset(corr_buf, 0, corr_total);
 
     rs_quic_family_t fam;
     rs_quic_family_init(&fam);
@@ -363,6 +371,10 @@ proven_err_t rs_decode_quic(
                     if ((++chans[c].w_cnt & k_wait_masks[chans[c].wmidx]) == 0u) {
                         rs_quic_update_model(&fam, &chans[c], bkt, sym);
                     }
+                    if (bs.bits_consumed > bs.total_bits) {
+                        alloc.free_fn(alloc.ctx, corr_buf);
+                        return PROVEN_ERR_INVALID_FORMAT;
+                    }
                 }
                 if (n_channels == 1u) {
                     uint8_t v = cur_row[x * 4u + 0u];
@@ -380,6 +392,10 @@ proven_err_t rs_decode_quic(
                     memcmp(cur_row + (size_t)(x - 1u) * 4u, prev_row + (size_t)(x - 1u) * 4u, 4u) == 0 &&
                     rle_remain == 0u) {
                     rle_remain = rs_quic_decode_runlen(&bs);
+                    if (bs.bits_consumed > bs.total_bits) {
+                        alloc.free_fn(alloc.ctx, corr_buf);
+                        return PROVEN_ERR_INVALID_FORMAT;
+                    }
                     if (rle_remain > 0u) {
                         --rle_remain;
                         memcpy(cur_row + (size_t)x * 4u, cur_row + (size_t)(x - 1u) * 4u, 4u);
@@ -419,6 +435,10 @@ proven_err_t rs_decode_quic(
                     if ((++chans[c].w_cnt & k_wait_masks[chans[c].wmidx]) == 0u) {
                         rs_quic_update_model(&fam, &chans[c], bkt, sym);
                     }
+                    if (bs.bits_consumed > bs.total_bits) {
+                        alloc.free_fn(alloc.ctx, corr_buf);
+                        return PROVEN_ERR_INVALID_FORMAT;
+                    }
                 }
                 if (n_channels == 1u) {
                     uint8_t v = cur_row[x * 4u + 0u];
@@ -437,7 +457,7 @@ proven_err_t rs_decode_quic(
         }
         /* Swap prev_corr and cur_corr rows for next scanline */
         if (y + 1u < height) {
-            memcpy(prev_corr, cur_corr, corr_row_bytes * n_channels);
+            memcpy(prev_corr, cur_corr, corr_ch_bytes);
         }
     }
 

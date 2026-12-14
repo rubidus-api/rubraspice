@@ -4,9 +4,10 @@ RubraSpice는 `proven_c_lib`, `slit_gui_lib`, 직접적인 Win32/WinAPI만을 �
 
 ## 요구 사항
 
-- **운영체제**: Windows 10 또는 Windows 11 (x64).
+- **운영체제**: Windows 10 또는 Windows 11 (x64), 모든 창과 대화상자에서 Per-Monitor DPI v2 지원.
 - **네트워크**: 검증된 TLS 또는 SPICE 티켓 인증(`SPICE_COMMON_CAP_AUTH_SPICE`)으로 설정된 QEMU/KVM SPICE 서버.
-- **다운로드**: GitHub 릴리즈 페이지에서 단일 Windows x64 실행 파일(`rubraspice-0.0.5-win-x64.exe`)을 내려받아 바로 실행하세요. 압축 해제, 별도 설치 프로그램, 외부 DLL이 모두 필요 없습니다.
+- **USB 리디렉션(선택)**: Windows 호스트에 오픈소스 [`daynix/UsbDk`](https://github.com/daynix/UsbDk)(Apache-2.0) 드라이버 설치가 필요합니다. **USB Devices...** 창의 **Install UsbDk...** 버튼을 누르면 사용자 확인용 `cmd.exe` 터미널에서 `winget install -e --id daynix.UsbDk`를 실행할 수 있습니다.
+- **다운로드**: GitHub 릴리즈 페이지에서 단일 Windows x64 실행 파일(`rubraspice-0.1.0-win-x64.exe`)을 내려받아 바로 실행하세요. 압축 해제, 별도 설치 프로그램, 외부 DLL이 모두 필요 없습니다.
 
 ## 접속 목록 창
 

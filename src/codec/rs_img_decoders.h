@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 /* Bounded GLZ history entry for cross-image GLZ_RGB / ZLIB_GLZ_RGB back-references */
-#define RS_GLZ_HIST_SLOTS 64u
+#define RS_GLZ_HIST_SLOTS 256u
 
 typedef struct {
     uint64_t id;
@@ -60,6 +60,17 @@ const rs_glz_entry_t *rs_glz_dict_find(const rs_glz_dict_t *dict, uint64_t id);
     uint32_t expected_w,
     uint32_t expected_h,
     rs_glz_dict_t *glz_dict,
+    uint8_t *out_bgra,
+    size_t out_size);
+
+/**
+ * @brief Decode LZ_A8 alpha stream into the alpha bytes (offset +3, stride 4) of an existing BGRA surface.
+ */
+[[nodiscard]] proven_err_t rs_decode_lz_alpha(
+    proven_mem_view_t alpha_lz,
+    uint32_t expected_w,
+    uint32_t expected_h,
+    bool top_down,
     uint8_t *out_bgra,
     size_t out_size);
 

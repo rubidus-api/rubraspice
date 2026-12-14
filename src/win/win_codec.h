@@ -15,6 +15,8 @@ typedef struct rs_win_codec_ctx rs_win_codec_ctx_t;
 
 proven_err_t rs_win_codec_create(rs_win_codec_ctx_t **out_ctx);
 void rs_win_codec_destroy(rs_win_codec_ctx_t *ctx);
+void rs_win_codec_destroy_stream(void *ctx, uint32_t stream_id);
+void rs_win_codec_destroy_all_streams(void *ctx);
 
 proven_err_t rs_win_decode_jpeg(
     void *ctx,

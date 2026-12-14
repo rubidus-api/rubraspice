@@ -2,6 +2,8 @@
 #ifdef _WIN32
 
 #include "win_log.h"
+#include "win_modal.h"
+#include "win_resources.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -11,7 +13,6 @@
 
 enum {
     RS_LOG_BUF_CAP     = 131072u, /* 256 KiB of UTF-16 text */
-    RS_LOG_IDI_APP     = 1,
     RS_LOG_ID_EDIT     = 4001,
     RS_LOG_ID_COPY     = 4002,
     RS_LOG_ID_CLEAR    = 4003,
@@ -27,6 +28,7 @@ static HWND             g_log_edit = nullptr;
 static HWND             g_log_btn_copy = nullptr;
 static HWND             g_log_btn_clear = nullptr;
 static HFONT            g_log_mono_font = nullptr;
+static HFONT            g_log_ui_font = nullptr;
 static volatile LONG    g_log_sync_pending = 0;
 static bool             g_log_cls_reg = false;
 
@@ -257,9 +259,10 @@ static void rs_log_layout_children(HWND hwnd) {
     GetClientRect(hwnd, &cr);
     int cw = cr.right - cr.left;
     int ch = cr.bottom - cr.top;
-    const int margin = 8;
-    const int bar_h = 28;
-    const int btn_w = 88;
+    int dpi = rs_win_get_dpi(hwnd);
+    int margin = rs_win_scale_px(8, dpi);
+    int bar_h = rs_win_scale_px(28, dpi);
+    int btn_w = rs_win_scale_px(88, dpi);
 
     int edit_h = ch - margin * 3 - bar_h;
     if (edit_h < 40) edit_h = 40;
@@ -283,6 +286,33 @@ static LRESULT CALLBACK rs_log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_SIZE:
         rs_log_layout_children(hwnd);
         return 0;
+
+    case WM_DPICHANGED: {
+        int new_dpi = HIWORD(wp);
+        const RECT *sug = (const RECT *)lp;
+        if (sug != nullptr) {
+            SetWindowPos(
+                hwnd, nullptr,
+                sug->left, sug->top,
+                sug->right - sug->left, sug->bottom - sug->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        HFONT stock_gui = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        HFONT new_mono = rs_win_create_ui_font_pt(new_dpi, 10, true);
+        HFONT new_ui = rs_win_create_ui_font_pt(new_dpi, 10, false);
+        HFONT mono_f = (new_mono != nullptr) ? new_mono : stock_gui;
+        HFONT ui_f = (new_ui != nullptr) ? new_ui : stock_gui;
+        if (g_log_edit != nullptr) SendMessageW(g_log_edit, WM_SETFONT, (WPARAM)mono_f, TRUE);
+        if (g_log_btn_copy != nullptr) SendMessageW(g_log_btn_copy, WM_SETFONT, (WPARAM)ui_f, TRUE);
+        if (g_log_btn_clear != nullptr) SendMessageW(g_log_btn_clear, WM_SETFONT, (WPARAM)ui_f, TRUE);
+        if (g_log_mono_font != nullptr) DeleteObject(g_log_mono_font);
+        if (g_log_ui_font != nullptr) DeleteObject(g_log_ui_font);
+        g_log_mono_font = new_mono;
+        g_log_ui_font = new_ui;
+        rs_log_layout_children(hwnd);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
 
     case WM_APP_LOG_SYNC:
         rs_log_sync_edit_text();
@@ -322,6 +352,10 @@ static LRESULT CALLBACK rs_log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             DeleteObject(g_log_mono_font);
             g_log_mono_font = nullptr;
         }
+        if (g_log_ui_font != nullptr) {
+            DeleteObject(g_log_ui_font);
+            g_log_ui_font = nullptr;
+        }
         return 0;
 
     default:
@@ -331,18 +365,13 @@ static LRESULT CALLBACK rs_log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 }
 
 void rs_win_log_show(HINSTANCE hinst, HWND owner) {
+    if (hinst == nullptr) hinst = GetModuleHandleW(nullptr);
     rs_log_ensure_init();
     if (g_log_hwnd == nullptr || !IsWindow(g_log_hwnd)) {
         static const wchar_t k_cls[] = L"RubraSpiceLogWin";
         if (!g_log_cls_reg) {
-            HICON big = (HICON)LoadImageW(
-                hinst, MAKEINTRESOURCEW(RS_LOG_IDI_APP), IMAGE_ICON,
-                GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
-                LR_DEFAULTCOLOR | LR_SHARED);
-            HICON small = (HICON)LoadImageW(
-                hinst, MAKEINTRESOURCEW(RS_LOG_IDI_APP), IMAGE_ICON,
-                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
-                LR_DEFAULTCOLOR | LR_SHARED);
+            HICON big = rs_win_load_app_icon(hinst, false);
+            HICON small = rs_win_load_app_icon(hinst, true);
             WNDCLASSEXW wc = {
                 .cbSize = sizeof(wc),
                 .lpfnWndProc = rs_log_wndproc,
@@ -359,7 +388,10 @@ void rs_win_log_show(HINSTANCE hinst, HWND owner) {
             g_log_cls_reg = true;
         }
 
-        int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT, ww = 760, wh = 420;
+        int odpi = rs_win_get_dpi(owner != nullptr ? owner : GetDesktopWindow());
+        int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT;
+        int ww = rs_win_scale_px(760, odpi);
+        int wh = rs_win_scale_px(420, odpi);
         RECT wa = { 0 };
         if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
             int aw = wa.right - wa.left;
@@ -380,6 +412,7 @@ void rs_win_log_show(HINSTANCE hinst, HWND owner) {
         g_log_hwnd = new_hwnd;
         ReleaseSRWLockExclusive(&g_log_lock);
 
+        int dpi = rs_win_get_dpi(g_log_hwnd);
         g_log_edit = CreateWindowExW(
             WS_EX_CLIENTEDGE, L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
@@ -388,20 +421,17 @@ void rs_win_log_show(HINSTANCE hinst, HWND owner) {
             g_log_hwnd, (HMENU)(INT_PTR)RS_LOG_ID_EDIT, hinst, nullptr);
         if (g_log_edit != nullptr) {
             SendMessageW(g_log_edit, EM_SETLIMITTEXT, (WPARAM)0x7FFFFFFEu, 0);
-            HDC hdc = GetDC(g_log_hwnd);
-            int lf_h = -MulDiv(9, hdc != nullptr ? GetDeviceCaps(hdc, LOGPIXELSY) : 96, 72);
-            if (hdc != nullptr) ReleaseDC(g_log_hwnd, hdc);
-            g_log_mono_font = CreateFontW(
-                lf_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+            g_log_mono_font = rs_win_create_ui_font(dpi, true);
             HFONT use_font = (g_log_mono_font != nullptr)
                 ? g_log_mono_font
                 : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
             SendMessageW(g_log_edit, WM_SETFONT, (WPARAM)use_font, FALSE);
         }
 
-        HFONT ui_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        g_log_ui_font = rs_win_create_ui_font(dpi, false);
+        HFONT ui_font = (g_log_ui_font != nullptr)
+            ? g_log_ui_font
+            : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         g_log_btn_copy = CreateWindowExW(
             0, L"BUTTON", L"Copy All",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,

@@ -3,36 +3,54 @@
 
 #include "win_res_dlg.h"
 #include "win_modal.h"
+#include "win_resources.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 
 enum {
-    RS_RES_IDI_APP       = 1,
     ID_RES_CMB_SCALE     = 7001,
     ID_RES_CHK_FORCE     = 7002,
     ID_RES_CMB_PRESET    = 7003,
     ID_RES_EDT_W         = 7004,
     ID_RES_EDT_H         = 7005,
     ID_RES_CHK_FULL      = 7006,
+    ID_RES_CMB_HIDPI     = 7007,
+    ID_RES_CMB_MONITORS  = 7008,
     ID_RES_BTN_CAD       = 7010,
     ID_RES_BTN_INFO      = 7011,
     ID_RES_BTN_MESSAGES  = 7012,
     ID_RES_BTN_SETTINGS  = 7013,
+    ID_RES_BTN_USB       = 7014,
 };
 
 typedef struct {
     HWND                hwnd;
     rs_res_dlg_state_t *state;
+    HFONT               font;
     bool                accepted;
     bool                done;
 
+    HWND lbl_cur;
+    HWND lbl_scale;
     HWND cmb_scale;
+    HWND lbl_hidpi;
+    HWND cmb_hidpi;
+    HWND lbl_mon;
+    HWND cmb_mon;
     HWND chk_force;
     HWND cmb_preset;
     HWND edt_w;
+    HWND lbl_x;
     HWND edt_h;
     HWND chk_full;
+    HWND btn_cad;
+    HWND btn_info;
+    HWND btn_msg;
+    HWND btn_set;
+    HWND btn_usb;
+    HWND btn_ok;
+    HWND btn_cancel;
 } rs_res_dlg_ui_t;
 
 static const wchar_t *const k_res_scale_labels[] = {
@@ -42,6 +60,17 @@ static const wchar_t *const k_res_scale_labels[] = {
     L"Integer (1x/2x/3x)",
     L"Auto-Resize Guest",
 };
+
+static const wchar_t *const k_res_hidpi_labels[] = {
+    L"Logical DIPs (Sync Host DPI)",
+    L"Guest native pixels (Guest handles HiDPI)",
+    L"Client UI only (Unscaled, ignore DPI move)",
+};
+
+_Static_assert(sizeof(k_res_scale_labels) / sizeof(k_res_scale_labels[0]) == RS_SCALE_MODE_COUNT,
+               "k_res_scale_labels must match RS_SCALE_MODE_COUNT");
+_Static_assert(sizeof(k_res_hidpi_labels) / sizeof(k_res_hidpi_labels[0]) == RS_HIDPI_SYNC_COUNT,
+               "k_res_hidpi_labels must match RS_HIDPI_SYNC_COUNT");
 
 static const struct {
     const wchar_t *label;
@@ -76,14 +105,67 @@ static void rs_res_read_fields(rs_res_dlg_ui_t *ui) {
     wchar_t wb[16] = { 0 }, hb[16] = { 0 };
     GetWindowTextW(ui->edt_w, wb, 16);
     GetWindowTextW(ui->edt_h, hb, 16);
-    unsigned long pw = wcstoul(wb, nullptr, 10);
-    unsigned long ph = wcstoul(hb, nullptr, 10);
-    if (pw > 0ul) st->forced_width = (uint32_t)pw;
-    if (ph > 0ul) st->forced_height = (uint32_t)ph;
+    uint32_t pw = 0u, ph = 0u;
+    if (rs_win_parse_u32_strict(wb, 1u, 65535u, &pw)) st->forced_width = pw;
+    if (rs_win_parse_u32_strict(hb, 1u, 65535u, &ph)) st->forced_height = ph;
     if (st->forced_width < RS_FORCED_W_MIN) st->forced_width = RS_FORCED_W_MIN;
     if (st->forced_width > RS_FORCED_W_MAX) st->forced_width = RS_FORCED_W_MAX;
     if (st->forced_height < RS_FORCED_H_MIN) st->forced_height = RS_FORCED_H_MIN;
     if (st->forced_height > RS_FORCED_H_MAX) st->forced_height = RS_FORCED_H_MAX;
+    LRESULT hi = SendMessageW(ui->cmb_hidpi, CB_GETCURSEL, 0, 0);
+    if (hi >= 0 && hi < RS_HIDPI_SYNC_COUNT) {
+        st->hidpi_sync = (rs_hidpi_sync_t)hi;
+    }
+    if (ui->cmb_mon != nullptr) {
+        LRESULT mi = SendMessageW(ui->cmb_mon, CB_GETCURSEL, 0, 0);
+        if (mi >= 0) {
+            st->desired_monitors = (uint32_t)mi + 1u;
+        }
+    }
+}
+
+static void rs_res_apply_layout(rs_res_dlg_ui_t *ui, int dpi) {
+    if (ui == nullptr) return;
+    HFONT new_font = rs_win_create_ui_font_pt(dpi, 10, false);
+    HFONT f = (new_font != nullptr) ? new_font : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+    const struct { HWND h; int x; int y; int w; int hgt; } items[] = {
+        { ui->lbl_cur,    16,  14, 428,  22 },
+        { ui->lbl_scale,  16,  46, 130,  22 },
+        { ui->cmb_scale, 150,  42, 294, 180 },
+        { ui->lbl_hidpi,  16,  80, 130,  22 },
+        { ui->cmb_hidpi, 150,  76, 294, 150 },
+        { ui->lbl_mon,    16, 114, 130,  22 },
+        { ui->cmb_mon,   150, 110, 294, 150 },
+        { ui->chk_force,  16, 148, 280,  24 },
+        { ui->cmb_preset, 36, 178, 160, 180 },
+        { ui->edt_w,     208, 178,  92,  26 },
+        { ui->lbl_x,     304, 181,  18,  22 },
+        { ui->edt_h,     326, 178,  92,  26 },
+        { ui->chk_full,   16, 216, 280,  24 },
+        { ui->btn_cad,    16, 252,  80,  30 },
+        { ui->btn_info,  103, 252,  80,  30 },
+        { ui->btn_msg,   190, 252,  80,  30 },
+        { ui->btn_set,   277, 252,  80,  30 },
+        { ui->btn_usb,   364, 252,  80,  30 },
+        { ui->btn_ok,    248, 300,  94,  32 },
+        { ui->btn_cancel,350, 300,  94,  32 },
+    };
+    for (size_t i = 0u; i < sizeof(items) / sizeof(items[0]); ++i) {
+        if (items[i].h != nullptr) {
+            MoveWindow(items[i].h,
+                rs_win_scale_px(items[i].x, dpi),
+                rs_win_scale_px(items[i].y, dpi),
+                rs_win_scale_px(items[i].w, dpi),
+                rs_win_scale_px(items[i].hgt, dpi),
+                TRUE);
+            SendMessageW(items[i].h, WM_SETFONT, (WPARAM)f, TRUE);
+        }
+    }
+    if (ui->font != nullptr) {
+        DeleteObject(ui->font);
+    }
+    ui->font = new_font;
 }
 
 static LRESULT CALLBACK rs_res_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -152,7 +234,30 @@ static LRESULT CALLBACK rs_res_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             ui->done = true;
             return 0;
         }
+        if (LOWORD(wp) == ID_RES_BTN_USB) {
+            rs_res_read_fields(ui);
+            ui->state->action = RS_RES_ACT_USB;
+            ui->accepted = true;
+            ui->done = true;
+            return 0;
+        }
         break;
+
+    case WM_DPICHANGED:
+        if (ui != nullptr) {
+            int new_dpi = HIWORD(wp);
+            const RECT *r = (const RECT *)lp;
+            if (r != nullptr) {
+                SetWindowPos(
+                    hwnd, nullptr,
+                    r->left, r->top,
+                    r->right - r->left, r->bottom - r->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            rs_res_apply_layout(ui, new_dpi);
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
 
     case WM_CLOSE:
         if (ui != nullptr) {
@@ -200,7 +305,13 @@ bool rs_win_res_dialog(
     }
 
     rs_res_dlg_ui_t ui = { .state = inout_state };
-    int w = 440, h = 295;
+    static const DWORD k_style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    static const DWORD k_ex_style = WS_EX_DLGMODALFRAME;
+    int odpi = rs_win_get_dpi(owner != nullptr ? owner : GetDesktopWindow());
+    int w = 0, h = 0;
+    rs_win_adjust_window_size(
+        rs_win_scale_px(460, odpi), rs_win_scale_px(350, odpi),
+        k_style, k_ex_style, odpi, &w, &h);
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     RECT or = { 0 };
     if (owner != nullptr && GetWindowRect(owner, &or)) {
@@ -209,51 +320,90 @@ bool rs_win_res_dialog(
     }
 
     HWND dlg = CreateWindowExW(
-        WS_EX_DLGMODALFRAME, k_cls, L"RubraSpice \u2014 Display & Resolution",
-        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        k_ex_style, k_cls, L"RubraSpice \u2014 Display & Resolution",
+        k_style,
         x, y, w, h, owner, nullptr, hinst, &ui);
     if (dlg == nullptr) return false;
     ui.hwnd = dlg;
 
-    HICON big = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(RS_RES_IDI_APP), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED);
-    HICON sm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(RS_RES_IDI_APP), IMAGE_ICON,
-                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED);
-    if (big != nullptr) SendMessageW(dlg, WM_SETICON, ICON_BIG, (LPARAM)big);
-    if (sm != nullptr) SendMessageW(dlg, WM_SETICON, ICON_SMALL, (LPARAM)sm);
+    rs_win_apply_window_icon(dlg, hinst);
 
-    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    int dpi = rs_win_get_dpi(dlg);
+    if (dpi != odpi) {
+        rs_win_adjust_window_size(
+            rs_win_scale_px(460, dpi), rs_win_scale_px(350, dpi),
+            k_style, k_ex_style, dpi, &w, &h);
+        if (owner != nullptr && GetWindowRect(owner, &or)) {
+            x = or.left + ((or.right - or.left) - w) / 2;
+            y = or.top + ((or.bottom - or.top) - h) / 2;
+            SetWindowPos(dlg, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            SetWindowPos(dlg, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    int hd = (inout_state->host_dpi >= 96) ? inout_state->host_dpi : dpi;
+    int pct = (hd * 100 + 48) / 96;
     wchar_t cur_lbl[128];
-    _snwprintf(cur_lbl, 128u, L"Guest display: %ux%u   |   Client viewport: %dx%d",
+    _snwprintf(cur_lbl, 128u, L"Guest: %ux%u   |   View: %dx%d   |   Host DPI: %d%% (%d)",
                (unsigned)inout_state->guest_w, (unsigned)inout_state->guest_h,
-               inout_state->client_w, inout_state->client_h);
+               inout_state->client_w, inout_state->client_h, pct, hd);
     cur_lbl[127] = L'\0';
 
-    int ycur = 14;
-    HWND lcur = CreateWindowExW(0, L"STATIC", cur_lbl, WS_CHILD | WS_VISIBLE,
-        16, ycur, 396, 20, dlg, nullptr, hinst, nullptr);
-    ycur += 28;
-
-    HWND lsc = CreateWindowExW(0, L"STATIC", L"Scaling mode:", WS_CHILD | WS_VISIBLE,
-        16, ycur + 4, 130, 20, dlg, nullptr, hinst, nullptr);
+    ui.lbl_cur = CreateWindowExW(0, L"STATIC", cur_lbl, WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    ui.lbl_scale = CreateWindowExW(0, L"STATIC", L"Scaling mode:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     ui.cmb_scale = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        150, ycur, 262, 160, dlg, (HMENU)(INT_PTR)ID_RES_CMB_SCALE, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CMB_SCALE, hinst, nullptr);
     for (size_t i = 0u; i < RS_SCALE_MODE_COUNT; ++i) {
         SendMessageW(ui.cmb_scale, CB_ADDSTRING, 0, (LPARAM)k_res_scale_labels[i]);
     }
     SendMessageW(ui.cmb_scale, CB_SETCURSEL, (WPARAM)inout_state->scale_mode, 0);
-    ycur += 32;
+
+    ui.lbl_hidpi = CreateWindowExW(0, L"STATIC", L"HiDPI sync:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    ui.cmb_hidpi = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CMB_HIDPI, hinst, nullptr);
+    for (size_t i = 0u; i < RS_HIDPI_SYNC_COUNT; ++i) {
+        SendMessageW(ui.cmb_hidpi, CB_ADDSTRING, 0, (LPARAM)k_res_hidpi_labels[i]);
+    }
+    rs_hidpi_sync_t cur_hs = ((unsigned)inout_state->hidpi_sync < (unsigned)RS_HIDPI_SYNC_COUNT)
+        ? inout_state->hidpi_sync : RS_HIDPI_SYNC_LOGICAL;
+    SendMessageW(ui.cmb_hidpi, CB_SETCURSEL, (WPARAM)cur_hs, 0);
+
+    uint32_t max_mons = inout_state->max_monitors;
+    if (max_mons < 1u) max_mons = 1u;
+    if (max_mons > 4u) max_mons = 4u;
+    uint32_t act_mons = inout_state->active_monitors;
+    if (act_mons < 1u) act_mons = 1u;
+    if (act_mons > max_mons) act_mons = max_mons;
+    if (inout_state->desired_monitors == 0u) inout_state->desired_monitors = act_mons;
+
+    ui.lbl_mon = CreateWindowExW(0, L"STATIC", L"Monitors:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    ui.cmb_mon = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CMB_MONITORS, hinst, nullptr);
+    for (uint32_t mi = 1u; mi <= max_mons; ++mi) {
+        wchar_t mlbl[32];
+        _snwprintf(mlbl, 32u, mi == 1u ? L"1 Monitor" : L"%u Monitors", (unsigned)mi);
+        mlbl[31] = L'\0';
+        SendMessageW(ui.cmb_mon, CB_ADDSTRING, 0, (LPARAM)mlbl);
+    }
+    SendMessageW(ui.cmb_mon, CB_SETCURSEL, (WPARAM)(act_mons - 1u), 0);
+    if (max_mons <= 1u) EnableWindow(ui.cmb_mon, FALSE);
 
     ui.chk_force = CreateWindowExW(0, L"BUTTON", L"Force guest resolution (vdagent):",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 240, 22, dlg, (HMENU)(INT_PTR)ID_RES_CHK_FORCE, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CHK_FORCE, hinst, nullptr);
     SendMessageW(ui.chk_force, BM_SETCHECK, inout_state->force_resolution ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 28;
 
     ui.cmb_preset = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        36, ycur, 148, 160, dlg, (HMENU)(INT_PTR)ID_RES_CMB_PRESET, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CMB_PRESET, hinst, nullptr);
     int sel_p = 0;
     for (size_t i = 0u; i < sizeof(k_res_presets) / sizeof(k_res_presets[0]); ++i) {
         SendMessageW(ui.cmb_preset, CB_ADDSTRING, 0, (LPARAM)k_res_presets[i].label);
@@ -269,52 +419,51 @@ bool rs_win_res_dialog(
     _snwprintf(hb, 16u, L"%u", (unsigned)inout_state->forced_height);
     ui.edt_w = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wb,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-        196, ycur, 88, 22, dlg, (HMENU)(INT_PTR)ID_RES_EDT_W, hinst, nullptr);
-    HWND lx = CreateWindowExW(0, L"STATIC", L"x", WS_CHILD | WS_VISIBLE | SS_CENTER,
-        288, ycur + 3, 18, 20, dlg, nullptr, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_EDT_W, hinst, nullptr);
+    ui.lbl_x = CreateWindowExW(0, L"STATIC", L"x", WS_CHILD | WS_VISIBLE | SS_CENTER,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
     ui.edt_h = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", hb,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-        310, ycur, 88, 22, dlg, (HMENU)(INT_PTR)ID_RES_EDT_H, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_EDT_H, hinst, nullptr);
+    if (ui.edt_w != nullptr) SendMessageW(ui.edt_w, EM_LIMITTEXT, (WPARAM)5u, 0);
+    if (ui.edt_h != nullptr) SendMessageW(ui.edt_h, EM_LIMITTEXT, (WPARAM)5u, 0);
     rs_res_sync_force_enabled(&ui);
-    ycur += 32;
 
     ui.chk_full = CreateWindowExW(0, L"BUTTON", L"Fullscreen (Ctrl+Alt+Enter)",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, ycur, 260, 22, dlg, (HMENU)(INT_PTR)ID_RES_CHK_FULL, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CHK_FULL, hinst, nullptr);
     SendMessageW(ui.chk_full, BM_SETCHECK, inout_state->fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
-    ycur += 32;
 
-    HWND bcad = CreateWindowExW(0, L"BUTTON", L"Ctrl+Alt+Del",
+    ui.btn_cad = CreateWindowExW(0, L"BUTTON", L"Ctrl+Alt+Del",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        16, ycur, 96, 26, dlg, (HMENU)(INT_PTR)ID_RES_BTN_CAD, hinst, nullptr);
-    HWND binf = CreateWindowExW(0, L"BUTTON", L"Session Info",
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_BTN_CAD, hinst, nullptr);
+    ui.btn_info = CreateWindowExW(0, L"BUTTON", L"Session Info",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        118, ycur, 96, 26, dlg, (HMENU)(INT_PTR)ID_RES_BTN_INFO, hinst, nullptr);
-    HWND bmsg = CreateWindowExW(0, L"BUTTON", L"Messages",
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_BTN_INFO, hinst, nullptr);
+    ui.btn_msg = CreateWindowExW(0, L"BUTTON", L"Messages",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        220, ycur, 92, 26, dlg, (HMENU)(INT_PTR)ID_RES_BTN_MESSAGES, hinst, nullptr);
-    HWND bset = CreateWindowExW(0, L"BUTTON", L"Settings",
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_BTN_MESSAGES, hinst, nullptr);
+    ui.btn_set = CreateWindowExW(0, L"BUTTON", L"Settings",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        318, ycur, 94, 26, dlg, (HMENU)(INT_PTR)ID_RES_BTN_SETTINGS, hinst, nullptr);
-    ycur += 40;
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_BTN_SETTINGS, hinst, nullptr);
+    ui.btn_usb = CreateWindowExW(0, L"BUTTON", L"USB...",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_BTN_USB, hinst, nullptr);
 
-    HWND okb = CreateWindowExW(0, L"BUTTON", L"Apply",
+    ui.btn_ok = CreateWindowExW(0, L"BUTTON", L"Apply",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        232, ycur, 86, 28, dlg, (HMENU)(INT_PTR)IDOK, hinst, nullptr);
-    HWND cnb = CreateWindowExW(0, L"BUTTON", L"Cancel",
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)IDOK, hinst, nullptr);
+    ui.btn_cancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        326, ycur, 86, 28, dlg, (HMENU)(INT_PTR)IDCANCEL, hinst, nullptr);
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)IDCANCEL, hinst, nullptr);
 
-    HWND ctrls[] = {
-        lcur, lsc, ui.cmb_scale, ui.chk_force, ui.cmb_preset, ui.edt_w, lx, ui.edt_h,
-        ui.chk_full, bcad, binf, bmsg, bset, okb, cnb,
-    };
-    for (size_t i = 0u; i < sizeof(ctrls) / sizeof(ctrls[0]); ++i) {
-        if (ctrls[i] != nullptr) SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)font, FALSE);
-    }
-
+    rs_res_apply_layout(&ui, dpi);
     SetFocus(ui.cmb_scale);
     rs_win_modal_run(dlg, owner, &ui.done);
+    if (ui.font != nullptr) {
+        DeleteObject(ui.font);
+        ui.font = nullptr;
+    }
     return ui.accepted;
 }
 

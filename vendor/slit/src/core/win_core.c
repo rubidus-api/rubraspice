@@ -11,6 +11,7 @@ int slit__desc_normalize(const slit__desc_spec *in, slit__desc_spec *out) {
     if (in->flags & ~SLIT__WIN_FLAGS_MASK) return -1;
     if ((in->flags & (SLIT__WF_COMPACT | SLIT__WF_TOUCH)) == (SLIT__WF_COMPACT | SLIT__WF_TOUCH)) return -1;
     if (in->kind == SLIT__K_CHILD && (!in->has_owner || (in->flags & SLIT__WF_UNOWNED))) return -1;
+    if (in->kind == SLIT__K_OVERLAY && (in->flags & SLIT__WF_FOCUSABLE)) return -1;
     if ((in->kind == SLIT__K_POPUP || in->kind == SLIT__K_OVERLAY) && !in->has_owner && !(in->flags & SLIT__WF_UNOWNED)) return -1;
     if (in->font_dip < 0 || in->font_dip > SLIT__MAX_FONT_DIP) return -1;
     if (in->width_dip < 0 || in->width_dip > SLIT__MAX_DIM_DIP) return -1;
@@ -87,6 +88,8 @@ int slit__box_validate(int behaviour, int form, int style, unsigned flags,
     int base_style = style & ~SLIT__S_BOLD;
     if (base_style < SLIT__S_NORMAL || base_style > SLIT__S_KEY) return -1;
     if (flags & ~SLIT__BOX_FLAGS_MASK) return -1;
+    unsigned al = flags & (SLIT__BF_ALIGN_LEFT | SLIT__BF_ALIGN_CENTER | SLIT__BF_ALIGN_RIGHT);
+    if (al && (al & (al - 1u))) return -1;
     if (behaviour == SLIT__B_PICK) {
         if (form < SLIT__PICK_RADIO || form > SLIT__PICK_TAB) return -1;
         if (form == SLIT__PICK_CHOICE && (min_v > max_v || !has_choices)) return -1;
@@ -136,13 +139,15 @@ void slit__popup_fit_size(const slit__panel *p, int width_dip, int height_dip, i
     if (width_dip <= 0 && p) {
         int right = 0;
         for (int i = 0; i < p->nfrag; i++) if (p->frags[i].r.r > right) right = p->frags[i].r.r;
+        right += 2 * p->pad_x;
         if (p->has_bar) right += p->bar_w;
         cw = right < p->m.line_h ? p->m.line_h : right > mw ? mw : right;
     }
     int ch = mh;
     if (height_dip <= 0 && p) {
         int lines = p->lines > 0 ? p->lines : 1;
-        ch = lines * p->m.line_h + (p->edit_area.b - p->edit_area.t);
+        ch = lines * p->m.line_h + 2 * p->pad_y + (p->edit_area.b - p->edit_area.t);
+        if (p->has_hbar) ch += p->bar_w;
         if (ch < p->m.line_h) ch = p->m.line_h;
         if (work_h > 0 && ch > work_h) ch = work_h;
     }

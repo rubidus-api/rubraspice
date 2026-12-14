@@ -40,6 +40,13 @@ static int test_settings_and_config_roundtrip(void) {
     proven_allocator_t alloc = proven_heap_allocator();
     rs_global_settings_t st;
     rs_settings_defaults(&st);
+    P4_ASSERT(st.hidpi_sync == RS_HIDPI_SYNC_LOGICAL);
+    P4_ASSERT(strcmp(rs_hidpi_sync_name(RS_HIDPI_SYNC_LOGICAL), "logical") == 0);
+    P4_ASSERT(strcmp(rs_hidpi_sync_name(RS_HIDPI_SYNC_GUEST_NATIVE), "guest_native") == 0);
+    P4_ASSERT(strcmp(rs_hidpi_sync_name(RS_HIDPI_SYNC_CLIENT_ONLY), "client_only") == 0);
+    P4_ASSERT(rs_hidpi_sync_parse(PROVEN_LIT("GUEST_NATIVE")) == RS_HIDPI_SYNC_GUEST_NATIVE);
+    P4_ASSERT(rs_hidpi_sync_parse(PROVEN_LIT("Client_Only")) == RS_HIDPI_SYNC_CLIENT_ONLY);
+    P4_ASSERT(rs_hidpi_sync_parse(PROVEN_LIT("unknown")) == RS_HIDPI_SYNC_LOGICAL);
     st.default_tls = false;
     st.preferred_compression = RS_SPICE_IMAGE_COMPRESSION_AUTO_GLZ;
     st.toolbar_pinned = false;
@@ -52,6 +59,7 @@ static int test_settings_and_config_roundtrip(void) {
     st.force_resolution = true;
     st.forced_width = 1600u;
     st.forced_height = 900u;
+    st.hidpi_sync = RS_HIDPI_SYNC_CLIENT_ONLY;
     st.log_auto_open_on_error = true;
     st.log_verbose = true;
 
@@ -90,6 +98,7 @@ static int test_settings_and_config_roundtrip(void) {
     P4_ASSERT(out_st.force_resolution == true);
     P4_ASSERT(out_st.forced_width == 1600u);
     P4_ASSERT(out_st.forced_height == 900u);
+    P4_ASSERT(out_st.hidpi_sync == RS_HIDPI_SYNC_CLIENT_ONLY);
     P4_ASSERT(out_st.log_auto_open_on_error == true);
     P4_ASSERT(out_st.log_verbose == true);
     P4_ASSERT(out_profs.count == 1u);
@@ -99,11 +108,13 @@ static int test_settings_and_config_roundtrip(void) {
     /* Normalization clamps out-of-range resolution and invalid enum values */
     out_st.scale_mode = (rs_scale_mode_t)99;
     out_st.clipboard_mode = (rs_clipboard_mode_t)99;
+    out_st.hidpi_sync = (rs_hidpi_sync_t)99;
     out_st.forced_width = 100u;
     out_st.forced_height = 99999u;
     rs_settings_normalize(&out_st);
     P4_ASSERT(out_st.scale_mode == RS_SCALE_FIT);
     P4_ASSERT(out_st.clipboard_mode == RS_CLIP_BIDIRECTIONAL);
+    P4_ASSERT(out_st.hidpi_sync == RS_HIDPI_SYNC_LOGICAL);
     P4_ASSERT(out_st.forced_width == RS_FORCED_W_MIN);
     P4_ASSERT(out_st.forced_height == RS_FORCED_H_MAX);
 
@@ -155,6 +166,74 @@ static int test_scaling_modes_and_mapping(void) {
     P4_ASSERT(vp.scroll_max_x == 0 && vp.scroll_max_y == 0);
     P4_ASSERT(vp.dst_rect.left == 100 && vp.dst_rect.top == 140);
     P4_ASSERT(!rs_map_client_to_guest_viewport(50, 150, &vp, 800u, 600u, &gx, &gy));
+
+    return 0;
+}
+
+static int test_hidpi_sync_and_viewport_dpi(void) {
+    uint32_t tw = 0u, th = 0u;
+    rs_compute_guest_target_resolution(RS_HIDPI_SYNC_LOGICAL, 1920, 1080, 96u, &tw, &th);
+    P4_ASSERT(tw == 1920u && th == 1080u);
+    rs_compute_guest_target_resolution(RS_HIDPI_SYNC_LOGICAL, 1920, 1080, 144u, &tw, &th);
+    P4_ASSERT(tw == 1280u && th == 720u);
+    rs_compute_guest_target_resolution(RS_HIDPI_SYNC_LOGICAL, 3840, 2160, 192u, &tw, &th);
+    P4_ASSERT(tw == 1920u && th == 1080u);
+    rs_compute_guest_target_resolution(RS_HIDPI_SYNC_LOGICAL, 400, 300, 192u, &tw, &th);
+    P4_ASSERT(tw == RS_FORCED_W_MIN && th == RS_FORCED_H_MIN);
+    rs_compute_guest_target_resolution(RS_HIDPI_SYNC_LOGICAL, 0, 1080, 192u, &tw, &th);
+    P4_ASSERT(tw == 0u && th == 0u);
+    rs_compute_guest_target_resolution(RS_HIDPI_SYNC_GUEST_NATIVE, 3840, 2160, 192u, &tw, &th);
+    P4_ASSERT(tw == 3840u && th == 2160u);
+    rs_compute_guest_target_resolution(RS_HIDPI_SYNC_CLIENT_ONLY, 3840, 2160, 192u, &tw, &th);
+    P4_ASSERT(tw == 3840u && th == 2160u);
+
+    /* 1:1 + LOGICAL at 192 DPI (200%), centered fit */
+    rs_viewport_layout_t vp = rs_compute_viewport_layout_dpi(
+        RS_SCALE_ONE_TO_ONE, RS_HIDPI_SYNC_LOGICAL,
+        1920, 1120, 640u, 480u, 40, 0, 0, 192u);
+    P4_ASSERT(vp.scroll_max_x == 0 && vp.scroll_max_y == 0);
+    P4_ASSERT(vp.integer_scale == 2 && vp.crisp_nearest);
+    P4_ASSERT(vp.dst_rect.left == 320 && vp.dst_rect.right == 1600);
+    P4_ASSERT(vp.dst_rect.top == 100 && vp.dst_rect.bottom == 1060);
+    uint32_t gx = 0u, gy = 0u;
+    P4_ASSERT(rs_map_client_to_guest_viewport(960, 580, &vp, 640u, 480u, &gx, &gy));
+    P4_ASSERT(gx == 320u && gy == 240u);
+
+    /* 1:1 + LOGICAL at 192 DPI (200%), scrolled */
+    vp = rs_compute_viewport_layout_dpi(
+        RS_SCALE_ONE_TO_ONE, RS_HIDPI_SYNC_LOGICAL,
+        1920, 1120, 1280u, 800u, 40, 100, 50, 192u);
+    P4_ASSERT(vp.scroll_max_x == 320 && vp.scroll_max_y == 260);
+    P4_ASSERT(vp.src_rect.left == 100 && vp.src_rect.right == 1060);
+    P4_ASSERT(vp.src_rect.top == 50 && vp.src_rect.bottom == 590);
+    P4_ASSERT(vp.dst_rect.left == 0 && vp.dst_rect.right == 1920);
+    P4_ASSERT(vp.dst_rect.top == 40 && vp.dst_rect.bottom == 1120);
+    P4_ASSERT(vp.crisp_nearest);
+    P4_ASSERT(rs_map_client_to_guest_viewport(960, 580, &vp, 1280u, 800u, &gx, &gy));
+    P4_ASSERT(gx == 580u && gy == 320u);
+
+    /* 1:1 + LOGICAL at 144 DPI (150%): 800x600 -> 1200x900, non-integer -> smooth */
+    vp = rs_compute_viewport_layout_dpi(
+        RS_SCALE_ONE_TO_ONE, RS_HIDPI_SYNC_LOGICAL,
+        1600, 1240, 800u, 600u, 40, 0, 0, 144u);
+    P4_ASSERT(vp.dst_rect.left == 200 && vp.dst_rect.right == 1400);
+    P4_ASSERT(vp.dst_rect.top == 190 && vp.dst_rect.bottom == 1090);
+    P4_ASSERT(!vp.crisp_nearest);
+
+    /* GUEST_NATIVE & CLIENT_ONLY stay 1:1 physical pixels even at 192 DPI */
+    vp = rs_compute_viewport_layout_dpi(
+        RS_SCALE_ONE_TO_ONE, RS_HIDPI_SYNC_GUEST_NATIVE,
+        1600, 1240, 800u, 600u, 40, 0, 0, 192u);
+    P4_ASSERT((vp.dst_rect.right - vp.dst_rect.left) == 800);
+    P4_ASSERT((vp.dst_rect.bottom - vp.dst_rect.top) == 600);
+    P4_ASSERT(!vp.crisp_nearest);
+
+    vp = rs_compute_viewport_layout_dpi(
+        RS_SCALE_ONE_TO_ONE, RS_HIDPI_SYNC_CLIENT_ONLY,
+        1600, 1240, 800u, 600u, 40, 0, 0, 192u);
+    P4_ASSERT((vp.dst_rect.right - vp.dst_rect.left) == 800);
+    P4_ASSERT((vp.dst_rect.bottom - vp.dst_rect.top) == 600);
+    P4_ASSERT(!vp.crisp_nearest);
 
     return 0;
 }
@@ -512,6 +591,7 @@ static int test_p5_100x_connect_disconnect_soak(void) {
 int test_p4_run_all(void) {
     if (test_settings_and_config_roundtrip() != 0) return 1;
     if (test_scaling_modes_and_mapping() != 0) return 1;
+    if (test_hidpi_sync_and_viewport_dpi() != 0) return 1;
     if (test_vdagent_wire_and_chunking() != 0) return 1;
     if (test_bw_meter_and_format() != 0) return 1;
     if (test_p5_100x_connect_disconnect_soak() != 0) return 1;

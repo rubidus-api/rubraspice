@@ -18,6 +18,7 @@ typedef enum {
     RS_RES_ACT_INFO     = 2,
     RS_RES_ACT_MESSAGES = 3,
     RS_RES_ACT_SETTINGS = 4,
+    RS_RES_ACT_USB      = 5,
 } rs_res_action_t;
 
 typedef struct {
@@ -25,11 +26,16 @@ typedef struct {
     uint32_t        guest_h;
     int             client_w;
     int             client_h;
+    int             host_dpi;
     rs_scale_mode_t scale_mode;
+    rs_hidpi_sync_t hidpi_sync;
     bool            force_resolution;
     uint32_t        forced_width;
     uint32_t        forced_height;
     bool            fullscreen;
+    uint32_t        active_monitors;
+    uint32_t        max_monitors;
+    uint32_t        desired_monitors;
     rs_res_action_t action;
 } rs_res_dlg_state_t;
 

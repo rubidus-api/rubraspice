@@ -38,11 +38,16 @@ typedef struct {
     uint32_t      codec_type;
     uint32_t      width;
     uint32_t      height;
+    uint32_t      nv12_stride;
+    uint32_t      nv12_plane_h;
+    uint64_t      last_used;
     IMFTransform *mft;
 } rs_mf_stream_slot_t;
 
 struct rs_win_codec_ctx {
     proven_allocator_t         alloc;
+    DWORD                      owner_tid;
+    uint64_t                   use_seq;
     bool                       com_owned;
     IWICImagingFactory        *wic;
     HMODULE                    mfplat;
@@ -68,16 +73,18 @@ static bool rs_nv12_to_bgrx(
     uint32_t width,
     uint32_t height,
     uint32_t stride,
+    uint32_t plane_height,
     uint8_t *out_bgra) {
     if (nv12 == nullptr || out_bgra == nullptr || width == 0u || height == 0u) {
         return false;
     }
     if (stride < width) stride = width;
+    if (plane_height < height) plane_height = height;
     size_t y_plane_bytes = 0u;
     size_t uv_rows = ((size_t)height + 1u) / 2u;
     size_t uv_plane_bytes = 0u;
     size_t total_need = 0u;
-    if (PROVEN_CKD_MUL(&y_plane_bytes, (size_t)stride, (size_t)height) ||
+    if (PROVEN_CKD_MUL(&y_plane_bytes, (size_t)stride, (size_t)plane_height) ||
         PROVEN_CKD_MUL(&uv_plane_bytes, (size_t)stride, uv_rows) ||
         PROVEN_CKD_ADD(&total_need, y_plane_bytes, uv_plane_bytes) ||
         nv12_len < total_need) {
@@ -119,6 +126,7 @@ static bool rs_codec_type_to_mf_guid(uint32_t codec_type, GUID *out_guid) {
     case RS_SPICE_VIDEO_CODEC_H264: *out_guid = MFVideoFormat_H264; return true;
     case RS_SPICE_VIDEO_CODEC_VP8:  *out_guid = MFVideoFormat_VP80; return true;
     case RS_SPICE_VIDEO_CODEC_VP9:  *out_guid = MFVideoFormat_VP90; return true;
+    case RS_SPICE_VIDEO_CODEC_H265: *out_guid = MFVideoFormat_HEVC; return true;
     default: return false;
     }
 }
@@ -164,6 +172,7 @@ proven_err_t rs_win_codec_create(rs_win_codec_ctx_t **out_ctx) {
     rs_win_codec_ctx_t *c = (rs_win_codec_ctx_t *)mem.value.ptr;
     memset(c, 0, sizeof(*c));
     c->alloc = alloc;
+    c->owner_tid = GetCurrentThreadId();
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (SUCCEEDED(hr)) {
@@ -188,6 +197,31 @@ proven_err_t rs_win_codec_create(rs_win_codec_ctx_t **out_ctx) {
     rs_win_codec_load_mf(c);
     *out_ctx = c;
     return PROVEN_OK;
+}
+
+void rs_win_codec_destroy_stream(void *ctx, uint32_t stream_id) {
+    rs_win_codec_ctx_t *c = (rs_win_codec_ctx_t *)ctx;
+    if (c == nullptr || GetCurrentThreadId() != c->owner_tid) return;
+    for (size_t i = 0u; i < RS_DISPLAY_MAX_STREAMS; ++i) {
+        if (c->slots[i].active && c->slots[i].stream_id == stream_id) {
+            if (c->slots[i].mft != nullptr) {
+                IMFTransform_Release(c->slots[i].mft);
+            }
+            memset(&c->slots[i], 0, sizeof(c->slots[i]));
+            return;
+        }
+    }
+}
+
+void rs_win_codec_destroy_all_streams(void *ctx) {
+    rs_win_codec_ctx_t *c = (rs_win_codec_ctx_t *)ctx;
+    if (c == nullptr || GetCurrentThreadId() != c->owner_tid) return;
+    for (size_t i = 0u; i < RS_DISPLAY_MAX_STREAMS; ++i) {
+        if (c->slots[i].mft != nullptr) {
+            IMFTransform_Release(c->slots[i].mft);
+        }
+        memset(&c->slots[i], 0, sizeof(c->slots[i]));
+    }
 }
 
 void rs_win_codec_destroy(rs_win_codec_ctx_t *c) {
@@ -226,6 +260,9 @@ proven_err_t rs_win_decode_jpeg(
         out_bgra == nullptr || expected_w == 0u || expected_h == 0u) {
         return PROVEN_ERR_INVALID_ARG;
     }
+    if (GetCurrentThreadId() != c->owner_tid) {
+        return PROVEN_ERR_INVALID_STATE;
+    }
     if (expected_w > (uint32_t)(INT32_MAX / 4) || jpeg_bytes.size > (size_t)UINT32_MAX) {
         return PROVEN_ERR_OVERFLOW;
     }
@@ -238,6 +275,7 @@ proven_err_t rs_win_decode_jpeg(
     size_t needed = 0u;
     proven_err_t verr = rs_surface_validate(&spec, out_size, &needed);
     if (!proven_is_ok(verr)) return verr;
+    if (needed > (size_t)UINT32_MAX) return PROVEN_ERR_OVERFLOW;
 
     IWICStream *stream = nullptr;
     IWICBitmapDecoder *decoder = nullptr;
@@ -294,6 +332,62 @@ cleanup:
     return res;
 }
 
+static void rs_mf_query_nv12_layout(
+    IMFTransform *mft,
+    uint32_t req_w,
+    uint32_t req_h,
+    uint32_t *out_stride,
+    uint32_t *out_plane_h) {
+    uint32_t stride = req_w;
+    uint32_t plane_h = req_h;
+    IMFMediaType *cur_mt = nullptr;
+    if (SUCCEEDED(IMFTransform_GetOutputCurrentType(mft, 0u, &cur_mt)) && cur_mt != nullptr) {
+        UINT64 fsz = 0u;
+        if (SUCCEEDED(IMFMediaType_GetUINT64(cur_mt, &MF_MT_FRAME_SIZE, &fsz))) {
+            uint32_t fw = (uint32_t)(fsz >> 32);
+            uint32_t fh = (uint32_t)(fsz & 0xffffffffu);
+            if (fw >= req_w) stride = fw;
+            if (fh >= req_h) plane_h = fh;
+        }
+        UINT32 s_u32 = 0u;
+        if (SUCCEEDED(IMFMediaType_GetUINT32(cur_mt, &MF_MT_DEFAULT_STRIDE, &s_u32))) {
+            INT32 ds = 0;
+            memcpy(&ds, &s_u32, sizeof(ds));
+            int64_t abs_s = (ds < 0) ? (-(int64_t)ds) : (int64_t)ds;
+            if (abs_s >= (int64_t)req_w && abs_s <= (int64_t)UINT32_MAX) {
+                stride = (uint32_t)abs_s;
+            }
+        }
+        IMFMediaType_Release(cur_mt);
+    }
+    *out_stride = stride;
+    *out_plane_h = plane_h;
+}
+
+static bool rs_mf_negotiate_output_type(
+    IMFTransform *mft,
+    uint32_t req_w,
+    uint32_t req_h,
+    uint32_t *out_stride,
+    uint32_t *out_plane_h) {
+    for (DWORD idx = 0u; idx < 64u; ++idx) {
+        IMFMediaType *avail_mt = nullptr;
+        if (FAILED(IMFTransform_GetOutputAvailableType(mft, 0u, idx, &avail_mt)) || avail_mt == nullptr) {
+            break;
+        }
+        GUID sub = { 0 };
+        bool ok = SUCCEEDED(IMFMediaType_GetGUID(avail_mt, &MF_MT_SUBTYPE, &sub)) &&
+                  memcmp(&sub, &MFVideoFormat_NV12, sizeof(GUID)) == 0 &&
+                  SUCCEEDED(IMFTransform_SetOutputType(mft, 0u, avail_mt, 0u));
+        IMFMediaType_Release(avail_mt);
+        if (ok) {
+            rs_mf_query_nv12_layout(mft, req_w, req_h, out_stride, out_plane_h);
+            return true;
+        }
+    }
+    return false;
+}
+
 static proven_err_t rs_mf_open_decoder(
     rs_win_codec_ctx_t *c,
     uint32_t stream_id,
@@ -309,21 +403,27 @@ static proven_err_t rs_mf_open_decoder(
     }
 
     rs_mf_stream_slot_t *slot = nullptr;
+    rs_mf_stream_slot_t *free_slot = nullptr;
+    rs_mf_stream_slot_t *lru_slot = &c->slots[0];
     for (size_t i = 0u; i < RS_DISPLAY_MAX_STREAMS; ++i) {
         if (c->slots[i].active && c->slots[i].stream_id == stream_id) {
             slot = &c->slots[i];
             break;
         }
-        if (slot == nullptr && !c->slots[i].active) {
-            slot = &c->slots[i];
+        if (!c->slots[i].active && free_slot == nullptr) {
+            free_slot = &c->slots[i];
+        }
+        if (c->slots[i].active && (!lru_slot->active || c->slots[i].last_used < lru_slot->last_used)) {
+            lru_slot = &c->slots[i];
         }
     }
     if (slot == nullptr) {
-        slot = &c->slots[0];
+        slot = (free_slot != nullptr) ? free_slot : lru_slot;
     }
 
-    if (slot->active && slot->mft != nullptr &&
+    if (slot->active && slot->stream_id == stream_id && slot->mft != nullptr &&
         slot->codec_type == codec_type && slot->width == width && slot->height == height) {
+        slot->last_used = ++c->use_seq;
         *out_slot = slot;
         return PROVEN_OK;
     }
@@ -340,7 +440,7 @@ static proven_err_t rs_mf_open_decoder(
     UINT32 count = 0u;
     HRESULT hr = c->pMFTEnumEx(
         MFT_CATEGORY_VIDEO_DECODER,
-        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
         &in_info,
         &out_info,
         &acts,
@@ -350,47 +450,51 @@ static proven_err_t rs_mf_open_decoder(
         return PROVEN_ERR_UNSUPPORTED;
     }
 
-    IMFTransform *mft = nullptr;
-    hr = IMFActivate_ActivateObject(acts[0], &IID_IMFTransform, (void **)&mft);
+    IMFTransform *chosen_mft = nullptr;
+    uint32_t nv12_stride = width;
+    uint32_t nv12_plane_h = height;
+    UINT64 frame_sz = ((UINT64)width << 32) | (UINT64)height;
+
+    for (UINT32 ai = 0u; ai < count && chosen_mft == nullptr; ++ai) {
+        IMFTransform *mft = nullptr;
+        if (FAILED(IMFActivate_ActivateObject(acts[ai], &IID_IMFTransform, (void **)&mft)) ||
+            mft == nullptr) {
+            continue;
+        }
+        IMFMediaType *in_mt = nullptr;
+        bool in_ok = SUCCEEDED(c->pMFCreateMediaType(&in_mt)) && in_mt != nullptr &&
+                     SUCCEEDED(IMFMediaType_SetGUID(in_mt, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) &&
+                     SUCCEEDED(IMFMediaType_SetGUID(in_mt, &MF_MT_SUBTYPE, &subtype)) &&
+                     SUCCEEDED(IMFMediaType_SetUINT64(in_mt, &MF_MT_FRAME_SIZE, frame_sz)) &&
+                     SUCCEEDED(IMFTransform_SetInputType(mft, 0u, in_mt, 0u));
+        if (in_mt != nullptr) IMFMediaType_Release(in_mt);
+
+        if (in_ok &&
+            rs_mf_negotiate_output_type(mft, width, height, &nv12_stride, &nv12_plane_h) &&
+            SUCCEEDED(IMFTransform_ProcessMessage(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0))) {
+            chosen_mft = mft;
+        } else {
+            IMFTransform_Release(mft);
+        }
+    }
+
     for (UINT32 i = 0u; i < count; ++i) {
         IMFActivate_Release(acts[i]);
     }
     CoTaskMemFree(acts);
-    if (FAILED(hr) || mft == nullptr) return PROVEN_ERR_UNSUPPORTED;
-
-    IMFMediaType *in_mt = nullptr;
-    IMFMediaType *out_mt = nullptr;
-    if (FAILED(c->pMFCreateMediaType(&in_mt)) || in_mt == nullptr) goto fail;
-    IMFMediaType_SetGUID(in_mt, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
-    IMFMediaType_SetGUID(in_mt, &MF_MT_SUBTYPE, &subtype);
-    UINT64 frame_sz = ((UINT64)width << 32) | (UINT64)height;
-    IMFMediaType_SetUINT64(in_mt, &MF_MT_FRAME_SIZE, frame_sz);
-    if (FAILED(IMFTransform_SetInputType(mft, 0u, in_mt, 0u))) goto fail;
-
-    if (FAILED(c->pMFCreateMediaType(&out_mt)) || out_mt == nullptr) goto fail;
-    IMFMediaType_SetGUID(out_mt, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
-    IMFMediaType_SetGUID(out_mt, &MF_MT_SUBTYPE, &MFVideoFormat_NV12);
-    IMFMediaType_SetUINT64(out_mt, &MF_MT_FRAME_SIZE, frame_sz);
-    if (FAILED(IMFTransform_SetOutputType(mft, 0u, out_mt, 0u))) goto fail;
-
-    IMFTransform_ProcessMessage(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-    IMFMediaType_Release(in_mt);
-    IMFMediaType_Release(out_mt);
+    if (chosen_mft == nullptr) return PROVEN_ERR_UNSUPPORTED;
 
     slot->active = true;
     slot->stream_id = stream_id;
     slot->codec_type = codec_type;
     slot->width = width;
     slot->height = height;
-    slot->mft = mft;
+    slot->nv12_stride = nv12_stride;
+    slot->nv12_plane_h = nv12_plane_h;
+    slot->last_used = ++c->use_seq;
+    slot->mft = chosen_mft;
     *out_slot = slot;
     return PROVEN_OK;
-
-fail:
-    if (out_mt != nullptr) IMFMediaType_Release(out_mt);
-    if (in_mt != nullptr) IMFMediaType_Release(in_mt);
-    IMFTransform_Release(mft);
-    return PROVEN_ERR_UNSUPPORTED;
 }
 
 proven_err_t rs_win_decode_video(
@@ -410,6 +514,9 @@ proven_err_t rs_win_decode_video(
     if (c == nullptr || frame_bytes.ptr == nullptr || frame_bytes.size == 0u ||
         out_bgra == nullptr || width == 0u || height == 0u) {
         return PROVEN_ERR_INVALID_ARG;
+    }
+    if (GetCurrentThreadId() != c->owner_tid) {
+        return PROVEN_ERR_INVALID_STATE;
     }
     if (width > (uint32_t)(INT32_MAX / 4) || frame_bytes.size > (size_t)UINT32_MAX) {
         return PROVEN_ERR_OVERFLOW;
@@ -444,53 +551,117 @@ proven_err_t rs_win_decode_video(
         goto cleanup;
     }
     memcpy(dst_p, frame_bytes.ptr, frame_bytes.size);
-    IMFMediaBuffer_Unlock(in_buf);
-    IMFMediaBuffer_SetCurrentLength(in_buf, (DWORD)frame_bytes.size);
-    IMFSample_AddBuffer(in_samp, in_buf);
+    (void)IMFMediaBuffer_Unlock(in_buf);
+    if (FAILED(IMFMediaBuffer_SetCurrentLength(in_buf, (DWORD)frame_bytes.size)) ||
+        FAILED(IMFSample_AddBuffer(in_samp, in_buf))) {
+        goto cleanup;
+    }
 
     if (FAILED(IMFTransform_ProcessInput(slot->mft, 0u, in_samp, 0u))) {
         goto cleanup;
     }
 
-    MFT_OUTPUT_STREAM_INFO osi = { 0 };
-    if (FAILED(IMFTransform_GetOutputStreamInfo(slot->mft, 0u, &osi))) goto cleanup;
+    IMFSample *res_samp = nullptr;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        MFT_OUTPUT_STREAM_INFO osi = { 0 };
+        if (FAILED(IMFTransform_GetOutputStreamInfo(slot->mft, 0u, &osi))) goto cleanup;
 
-    DWORD out_cap = osi.cbSize > 0u ? osi.cbSize : ((width * height * 3u) / 2u + 4096u);
-    if ((osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) == 0u) {
-        if (FAILED(c->pMFCreateSample(&out_samp)) ||
-            FAILED(c->pMFCreateMemoryBuffer(out_cap, &out_buf))) {
+        if ((osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) == 0u) {
+            size_t out_est = 0u;
+            if (osi.cbSize > 0u) {
+                out_est = (size_t)osi.cbSize;
+            } else {
+                size_t px = 0u, uv = 0u;
+                if (PROVEN_CKD_MUL(&px, (size_t)width, (size_t)height) ||
+                    PROVEN_CKD_MUL(&uv, px, 3u) ||
+                    PROVEN_CKD_ADD(&out_est, uv / 2u, 4096u)) {
+                    goto cleanup;
+                }
+            }
+            if (out_est > (size_t)UINT32_MAX) goto cleanup;
+            if (FAILED(c->pMFCreateSample(&out_samp)) ||
+                FAILED(c->pMFCreateMemoryBuffer((DWORD)out_est, &out_buf)) ||
+                FAILED(IMFSample_AddBuffer(out_samp, out_buf))) {
+                goto cleanup;
+            }
+        }
+
+        MFT_OUTPUT_DATA_BUFFER odb = { .dwStreamID = 0u, .pSample = out_samp };
+        DWORD status = 0u;
+        HRESULT hr = IMFTransform_ProcessOutput(slot->mft, 0u, 1u, &odb, &status);
+        if (odb.pEvents != nullptr) IMFCollection_Release(odb.pEvents);
+        if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+            if (odb.pSample != nullptr && odb.pSample != out_samp) {
+                IMFSample_Release(odb.pSample);
+            }
+            if (out_buf != nullptr) { IMFMediaBuffer_Release(out_buf); out_buf = nullptr; }
+            if (out_samp != nullptr) { IMFSample_Release(out_samp); out_samp = nullptr; }
+            if (!rs_mf_negotiate_output_type(slot->mft, width, height, &slot->nv12_stride, &slot->nv12_plane_h)) {
+                goto cleanup;
+            }
+            continue;
+        }
+        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+            res = PROVEN_ERR_AGAIN;
             goto cleanup;
         }
-        IMFSample_AddBuffer(out_samp, out_buf);
-    }
-
-    MFT_OUTPUT_DATA_BUFFER odb = { .dwStreamID = 0u, .pSample = out_samp };
-    DWORD status = 0u;
-    HRESULT hr = IMFTransform_ProcessOutput(slot->mft, 0u, 1u, &odb, &status);
-    if (odb.pEvents != nullptr) IMFCollection_Release(odb.pEvents);
-    if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
-        /* Buffered B/P frame; tell caller to skip blitting uninitialized buffer. */
-        res = PROVEN_ERR_AGAIN;
-        goto cleanup;
-    }
-    if (FAILED(hr) || odb.pSample == nullptr) {
-        if (odb.pSample != nullptr && odb.pSample != out_samp) {
-            IMFSample_Release(odb.pSample);
+        if (FAILED(hr) || odb.pSample == nullptr) {
+            if (odb.pSample != nullptr && odb.pSample != out_samp) {
+                IMFSample_Release(odb.pSample);
+            }
+            goto cleanup;
         }
-        goto cleanup;
+        res_samp = odb.pSample;
+        break;
     }
 
-    if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(odb.pSample, &locked_out)) && locked_out != nullptr) {
+    if (res_samp == nullptr) goto cleanup;
+
+    DWORD buf_count = 0u;
+    IMFMediaBuffer *raw_buf = nullptr;
+    bool decoded = false;
+    if (SUCCEEDED(IMFSample_GetBufferCount(res_samp, &buf_count)) && buf_count == 1u &&
+        SUCCEEDED(IMFSample_GetBufferByIndex(res_samp, 0u, &raw_buf)) && raw_buf != nullptr) {
+        IMF2DBuffer *buf2d = nullptr;
+        if (SUCCEEDED(IMFMediaBuffer_QueryInterface(raw_buf, &IID_IMF2DBuffer, (void **)&buf2d)) &&
+            buf2d != nullptr) {
+            BYTE *scan0 = nullptr;
+            LONG pitch = 0;
+            DWORD contig_len = 0u;
+            if (SUCCEEDED(IMF2DBuffer_GetContiguousLength(buf2d, &contig_len)) &&
+                SUCCEEDED(IMF2DBuffer_Lock2D(buf2d, &scan0, &pitch)) && scan0 != nullptr) {
+                if (pitch > 0 && (size_t)pitch >= (size_t)width) {
+                    size_t ph = (slot->nv12_plane_h >= height) ? slot->nv12_plane_h : height;
+                    size_t need_min = (size_t)width * (size_t)height +
+                                      (size_t)width * (((size_t)height + 1u) / 2u);
+                    if ((size_t)contig_len >= need_min) {
+                        size_t need_2d = (size_t)(uint32_t)pitch * ph +
+                                         (size_t)(uint32_t)pitch * (((size_t)height + 1u) / 2u);
+                        decoded = rs_nv12_to_bgrx(
+                            scan0, need_2d, width, height, (uint32_t)pitch, (uint32_t)ph, out_bgra);
+                        res = decoded ? PROVEN_OK : PROVEN_ERR_INVALID_FORMAT;
+                    }
+                }
+                (void)IMF2DBuffer_Unlock2D(buf2d);
+            }
+            IMF2DBuffer_Release(buf2d);
+        }
+        IMFMediaBuffer_Release(raw_buf);
+    }
+
+    if (!decoded &&
+        SUCCEEDED(IMFSample_ConvertToContiguousBuffer(res_samp, &locked_out)) && locked_out != nullptr) {
         BYTE *nv12_p = nullptr;
         DWORD nv12_len = 0u;
         if (SUCCEEDED(IMFMediaBuffer_Lock(locked_out, &nv12_p, nullptr, &nv12_len)) && nv12_p != nullptr) {
-            bool ok = rs_nv12_to_bgrx(nv12_p, nv12_len, width, height, width, out_bgra);
-            IMFMediaBuffer_Unlock(locked_out);
+            bool ok = rs_nv12_to_bgrx(
+                nv12_p, nv12_len, width, height, slot->nv12_stride, slot->nv12_plane_h, out_bgra);
+            (void)IMFMediaBuffer_Unlock(locked_out);
             res = ok ? PROVEN_OK : PROVEN_ERR_INVALID_FORMAT;
         }
     }
-    if (odb.pSample != out_samp && odb.pSample != nullptr) {
-        IMFSample_Release(odb.pSample);
+    if (res_samp != out_samp) {
+        IMFSample_Release(res_samp);
     }
 
 cleanup:

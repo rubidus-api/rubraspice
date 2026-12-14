@@ -13,9 +13,11 @@
 
 #define RS_DISPLAY_MAX_SURFACES     16u
 #define RS_DISPLAY_MAX_CACHE_ITEMS  2048u
+#define RS_DISPLAY_CACHE_HASH_SIZE  4096u
 #define RS_DISPLAY_DEFAULT_QUOTA    (64u * 1024u * 1024u)
 #define RS_DISPLAY_MAX_STREAMS      8u
 #define RS_DISPLAY_MAX_CLIP_RECTS   256u
+#define RS_DISPLAY_MAX_HEADS        4u
 
 typedef proven_err_t (*rs_decode_jpeg_fn)(
     void *ctx,
@@ -34,6 +36,9 @@ typedef proven_err_t (*rs_decode_video_fn)(
     uint32_t height,
     uint8_t *out_bgra,
     size_t out_size);
+
+typedef void (*rs_stream_destroy_fn)(void *ctx, uint32_t stream_id);
+typedef void (*rs_stream_destroy_all_fn)(void *ctx);
 
 typedef struct {
     bool     active;
@@ -58,10 +63,23 @@ typedef struct {
 
 typedef struct {
     rs_pixmap_entry_t entries[RS_DISPLAY_MAX_CACHE_ITEMS];
+    uint16_t          hash_buckets[RS_DISPLAY_CACHE_HASH_SIZE];
+    uint32_t          hash_tombstones;
     size_t            total_bytes;
     size_t            max_bytes;
     uint64_t          next_seq;
 } rs_pixmap_cache_t;
+
+typedef struct {
+    bool     active;
+    uint32_t id;
+    uint32_t surface_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t x;
+    uint32_t y;
+    uint32_t flags;
+} rs_display_head_t;
 
 typedef struct {
     bool            active;
@@ -107,10 +125,16 @@ typedef struct {
     rs_pixmap_cache_t  cache;
     rs_glz_dict_t      glz_dict;
     rs_video_stream_t  streams[RS_DISPLAY_MAX_STREAMS];
-    rs_decode_jpeg_fn  decode_jpeg_fn;
-    rs_decode_video_fn decode_video_fn;
-    void              *cb_ctx;
+    rs_decode_jpeg_fn        decode_jpeg_fn;
+    rs_decode_video_fn       decode_video_fn;
+    rs_stream_destroy_fn     stream_destroy_fn;
+    rs_stream_destroy_all_fn stream_destroy_all_fn;
+    void                    *cb_ctx;
     rs_display_stats_t stats;
+    rs_display_head_t  heads[RS_DISPLAY_MAX_HEADS];
+    uint32_t           head_count;
+    uint32_t           max_heads;
+    uint32_t           heads_generation;
 } rs_display_state_t;
 
 void rs_display_init(
@@ -125,6 +149,12 @@ void rs_display_destroy(rs_display_state_t *st);
 [[nodiscard]] const rs_surface_t *rs_display_find_surface(
     const rs_display_state_t *st,
     uint32_t surface_id);
+
+bool rs_display_get_head_rect(
+    const rs_display_state_t *st,
+    uint32_t head_idx,
+    uint32_t *out_surface_id,
+    rs_spice_rect_t *out_rect);
 
 void rs_display_clear_dirty(rs_display_state_t *st);
 

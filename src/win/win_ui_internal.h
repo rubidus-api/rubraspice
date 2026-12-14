@@ -1,0 +1,229 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef RUBRASPICE_WIN_UI_INTERNAL_H
+#define RUBRASPICE_WIN_UI_INTERNAL_H
+
+#ifdef _WIN32
+
+#include "win_ui.h"
+#include "win_info.h"
+#include "win_log.h"
+#include "win_modal.h"
+#include "win_resources.h"
+#include "win_res_dlg.h"
+#include "win_session.h"
+#include "win_settings_dlg.h"
+#include "win_usb_dlg.h"
+
+#include "proven.h"
+#include "rs_inputs.h"
+#include "rs_profiles.h"
+#include "rs_settings.h"
+
+#include "slit_gui.h"
+
+#include <commctrl.h>
+#include <commdlg.h>
+#include <cderr.h>
+#include <shellapi.h>
+#include <shlobj.h>
+
+enum {
+    ID_CONN_ROW_BASE         = 1000,
+    ID_CONN_EDIT_NAME        = 2001,
+    ID_CONN_EDIT_HOST        = 2002,
+    ID_CONN_EDIT_PORT        = 2003,
+    ID_CONN_CHK_TLS          = 2004,
+    ID_CONN_EDIT_CA          = 2005,
+    ID_CONN_BTN_BROWSE       = 2006,
+    ID_CONN_BTN_CONN         = 2010,
+    ID_CONN_BTN_SAVE         = 2011,
+    ID_CONN_BTN_NEW          = 2012,
+    ID_CONN_BTN_DEL          = 2013,
+    ID_CONN_BTN_SETTINGS     = 2014,
+    ID_CONN_BTN_LOG          = 2015,
+
+    ID_TB_PIN                = 3001,
+    ID_TB_FIT                = 3002,
+    ID_TB_KEY                = 3003,
+    ID_TB_CLIP               = 3004,
+    ID_TB_DISCONNECT         = 3005,
+    ID_TB_RES                = 3006,
+    ID_TB_UP                 = 3007,
+    ID_TB_DN                 = 3008,
+
+    ID_SYS_INFO              = 0x0010,
+    ID_SYS_MESSAGES          = 0x0020,
+    ID_SYS_SETTINGS          = 0x0030,
+    ID_SYS_FULLSCREEN        = 0x0040,
+    ID_SYS_CAD               = 0x0050,
+    ID_SYS_CANCEL_XFER       = 0x0060,
+    ID_SYS_USB               = 0x0070,
+
+    IDT_TB_AUTOHIDE          = 1,
+    IDT_AUTO_RESIZE          = 2,
+
+    WM_APP_TOGGLE_CAPTURE    = (WM_APP + 10),
+    WM_APP_TOGGLE_FULLSCREEN = (WM_APP + 11),
+    WM_APP_SEND_CAD          = (WM_APP + 12),
+};
+
+typedef struct rs_viewer_win rs_viewer_win_t;
+
+struct rs_win_app {
+    HINSTANCE            hinst;
+    proven_allocator_t   alloc;
+    wchar_t              ini_path[1024];
+    rs_profile_list_t    profiles;
+    rs_global_settings_t settings;
+    rs_clipboard_mode_t  last_active_clip_mode;
+    int                  selected_idx;
+
+    wchar_t              edit_name[RS_PROFILE_NAME_CAP];
+    wchar_t              edit_host[RS_PROFILE_HOST_CAP];
+    wchar_t              edit_port[16];
+    wchar_t              edit_ca[RS_PROFILE_CA_CAP];
+    bool                 edit_tls;
+
+    slit_gui_win        *conn_win;
+    rs_viewer_win_t     *viewer;
+};
+
+typedef struct {
+    rs_viewer_win_t *parent;
+    uint32_t         mon_idx;
+    uint8_t          display_id;
+    HWND             hwnd;
+    uint32_t         last_w;
+    uint32_t         last_h;
+    bool             closing_programmatic;
+} rs_sub_viewer_t;
+
+struct rs_viewer_win {
+    rs_win_app_t        *app;
+    wchar_t              prof_name[RS_PROFILE_NAME_CAP];
+    HWND                 hwnd;
+    HWND                 tb_hwnd;
+    HWND                 tb_tooltip;
+    slit_gui_win        *tb_slit;
+    rs_win_session_t    *sess;
+
+    bool                 tb_pinned;
+    bool                 tb_floating_vis;
+    RECT                 tb_key_rect;
+    RECT                 tb_clip_rect;
+    wchar_t              tb_clip_tip[256];
+
+    rs_scale_mode_t      scale_mode;
+    int32_t              scroll_x;
+    int32_t              scroll_y;
+    bool                 in_scroll_sync;
+    bool                 captured;
+    bool                 fullscreen;
+    bool                 saved_tb_pinned;
+    bool                 disconnecting;
+    int                  modal_depth;
+    bool                 close_pending;
+    bool                 close_show_list;
+    bool                 clip_listening;
+    bool                 clip_self_update;
+    DWORD                last_self_clip_seq;
+    bool                 error_log_opened;
+
+    WINDOWPLACEMENT      saved_wp;
+    DWORD                saved_style;
+    DWORD                saved_exstyle;
+
+    HHOOK                kbd_hook;
+    bool                 hook_lctrl;
+    bool                 hook_rctrl;
+    bool                 hook_lalt;
+    bool                 hook_ralt;
+    uint32_t             suppressed_hotkey_vk;
+
+    uint32_t             last_gw;
+    uint32_t             last_gh;
+
+    uint64_t             cursor_gen;
+    HCURSOR              guest_cursor;
+    bool                 cursor_visible;
+
+    bool                 have_last_pt;
+    POINT                last_pt;
+    HBRUSH               bg_brush;
+    HFONT                status_font;
+    rs_sub_viewer_t      sub_views[RS_WIN_MAX_MONITORS - 1u];
+};
+
+/* win_config.c */
+bool rs_wide_to_utf8(const wchar_t *ws, char *out, size_t cap);
+void rs_utf8_to_wide(const char *s, wchar_t *out, size_t cap);
+bool rs_build_localappdata_path(const wchar_t *leaf, wchar_t *out, size_t cap);
+void rs_init_ini_path(rs_win_app_t *app);
+void rs_load_config_from_disk(rs_win_app_t *app);
+bool rs_save_config_to_disk(rs_win_app_t *app);
+bool rs_resolve_downloads_dir(const rs_win_app_t *app, wchar_t *out_dir, size_t cap);
+
+/* win_pw_dlg.c */
+bool rs_prompt_password_modal(
+    HINSTANCE hinst,
+    HWND owner,
+    const wchar_t *host_label,
+    char *out_pw_utf8,
+    size_t out_cap);
+
+/* win_clipboard.c */
+void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw);
+void rs_viewer_apply_guest_clipboard(rs_viewer_win_t *vw);
+
+/* win_viewer_toolbar.c */
+extern const wchar_t k_key_tooltip[];
+void rs_tb_sync_tooltips(rs_viewer_win_t *vw);
+int rs_viewer_top_inset(const rs_viewer_win_t *vw);
+void rs_viewer_layout_toolbar(rs_viewer_win_t *vw);
+void rs_tb_describe(slit_gui_win *w, void *user);
+bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user);
+LRESULT CALLBACK rs_tb_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+/* win_viewer_input.c */
+void rs_viewer_sync_kbd_hook(rs_viewer_win_t *vw);
+void rs_viewer_clear_kbd_hook(rs_viewer_win_t *vw);
+void rs_viewer_send_ctrl_alt_del(rs_viewer_win_t *vw);
+void rs_viewer_release_capture(rs_viewer_win_t *vw);
+void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable);
+uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp);
+void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy);
+
+/* win_viewer_sub.c */
+void rs_sub_viewers_sync(rs_viewer_win_t *vw);
+void rs_sub_viewers_invalidate(rs_viewer_win_t *vw, WPARAM wp);
+void rs_sub_viewers_close_all(rs_viewer_win_t *vw);
+void rs_viewer_request_monitor_count(rs_viewer_win_t *vw, uint32_t desired_count);
+
+/* win_viewer.c */
+rs_viewport_layout_t rs_viewer_layout_calc(
+    const rs_viewer_win_t *vw,
+    int cw,
+    int ch,
+    uint32_t gw,
+    uint32_t gh);
+void rs_viewer_sync_scrollbars(rs_viewer_win_t *vw);
+void rs_viewer_sync_info_ctx(const rs_viewer_win_t *vw);
+void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list);
+void rs_viewer_close_to_list(rs_viewer_win_t *vw);
+bool rs_viewer_do_upload(rs_viewer_win_t *vw);
+bool rs_viewer_do_download_browse(rs_viewer_win_t *vw);
+bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw);
+bool rs_win_viewer_open(
+    rs_win_app_t *app,
+    const rs_profile_t *prof,
+    proven_u8str_view_t password_utf8);
+
+/* win_conn_panel.c */
+void rs_load_editor_from_selected(rs_win_app_t *app);
+void rs_conn_describe(slit_gui_win *w, void *user);
+bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user);
+void rs_conn_on_close(slit_gui_win *w, void *user);
+
+#endif /* _WIN32 */
+
+#endif /* RUBRASPICE_WIN_UI_INTERNAL_H */

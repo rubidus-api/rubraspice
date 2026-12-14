@@ -58,8 +58,7 @@ proven_err_t rs_decode_bitmap(
     uint32_t palette_ents[256] = { 0 };
     uint16_t num_pal = 0;
     if ((flags & RS_SPICE_BITMAP_FLAG_PAL_FROM_CACHE) != 0u) {
-        if (msg.size - pos < 8u) return PROVEN_ERR_INVALID_FORMAT;
-        pos += 8u; /* palette_id */
+        return PROVEN_ERR_UNSUPPORTED;
     } else {
         if (msg.size - pos < 4u) return PROVEN_ERR_INVALID_FORMAT;
         uint32_t pal_off = rs_get_u32_le(msg.ptr + pos);

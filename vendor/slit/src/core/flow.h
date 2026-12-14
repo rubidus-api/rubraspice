@@ -10,7 +10,7 @@ enum { SLIT__BOX, SLIT__BREAK, SLIT__FILL };
 typedef struct {
     const wchar_t *text; int len;
     int width;              /* px; 0: the text's width plus padding */
-    unsigned char kind, font;
+    unsigned char kind, font, key, key_explicit;
 } slit__item;
 
 /* One drawn piece: a box, a fill, or a line's piece of a long box's text. */
@@ -31,6 +31,9 @@ typedef struct {
  * leaves over, so a box after a fill sits at the right. */
 int slit__flow(const slit__port *p, const slit__item *it, int n, const slit__flow_metrics *m,
                slit__frag *frags, int cap, int *lines);
+/* Variant with optional no_wrap: leaves lines unwrapped so content can scroll horizontally. */
+int slit__flow_ex(const slit__port *p, const slit__item *it, int n, const slit__flow_metrics *m,
+                  int no_wrap, slit__frag *frags, int cap, int *lines);
 
 /* Scrolling: the first visible line, clamped so the last page is full. */
 int slit__scroll_clamp(int top, int lines, int visible);
@@ -42,6 +45,13 @@ int slit__scrollbar_layout(slit__rect view, int bar_w, int arrow_h, int min_thum
                            int lines, int visible, int top, slit__scrollbar *sb);
 enum { SLIT__HIT_NONE, SLIT__HIT_UP, SLIT__HIT_DOWN, SLIT__HIT_THUMB, SLIT__HIT_PAGE_UP, SLIT__HIT_PAGE_DOWN };
 int slit__scrollbar_hit(const slit__scrollbar *sb, int x, int y);
+
+/* The horizontal bar at the bottom of view: track, thumb, and both arrows at the right (left
+ * beside right). Reuses SLIT__HIT_* (UP=left, DOWN=right, PAGE_UP=page-left, PAGE_DOWN=page-right). */
+typedef struct { slit__rect bar, track, thumb, left, right; } slit__hscrollbar;
+int slit__hscrollbar_layout(slit__rect view, int bar_h, int arrow_w, int min_thumb,
+                            int content_w, int view_w, int scroll_x, slit__hscrollbar *sb);
+int slit__hscrollbar_hit(const slit__hscrollbar *sb, int x, int y);
 
 /* Which frag is under (x, y) in flow coordinates (scroll already added); -1 for none. */
 int slit__flow_hit(const slit__frag *f, int n, int x, int y);

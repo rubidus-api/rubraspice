@@ -15,11 +15,18 @@
 | **Key** | **Passthrough Input (`Ctrl+Alt+F12`)**: 포인터를 뷰어 안에 가두고 `Win`·`Alt+Tab`·`Alt+Esc`·`Alt+F4`·`PrintScreen` 등 시스템 키를 `WH_KEYBOARD_LL`로 게스트에 전달합니다(마우스 오버 시 영문 툴팁 안내). |
 | **Clip.** | 게스트 `vdagent` 클립보드 연동 상태 표시 및 전환(게스트 에이전트 미연결 시 비활성, 연결 시 활성/일시중지 및 상세 툴팁 표시). |
 | **Disconnect** | 눌린 키·버튼을 일괄 해제하고 워커 스레드와 SPICE 채널을 종료해 접속 목록 창으로 돌아갑니다. |
-| **Res.** | **Display & Resolution** 창을 열어 스케일 모드, 강제 게스트 해상도(`VD_AGENT_MONITORS_CONFIG` 프리셋·직접 입력), 전체 화면(`Ctrl+Alt+Enter`), **Ctrl+Alt+Del**, **Session Info**, **Messages & Log**, **Global Settings**에 접근합니다. |
+| **Res.** | **Display & Resolution** 창을 열어 스케일 모드, 모니터 선택(`1..4`), 강제 게스트 해상도(`VD_AGENT_MONITORS_CONFIG` 프리셋·직접 입력), 전체 화면(`Ctrl+Alt+Enter`), **Ctrl+Alt+Del**, **Session Info**, **Messages & Log**, **USB Devices...**, **Global Settings**에 접근합니다. |
 | **Up** | Windows 기본 파일 열기 대화상자(`GetOpenFileNameW`)로 파일을 선택해 `vdagent`로 업로드합니다(뷰어 창 드래그 앤 드롭도 지원). |
 | **Dn** | 다운로드 폴더(`download_dir` 또는 `<실행폴더>\downloads`)를 초기 경로로 Windows 기본 파일 열기 대화상자를 열어 받은 파일을 확인합니다. |
 
 게스트 해상도는 뷰어 창 제목(`RubraSpice — <프로필> (WxH)`)에 표시되며, 오류 및 이벤트 메시지는 별도 **Messages & Log** 창에, 실시간 RX/TX 전송률 및 코덱 통계는 **Session Info** 창에 표시됩니다.
+
+## 멀티모니터·오디오·공유 폴더·스마트카드·USB
+
+- **멀티모니터**: 최대 4개 게스트 디스플레이를 지원합니다(`win_viewer_sub.c`). 보조 디스플레이는 각각 Per-Monitor DPI v2 창으로 열리며 `MONITORS_CONFIG`로 전체 가상 화면 배치를 협상합니다.
+- **오디오 (`Playback` / `Record`)**: WASAPI 출력/녹음과 Windows Media Foundation `MSOpusDecoder`(RFC 7845 `OpusHead`) 또는 원시 PCM 폴백으로 오디오를 재생·전송합니다(**Global Settings**에서 활성화/해제 가능).
+- **공유 폴더 및 스마트카드**: 지정한 로컬 폴더(`shared_dir`)를 `spice-webdavd` HTTP/1.1로 공유(읽기 전용/읽기-쓰기)하고 Windows `winscard.dll`을 통해 로컬 PC/SC 스마트카드 리더기를 게스트로 전달합니다.
+- **USB 리디렉션 및 HiDPI 동기화**: **Global Settings**에서 Host <-> Guest **HiDPI Sync**(`logical`, `guest_native`, `client_only`)를 선택할 수 있습니다. **USB Devices...** 창은 `UsbDkHelper.dll`로 연결된 USB 장치를 나열하며, 미설치 시 **Install UsbDk...** 콘솔 안내를 제공합니다.
 
 ## 키보드·마우스·커서 전달
 

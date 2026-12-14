@@ -4,8 +4,40 @@
 #include "rs_rsa_oaep.h"
 #include "rs_wire.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+
+static void rs_spice_channel_reset_fields(rs_spice_channel_t *ch, bool init_atomics) {
+    if (ch == nullptr) return;
+    ch->tcp = (proven_net_conn_t){ 0 };
+    ch->transport = (proven_transport_t){ 0 };
+    ch->tls_store = nullptr;
+    ch->tls_config = nullptr;
+    ch->owns_transport = false;
+    ch->mini_header = false;
+    ch->tx_serial = 0u;
+    ch->ack_window = 0u;
+    ch->ack_count = 0u;
+    ch->ack_generation = 0u;
+    ch->common_caps = 0u;
+    ch->channel_caps = 0u;
+    ch->connection_id = 0u;
+    ch->channel_type = 0u;
+    ch->channel_id = 0u;
+    ch->max_msg_bytes = 0u;
+    if (init_atomics) {
+        atomic_init(&ch->rx_bytes, 0u);
+        atomic_init(&ch->tx_bytes, 0u);
+        atomic_init(&ch->rx_msgs, 0u);
+        atomic_init(&ch->tx_msgs, 0u);
+    } else {
+        atomic_store_explicit(&ch->rx_bytes, 0u, memory_order_relaxed);
+        atomic_store_explicit(&ch->tx_bytes, 0u, memory_order_relaxed);
+        atomic_store_explicit(&ch->rx_msgs, 0u, memory_order_relaxed);
+        atomic_store_explicit(&ch->tx_msgs, 0u, memory_order_relaxed);
+    }
+}
 
 static void rs_diag_fail(
     rs_spice_diag_t *diag,
@@ -188,7 +220,7 @@ proven_err_t rs_spice_link_decode_reply(
     return PROVEN_OK;
 }
 
-proven_err_t rs_spice_channel_handshake_transport(
+static proven_err_t rs_spice_channel_handshake_internal(
     proven_transport_t t,
     const rs_spice_handshake_opts_t *opts,
     proven_net_deadline_t until,
@@ -214,8 +246,6 @@ proven_err_t rs_spice_channel_handshake_transport(
         return PROVEN_ERR_INVALID_ARG;
     }
 
-    out->transport = t;
-    out->owns_transport = false;
     out->mini_header = false;
     out->tx_serial = 0;
     out->ack_window = 0;
@@ -386,6 +416,28 @@ proven_err_t rs_spice_channel_handshake_transport(
     return PROVEN_OK;
 }
 
+proven_err_t rs_spice_channel_handshake_transport(
+    proven_transport_t t,
+    const rs_spice_handshake_opts_t *opts,
+    proven_net_deadline_t until,
+    rs_spice_channel_t *out,
+    rs_spice_link_err_t *out_link_err) {
+    if (out_link_err != nullptr) {
+        *out_link_err = RS_SPICE_LINK_ERR_ERROR;
+    }
+    if (out != nullptr) {
+        rs_spice_channel_reset_fields(out, true);
+    }
+    rs_spice_diag_t *diag = (opts != nullptr) ? opts->diag : nullptr;
+    if (!proven_transport_is_valid(t) || opts == nullptr || out == nullptr) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    out->transport = t;
+    out->owns_transport = false;
+    return rs_spice_channel_handshake_internal(t, opts, until, out, out_link_err);
+}
+
 proven_err_t rs_spice_channel_connect(
     proven_allocator_t alloc,
     const rs_spice_connect_options_t *opts,
@@ -394,6 +446,9 @@ proven_err_t rs_spice_channel_connect(
     if (out_link_err != nullptr) {
         *out_link_err = RS_SPICE_LINK_ERR_ERROR;
     }
+    if (out != nullptr) {
+        rs_spice_channel_reset_fields(out, true);
+    }
     rs_spice_diag_t *diag = (opts != nullptr) ? opts->diag : nullptr;
     if (diag != nullptr) {
         memset(diag, 0, sizeof(*diag));
@@ -401,7 +456,12 @@ proven_err_t rs_spice_channel_connect(
         diag->use_tls = opts->use_tls;
         diag->link_err = RS_SPICE_LINK_ERR_ERROR;
     }
-    if (opts == nullptr || out == nullptr || opts->host.size == 0 || opts->port == 0) {
+    if (!proven_alloc_is_valid(alloc) || opts == nullptr || out == nullptr ||
+        opts->host.size == 0 || opts->host.ptr == nullptr || opts->port == 0 ||
+        opts->password.size > RS_SPICE_MAX_PASSWORD_LEN ||
+        (opts->password.size > 0 && opts->password.ptr == nullptr) ||
+        (opts->ca_pem.size > 0 && opts->ca_pem.ptr == nullptr) ||
+        (opts->tls_hostname.size > 0 && opts->tls_hostname.ptr == nullptr)) {
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
@@ -410,7 +470,6 @@ proven_err_t rs_spice_channel_connect(
         return PROVEN_ERR_INVALID_ARG;
     }
 
-    memset(out, 0, sizeof(*out));
     uint32_t timeout_ms = opts->timeout_ms > 0 ? opts->timeout_ms : 5000u;
     proven_net_deadline_t until = proven_net_deadline_in(timeout_ms);
 
@@ -509,8 +568,9 @@ proven_err_t rs_spice_channel_connect(
 
     out->tls_store = store;
     out->tls_config = tls_cfg;
-    err = rs_spice_channel_handshake_transport(transport, &hs, until, out, out_link_err);
+    out->transport = transport;
     out->owns_transport = true;
+    err = rs_spice_channel_handshake_internal(transport, &hs, until, out, out_link_err);
 
     if (!proven_is_ok(err)) {
         rs_spice_channel_close(out);
@@ -534,7 +594,7 @@ void rs_spice_channel_close(rs_spice_channel_t *ch) {
         proven_cert_store_destroy(ch->tls_store);
         ch->tls_store = nullptr;
     }
-    memset(ch, 0, sizeof(*ch));
+    rs_spice_channel_reset_fields(ch, false);
 }
 
 proven_err_t rs_spice_channel_write_msg(
@@ -830,7 +890,7 @@ proven_err_t rs_spice_parse_channels_list(
         body.size < needed) {
         return PROVEN_ERR_INVALID_FORMAT;
     }
-    if (n > 0 && out_list == nullptr) {
+    if (cap > 0 && out_list == nullptr) {
         return PROVEN_ERR_INVALID_ARG;
     }
     size_t copy_n = (size_t)n < cap ? (size_t)n : cap;
@@ -839,6 +899,9 @@ proven_err_t rs_spice_parse_channels_list(
         out_list[i].id = body.ptr[4u + i * 2u + 1u];
     }
     *out_count = (size_t)n;
+    if ((size_t)n > cap) {
+        return PROVEN_ERR_OUT_OF_BOUNDS;
+    }
     return PROVEN_OK;
 }
 

@@ -374,6 +374,7 @@ proven_err_t rs_decode_quic(
                 }
             }
         } else {
+            rle_remain = 0u;
             for (uint32_t x = 0; x < width; ++x) {
                 if (x > 0u &&
                     memcmp(cur_row + (size_t)(x - 1u) * 4u, prev_row + (size_t)(x - 1u) * 4u, 4u) == 0 &&
@@ -387,7 +388,7 @@ proven_err_t rs_decode_quic(
                         }
                         continue;
                     }
-                } else if (rle_remain > 0u) {
+                } else if (x > 0u && rle_remain > 0u) {
                     --rle_remain;
                     memcpy(cur_row + (size_t)x * 4u, cur_row + (size_t)(x - 1u) * 4u, 4u);
                     for (uint32_t c = 0; c < n_channels; ++c) {

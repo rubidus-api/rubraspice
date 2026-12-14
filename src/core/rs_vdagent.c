@@ -442,6 +442,45 @@ proven_err_t rs_vdagent_parse_clipboard_data(
     return PROVEN_OK;
 }
 
+static bool rs_is_win_reserved_name(const char *s, size_t len) {
+    if (s == nullptr || len == 0u) return false;
+    size_t stem_len = len;
+    for (size_t i = 0u; i < len; ++i) {
+        if (s[i] == '.') {
+            stem_len = i;
+            break;
+        }
+    }
+    while (stem_len > 0u && s[stem_len - 1u] == ' ') {
+        --stem_len;
+    }
+    if (stem_len < 3u || stem_len > 4u) return false;
+
+    char up[5] = { 0 };
+    for (size_t i = 0u; i < stem_len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'a' && c <= 'z') c = (unsigned char)(c - ('a' - 'A'));
+        up[i] = (char)c;
+    }
+    if (stem_len == 3u) {
+        return strcmp(up, "CON") == 0 || strcmp(up, "PRN") == 0 ||
+               strcmp(up, "AUX") == 0 || strcmp(up, "NUL") == 0;
+    }
+    if ((strncmp(up, "COM", 3) == 0 || strncmp(up, "LPT", 3) == 0) &&
+        up[3] >= '0' && up[3] <= '9') {
+        return true;
+    }
+    return false;
+}
+
+static size_t rs_utf8_seq_len(unsigned char lead) {
+    if (lead < 0x80u) return 1u;
+    if ((lead & 0xE0u) == 0xC0u) return 2u;
+    if ((lead & 0xF0u) == 0xE0u) return 3u;
+    if ((lead & 0xF8u) == 0xF0u) return 4u;
+    return 1u;
+}
+
 proven_err_t rs_vdagent_sanitize_filename(
     proven_u8str_view_t raw,
     char *out,
@@ -449,6 +488,7 @@ proven_err_t rs_vdagent_sanitize_filename(
     if (out == nullptr || cap < 2u || raw.ptr == nullptr || raw.size == 0u) {
         return PROVEN_ERR_INVALID_ARG;
     }
+    out[0] = '\0';
     size_t start = 0u;
     for (size_t i = 0u; i < raw.size; ++i) {
         char ch = (char)raw.ptr[i];
@@ -462,21 +502,71 @@ proven_err_t rs_vdagent_sanitize_filename(
     if (base.size == 0u) return PROVEN_ERR_INVALID_ARG;
 
     size_t w = 0u;
-    for (size_t i = 0u; i < base.size && w < cap - 1u; ++i) {
+    for (size_t i = 0u; i < base.size && w < cap - 1u;) {
         unsigned char ch = base.ptr[i];
+        /* Strip Unicode Bidi control sequences (U+061C, U+200E-200F, U+202A-202E, U+2066-2069) */
+        if (ch == 0xD8u && i + 1u < base.size && base.ptr[i + 1u] == 0x9Cu) {
+            out[w++] = '_';
+            i += 2u;
+            continue;
+        }
+        if (ch == 0xE2u && i + 2u < base.size) {
+            unsigned char b1 = base.ptr[i + 1u];
+            unsigned char b2 = base.ptr[i + 2u];
+            bool is_bidi = (b1 == 0x80u && ((b2 >= 0x8Eu && b2 <= 0x8Fu) || (b2 >= 0xAAu && b2 <= 0xAEu))) ||
+                           (b1 == 0x81u && (b2 >= 0xA6u && b2 <= 0xA9u));
+            if (is_bidi) {
+                out[w++] = '_';
+                i += 3u;
+                continue;
+            }
+        }
         if (ch < 0x20u || ch == 0x7fu ||
             ch == '<' || ch == '>' || ch == ':' || ch == '"' ||
             ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*') {
             out[w++] = '_';
-        } else {
-            out[w++] = (char)ch;
+            ++i;
+            continue;
         }
+        if (ch < 0x80u) {
+            out[w++] = (char)ch;
+            ++i;
+            continue;
+        }
+        size_t slen = rs_utf8_seq_len(ch);
+        if (slen == 1u) {
+            /* Invalid orphan continuation or overlong byte (>= 0x80 with len 1) */
+            out[w++] = '_';
+            ++i;
+            continue;
+        }
+        if (i + slen > base.size || w + slen > cap - 1u) {
+            break;
+        }
+        bool seq_ok = true;
+        for (size_t k = 1u; k < slen; ++k) {
+            if ((base.ptr[i + k] & 0xC0u) != 0x80u) {
+                seq_ok = false;
+                break;
+            }
+        }
+        if (!seq_ok) {
+            out[w++] = '_';
+            ++i;
+            continue;
+        }
+        for (size_t k = 0u; k < slen; ++k) {
+            out[w++] = (char)base.ptr[i + k];
+        }
+        i += slen;
     }
     while (w > 0u && (out[w - 1u] == ' ' || out[w - 1u] == '.')) {
         --w;
     }
     out[w] = '\0';
-    if (w == 0u || strcmp(out, ".") == 0 || strcmp(out, "..") == 0) {
+    if (w == 0u || strcmp(out, ".") == 0 || strcmp(out, "..") == 0 ||
+        rs_is_win_reserved_name(out, w)) {
+        out[0] = '\0';
         return PROVEN_ERR_INVALID_ARG;
     }
     return PROVEN_OK;
@@ -547,9 +637,12 @@ proven_err_t rs_vdagent_parse_file_xfer_start(
         proven_u8str_view_t v = proven_u8str_view_trim(
             proven_u8str_view_slice(line, eq + 1u, line.size - (eq + 1u)));
         if (proven_u8str_view_eq_ascii_ci(k, PROVEN_LIT("name")) != 0) {
-            if (proven_is_ok(rs_vdagent_sanitize_filename(v, parsed_name, sizeof(parsed_name)))) {
-                have_name = true;
+            char tmp_name[260] = { 0 };
+            if (!proven_is_ok(rs_vdagent_sanitize_filename(v, tmp_name, sizeof(tmp_name)))) {
+                return PROVEN_ERR_INVALID_FORMAT;
             }
+            memcpy(parsed_name, tmp_name, sizeof(parsed_name));
+            have_name = true;
         } else if (proven_u8str_view_eq_ascii_ci(k, PROVEN_LIT("size")) != 0) {
             proven_u64 sz64 = 0u;
             if (proven_is_ok(proven_u8str_view_parse_u64(v, 10u, nullptr, &sz64))) {

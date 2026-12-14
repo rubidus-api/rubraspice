@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.0.5] - 2026-12-14
+
+### Added
+
+- Selectable 3-mode guest-to-host download policy (`download_policy=off|ask|auto`, defaulting to `ask` per-file confirmation dialog) in `rs_settings`, Global Settings UI (`win_settings_dlg.c`), and Viewer (`WM_APP_XFER_ASK` / `rs_win_session_{peek,respond}_download_prompt`).
+- Shared Win32 modal dialog loop runner (`src/win/win_modal.{h,c}`) with `WM_QUIT` re-propagation and `WM_DESTROY`/`WM_NCDESTROY` handling across password, resolution, and settings modals.
+- Adversarial security & memory-safety regression suite (`tests/test_security.{h,c}`, integrated into `tests/test_core.c` under ASan+UBSan).
+
+### Security
+
+- Replaced `ShellExecuteW(..., L"open", ...)` on untrusted guest-downloaded files (`Dn` button) with safe Explorer folder reveal (`SHOpenFolderAndSelectItems` / `explore`) and added `OFN_NODEREFERENCELINKS`; attached `Zone.Identifier` (`ZoneId=3`) Mark-of-the-Web and atomic `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` creation on saved downloads.
+- Hardened DLL search order via `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` and `LoadLibraryExW(L"mfplat.dll", ..., LOAD_LIBRARY_SEARCH_SYSTEM32)`.
+- Hardened `rs_vdagent_sanitize_filename` (rejecting Windows DOS reserved device names `CON`/`PRN`/`AUX`/`NUL`/`COM0-9`/`LPT0-9`, stripping Unicode Bidi overrides, preserving valid UTF-8 codepoint boundaries) and fixed `rs_vdagent_parse_file_xfer_start` duplicate invalid `name=` bypass.
+- Wiped `proven_sha1_t` stack state in `rs_mgf1_sha1` (`rs_rsa_oaep.c`) and temporary clipboard conversion buffers; fixed `GlobalLock` failure publishing uninitialized `HGLOBAL` (`win_log.c`) and `CF_UNICODETEXT` OOB reads (`win_ui.c`).
+- Replaced relative CWD fallbacks for `rubraspice.ini` and `downloads` with `%LOCALAPPDATA%\RubraSpice\` fallback (fail-closed if unavailable).
+
+### Fixed
+
+- Fixed signed `int32_t` overflow/OOB in `rs_handle_copy_bits` (+ `base.clip`), `rs_blit_clipped`, and `rs_handle_draw_fill` (`rs_display.c`), `STREAM_CREATE` 8-byte over-read (`< 56u`), QUIC cross-scanline `rle_remain` OOB read (`rs_img_quic.c`), odd-width NV12 over-read (`win_codec.c`), and uninitialized heap blit on `MF_E_TRANSFORM_NEED_MORE_INPUT` (`PROVEN_ERR_AGAIN`).
+- Fixed TLS transport/session-key leak on early connect arg validation failure, removed `memset` over `_Atomic` channel counters, initialized all fields in `rs_spice_channel_handshake_transport`, and returned `PROVEN_ERR_OUT_OF_BOUNDS` in `rs_spice_parse_channels_list` when `n > cap`.
+- Fixed viewer modal UAF (`modal_depth` / `close_pending`), `win_log.c` `CRITICAL_SECTION` UAF and data race (`SRWLOCK` + atomic state), VDAgent `tx_q` partial-chunk framing corruption & disconnect purge, blocking file I/O under `agent_lock`, upload `ReadFile` queue wedge, and `rs_win_session_stop` / worker error teardown races.
+
 ## [0.0.4] - 2026-12-14
 
 ### Added

@@ -10,6 +10,7 @@
 #include "test_p2.h"
 #include "test_p3.h"
 #include "test_p4.h"
+#include "test_security.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -169,6 +170,7 @@ int main(int argc, char **argv) {
     if (test_p2_run_all() != 0) return 1;
     if (test_p3_run_all() != 0) return 1;
     if (test_p4_run_all() != 0) return 1;
-    printf("rubraspice test_core: all 5 test groups passed\n");
+    if (test_security_run_all() != 0) return 1;
+    printf("rubraspice test_core: all 6 test groups passed\n");
     return 0;
 }

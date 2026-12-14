@@ -109,6 +109,13 @@ struct rs_win_session {
     rs_xfer_state_t        dn;
     rs_win_xfer_info_t     xfer_snap;
 
+    bool                   dn_prompt_pending;
+    bool                   dn_prompt_decided;
+    bool                   dn_prompt_accept;
+    uint32_t               dn_prompt_id;
+    uint64_t               dn_prompt_size;
+    char                   dn_prompt_name[RS_PROFILE_CA_CAP];
+
     rs_spice_channel_t     main_ch;
     rs_spice_channel_t     disp_ch;
     rs_spice_channel_t     cur_ch;
@@ -126,6 +133,16 @@ struct rs_win_session {
     HANDLE                 inp_th;
 };
 
+static void rs_sess_post_ui(rs_win_session_t *s, UINT msg, WPARAM wp, LPARAM lp) {
+    if (s == nullptr || InterlockedCompareExchange(&s->stop_req, 0, 0) != 0) return;
+    EnterCriticalSection(&s->state_lock);
+    HWND hwnd = s->notify_hwnd;
+    LeaveCriticalSection(&s->state_lock);
+    if (hwnd != nullptr && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
+        (void)PostMessageW(hwnd, msg, wp, lp);
+    }
+}
+
 static void rs_sess_set_status(
     rs_win_session_t *s,
     rs_win_session_phase_t phase,
@@ -136,9 +153,10 @@ static void rs_sess_set_status(
         wcsncpy(s->status_msg, msg, 383u);
         s->status_msg[383] = L'\0';
     }
+    HWND hwnd = s->notify_hwnd;
     LeaveCriticalSection(&s->state_lock);
-    if (s->notify_hwnd != nullptr) {
-        PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)phase, 0);
+    if (hwnd != nullptr && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
+        (void)PostMessageW(hwnd, WM_APP_SESSION_STATE, (WPARAM)phase, 0);
     }
 }
 
@@ -208,6 +226,13 @@ typedef struct {
     rs_win_session_t *s;
 } rs_chunk_push_ctx_t;
 
+static size_t rs_vdagent_chunks_needed(size_t payload_size) {
+    size_t wire = 20u + payload_size;
+    size_t per = RS_VD_AGENT_MAX_DATA_SIZE - 4u; /* VDP chunk header is 4 bytes */
+    if (wire == 0u) return 1u;
+    return (wire + per - 1u) / per;
+}
+
 static proven_err_t rs_agent_push_chunk_locked_cb(void *vctx, proven_mem_view_t chunk_frame) {
     rs_chunk_push_ctx_t *ctx = (rs_chunk_push_ctx_t *)vctx;
     rs_win_session_t *s = ctx->s;
@@ -224,14 +249,50 @@ static proven_err_t rs_agent_push_chunk_locked_cb(void *vctx, proven_mem_view_t 
     return PROVEN_OK;
 }
 
-static void rs_agent_queue_msg_locked(
+static proven_err_t rs_agent_queue_msg_locked(
     rs_win_session_t *s,
     uint32_t msg_type,
     uint64_t opaque,
     proven_mem_view_t payload) {
-    if (!s->agent_connected) return;
+    if (!s->agent_connected || s->tx_q == nullptr) return PROVEN_ERR_INVALID_STATE;
+    size_t need = rs_vdagent_chunks_needed(payload.size);
+    if (need > RS_WIN_AGENT_TX_CAP - s->tx_count) {
+        return PROVEN_ERR_OUT_OF_BOUNDS;
+    }
+    size_t saved_count = s->tx_count;
     rs_chunk_push_ctx_t ctx = { .s = s };
-    (void)rs_vdagent_chunk_message(msg_type, opaque, payload, rs_agent_push_chunk_locked_cb, &ctx);
+    proven_err_t err = rs_vdagent_chunk_message(
+        msg_type, opaque, payload, rs_agent_push_chunk_locked_cb, &ctx);
+    if (!proven_is_ok(err)) {
+        while (s->tx_count > saved_count) {
+            --s->tx_count;
+            size_t tail = (s->tx_head + s->tx_count) % RS_WIN_AGENT_TX_CAP;
+            if (s->tx_q[tail].bytes != nullptr) {
+                s->alloc.free_fn(s->alloc.ctx, s->tx_q[tail].bytes);
+                s->tx_q[tail] = (rs_agent_chunk_node_t){ 0 };
+            }
+        }
+    }
+    return err;
+}
+
+static void rs_agent_clear_tx_locked(rs_win_session_t *s) {
+    if (s->tx_q != nullptr) {
+        for (size_t i = 0u; i < s->tx_count; ++i) {
+            size_t idx = (s->tx_head + i) % RS_WIN_AGENT_TX_CAP;
+            if (s->tx_q[idx].bytes != nullptr) {
+                s->alloc.free_fn(s->alloc.ctx, s->tx_q[idx].bytes);
+                s->tx_q[idx] = (rs_agent_chunk_node_t){ 0 };
+            }
+        }
+    }
+    s->tx_head = 0u;
+    s->tx_count = 0u;
+    s->agent_client_tokens_pending = 0u;
+    s->host_clip_grab_pending = false;
+    s->dn_prompt_pending = false;
+    s->dn_prompt_decided = false;
+    s->dn_prompt_accept = false;
 }
 
 static uint32_t rs_client_agent_caps(const rs_global_settings_t *settings) {
@@ -269,6 +330,15 @@ static bool rs_agent_has_sel_locked(const rs_win_session_t *s) {
     return rs_vdagent_caps_has(&s->agent_peer_caps, 1u, RS_VD_AGENT_CAP_CLIPBOARD_SELECTION);
 }
 
+static void rs_agent_queue_xfer_status_locked(rs_win_session_t *s, uint32_t xid, uint32_t status) {
+    uint8_t sbuf[8];
+    if (proven_is_ok(rs_vdagent_encode_file_xfer_status(xid, status, sbuf))) {
+        (void)rs_agent_queue_msg_locked(
+            s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
+            (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
+    }
+}
+
 static void rs_xfer_update_snap_locked(
     rs_win_session_t *s,
     bool active,
@@ -293,19 +363,31 @@ static void rs_xfer_update_snap_locked(
         s->xfer_snap.last_status[sizeof(s->xfer_snap.last_status) - 1u] = '\0';
     }
     uint64_t now = GetTickCount64();
-    if ((force_notify || now - s->up.last_ui_notify_ms >= 150u) && s->notify_hwnd != nullptr) {
-        s->up.last_ui_notify_ms = now;
-        PostMessageW(s->notify_hwnd, WM_APP_XFER_UPDATE, 0, 0);
+    uint64_t *last_ms = is_upload ? &s->up.last_ui_notify_ms : &s->dn.last_ui_notify_ms;
+    if (force_notify || now - *last_ms >= 150u) {
+        *last_ms = now;
+        rs_sess_post_ui(s, WM_APP_XFER_UPDATE, 0, 0);
     }
 }
 
-static void rs_close_download_locked(rs_win_session_t *s, bool delete_partial, const char *status_msg) {
+static void rs_take_download_close_locked(
+    rs_win_session_t *s,
+    bool delete_partial,
+    const char *status_msg,
+    HANDLE *out_hf,
+    wchar_t out_del_path[1024]) {
+    if (out_hf != nullptr) *out_hf = INVALID_HANDLE_VALUE;
+    if (out_del_path != nullptr) out_del_path[0] = L'\0';
     if (s->dn.hf != nullptr && s->dn.hf != INVALID_HANDLE_VALUE) {
-        CloseHandle(s->dn.hf);
+        if (out_hf != nullptr) *out_hf = s->dn.hf;
+        else CloseHandle(s->dn.hf);
         s->dn.hf = INVALID_HANDLE_VALUE;
     }
     if (delete_partial && s->dn.full_path[0] != L'\0') {
-        DeleteFileW(s->dn.full_path);
+        if (out_del_path != nullptr) {
+            wcsncpy(out_del_path, s->dn.full_path, 1023u);
+            out_del_path[1023] = L'\0';
+        }
     }
     bool was_active = s->dn.active;
     uint32_t id = s->dn.id;
@@ -320,9 +402,14 @@ static void rs_close_download_locked(rs_win_session_t *s, bool delete_partial, c
     }
 }
 
-static void rs_close_upload_locked(rs_win_session_t *s, const char *status_msg) {
+static void rs_take_upload_close_locked(
+    rs_win_session_t *s,
+    const char *status_msg,
+    HANDLE *out_hf) {
+    if (out_hf != nullptr) *out_hf = INVALID_HANDLE_VALUE;
     if (s->up.hf != nullptr && s->up.hf != INVALID_HANDLE_VALUE) {
-        CloseHandle(s->up.hf);
+        if (out_hf != nullptr) *out_hf = s->up.hf;
+        else CloseHandle(s->up.hf);
         s->up.hf = INVALID_HANDLE_VALUE;
     }
     bool was_active = s->up.active;
@@ -338,16 +425,42 @@ static void rs_close_upload_locked(rs_win_session_t *s, const char *status_msg) 
     }
 }
 
-static bool rs_make_download_path(
-    const rs_global_settings_t *settings,
-    const char *safe_name_utf8,
-    wchar_t *out_path,
-    size_t out_cap) {
-    wchar_t dir_w[512] = { 0 };
+static void rs_close_download_locked(rs_win_session_t *s, bool delete_partial, const char *status_msg) {
+    HANDLE hf = INVALID_HANDLE_VALUE;
+    wchar_t del_path[1024] = { 0 };
+    rs_take_download_close_locked(s, delete_partial, status_msg, &hf, del_path);
+    if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+    if (del_path[0] != L'\0') DeleteFileW(del_path);
+}
+
+static void rs_close_upload_locked(rs_win_session_t *s, const char *status_msg) {
+    HANDLE hf = INVALID_HANDLE_VALUE;
+    rs_take_upload_close_locked(s, status_msg, &hf);
+    if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+}
+
+static void rs_write_motw_zone_identifier(const wchar_t *file_path) {
+    if (file_path == nullptr || file_path[0] == L'\0') return;
+    wchar_t ads_path[1056] = { 0 };
+    int n = _snwprintf(ads_path, 1056u, L"%ls:Zone.Identifier", file_path);
+    if (n <= 0 || n >= 1056) return;
+    HANDLE hads = CreateFileW(
+        ads_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hads != INVALID_HANDLE_VALUE) {
+        static const char k_motw[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        DWORD wrote = 0u;
+        (void)WriteFile(hads, k_motw, (DWORD)(sizeof(k_motw) - 1u), &wrote, nullptr);
+        CloseHandle(hads);
+    }
+}
+
+static bool rs_resolve_download_dir_w(const rs_global_settings_t *settings, wchar_t *dir_w, size_t dir_cap) {
+    if (dir_w == nullptr || dir_cap < 16u) return false;
+    dir_w[0] = L'\0';
     if (settings != nullptr && settings->download_dir[0] != '\0') {
-        if (MultiByteToWideChar(CP_UTF8, 0, settings->download_dir, -1, dir_w, 512) <= 0) {
-            return false;
-        }
+        int wn = MultiByteToWideChar(CP_UTF8, 0, settings->download_dir, -1, dir_w, (int)dir_cap);
+        if (wn <= 0) return false;
+        dir_w[dir_cap - 1u] = L'\0';
     } else {
         wchar_t exe_w[512] = { 0 };
         DWORD en = GetModuleFileNameW(nullptr, exe_w, 512u);
@@ -355,27 +468,64 @@ static bool rs_make_download_path(
             wchar_t *sl = wcsrchr(exe_w, L'\\');
             if (sl == nullptr) sl = wcsrchr(exe_w, L'/');
             if (sl != nullptr) *(sl + 1) = L'\0';
-            _snwprintf(dir_w, 512u, L"%lsdownloads", exe_w);
+            int sn = _snwprintf(dir_w, dir_cap, L"%lsdownloads", exe_w);
+            if (sn <= 0 || (size_t)sn >= dir_cap) return false;
         } else {
-            wcscpy(dir_w, L"downloads");
+            wchar_t app_dir[512] = { 0 };
+            DWORD lalen = GetEnvironmentVariableW(L"LOCALAPPDATA", app_dir, 512u);
+            if (lalen == 0u || lalen >= 512u) return false;
+            wchar_t base_dir[544] = { 0 };
+            int bn = _snwprintf(base_dir, 544u, L"%ls\\RubraSpice", app_dir);
+            if (bn <= 0 || bn >= 544) return false;
+            if (!CreateDirectoryW(base_dir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+                return false;
+            }
+            int sn = _snwprintf(dir_w, dir_cap, L"%ls\\downloads", base_dir);
+            if (sn <= 0 || (size_t)sn >= dir_cap) return false;
         }
-        dir_w[511] = L'\0';
     }
-    (void)CreateDirectoryW(dir_w, nullptr);
+    if (!CreateDirectoryW(dir_w, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        return false;
+    }
+    return true;
+}
+
+static HANDLE rs_create_download_file_atomic(
+    const rs_global_settings_t *settings,
+    const char *safe_name_utf8,
+    wchar_t *out_path,
+    size_t out_cap) {
+    if (safe_name_utf8 == nullptr || safe_name_utf8[0] == '\0' || out_path == nullptr || out_cap < 16u) {
+        return INVALID_HANDLE_VALUE;
+    }
+    wchar_t dir_w[512] = { 0 };
+    if (!rs_resolve_download_dir_w(settings, dir_w, 512u)) {
+        return INVALID_HANDLE_VALUE;
+    }
 
     wchar_t wname[260] = { 0 };
     if (MultiByteToWideChar(CP_UTF8, 0, safe_name_utf8, -1, wname, 260) <= 0) {
-        return false;
+        return INVALID_HANDLE_VALUE;
     }
 
     size_t dlen = wcslen(dir_w);
     const wchar_t *sep = (dlen > 0u && (dir_w[dlen - 1u] == L'\\' || dir_w[dlen - 1u] == L'/')) ? L"" : L"\\";
-    _snwprintf(out_path, out_cap, L"%ls%ls%ls", dir_w, sep, wname);
-    out_path[out_cap - 1u] = L'\0';
-
-    if (GetFileAttributesW(out_path) == INVALID_FILE_ATTRIBUTES) {
-        return true;
+    int n0 = _snwprintf(out_path, out_cap, L"%ls%ls%ls", dir_w, sep, wname);
+    if (n0 > 0 && (size_t)n0 < out_cap) {
+        HANDLE hf = CreateFileW(
+            out_path, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) {
+            rs_write_motw_zone_identifier(out_path);
+            return hf;
+        }
+        if (GetLastError() != ERROR_FILE_EXISTS) {
+            return INVALID_HANDLE_VALUE;
+        }
+    } else {
+        return INVALID_HANDLE_VALUE;
     }
+
     wchar_t *dot = wcsrchr(wname, L'.');
     wchar_t stem[260] = { 0 };
     const wchar_t *ext = L"";
@@ -389,13 +539,22 @@ static bool rs_make_download_path(
     }
 
     for (unsigned idx = 1u; idx < 1000u; ++idx) {
-        _snwprintf(out_path, out_cap, L"%ls%ls%ls (%u)%ls", dir_w, sep, stem, idx, ext);
-        out_path[out_cap - 1u] = L'\0';
-        if (GetFileAttributesW(out_path) == INVALID_FILE_ATTRIBUTES) {
-            return true;
+        int ni = _snwprintf(out_path, out_cap, L"%ls%ls%ls (%u)%ls", dir_w, sep, stem, idx, ext);
+        if (ni <= 0 || (size_t)ni >= out_cap) {
+            return INVALID_HANDLE_VALUE;
+        }
+        HANDLE hf = CreateFileW(
+            out_path, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) {
+            rs_write_motw_zone_identifier(out_path);
+            return hf;
+        }
+        if (GetLastError() != ERROR_FILE_EXISTS) {
+            return INVALID_HANDLE_VALUE;
         }
     }
-    return false;
+    return INVALID_HANDLE_VALUE;
 }
 
 static proven_err_t rs_agent_on_msg_cb(
@@ -553,9 +712,7 @@ static proven_err_t rs_agent_on_msg_cb(
         }
         LeaveCriticalSection(&s->agent_lock);
         if (notify_clip) {
-            if (s->notify_hwnd != nullptr) {
-                PostMessageW(s->notify_hwnd, WM_APP_CLIPBOARD_DATA, 0, 0);
-            }
+            rs_sess_post_ui(s, WM_APP_CLIPBOARD_DATA, 0, 0);
             rs_win_log_appendf_utf8("INFO", "[Clipboard] Received %zu bytes UTF-8 from guest", clen);
         }
         break;
@@ -568,45 +725,85 @@ static proven_err_t rs_agent_on_msg_cb(
         uint32_t reply_status = RS_VD_AGENT_FILE_XFER_STATUS_ERROR;
         bool parsed = proven_is_ok(rs_vdagent_parse_file_xfer_start(
             payload, &xid, fname, sizeof(fname), &fsize));
+        if (!parsed && payload.size >= 4u) {
+            xid = rs_get_u32_le(payload.ptr);
+        }
+
+        rs_global_settings_t cfg_copy = { 0 };
+        bool try_auto_open = false;
+        bool ask_user = false;
+        bool have_xid_for_reply = (parsed || payload.size >= 4u);
 
         EnterCriticalSection(&s->agent_lock);
-        if (!s->settings.file_xfer_enabled) {
+        if (!s->settings.file_xfer_enabled || s->settings.download_policy == RS_DL_POLICY_OFF) {
             reply_status = RS_VD_AGENT_FILE_XFER_STATUS_DISABLED;
-        } else if (!parsed || fsize > RS_WIN_DL_MAX_BYTES || s->dn.active) {
+        } else if (!parsed || fsize > RS_WIN_DL_MAX_BYTES || s->dn.active || s->dn_prompt_pending) {
             reply_status = RS_VD_AGENT_FILE_XFER_STATUS_ERROR;
+        } else if (s->settings.download_policy == RS_DL_POLICY_ASK) {
+            s->dn_prompt_pending = true;
+            s->dn_prompt_decided = false;
+            s->dn_prompt_accept = false;
+            s->dn_prompt_id = xid;
+            s->dn_prompt_size = fsize;
+            snprintf(s->dn_prompt_name, sizeof(s->dn_prompt_name), "%s", fname);
+            s->dn_prompt_name[sizeof(s->dn_prompt_name) - 1u] = '\0';
+            ask_user = true;
         } else {
+            cfg_copy = s->settings;
+            try_auto_open = true;
+        }
+        if (!ask_user && !try_auto_open && have_xid_for_reply) {
+            rs_agent_queue_xfer_status_locked(s, xid, reply_status);
+        }
+        LeaveCriticalSection(&s->agent_lock);
+
+        if (ask_user) {
+            rs_sess_post_ui(s, WM_APP_XFER_ASK, (WPARAM)xid, 0);
+            rs_win_log_appendf_utf8("INFO", "[Xfer] Awaiting user confirmation for id=%u \"%s\" (%llu B)",
+                                    (unsigned)xid, fname, (unsigned long long)fsize);
+            break;
+        }
+
+        if (try_auto_open) {
             wchar_t dl_path[1024] = { 0 };
-            if (rs_make_download_path(&s->settings, fname, dl_path, 1024u)) {
-                HANDLE hf = CreateFileW(dl_path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (hf != INVALID_HANDLE_VALUE) {
-                    if (fsize == 0u) {
-                        CloseHandle(hf);
-                        reply_status = RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS;
-                        rs_xfer_update_snap_locked(s, false, false, xid, fname, 0u, 0u, "Downloaded (0 B)", true);
-                    } else {
-                        s->dn.active = true;
-                        s->dn.id = xid;
-                        s->dn.hf = hf;
-                        s->dn.bytes_done = 0u;
-                        s->dn.bytes_total = fsize;
-                        strncpy(s->dn.filename, fname, sizeof(s->dn.filename) - 1u);
-                        s->dn.filename[sizeof(s->dn.filename) - 1u] = '\0';
-                        wcsncpy(s->dn.full_path, dl_path, 1023u);
-                        s->dn.full_path[1023] = L'\0';
-                        reply_status = RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA;
-                        rs_xfer_update_snap_locked(s, true, false, xid, fname, 0u, fsize, "Downloading...", true);
-                    }
+            HANDLE hf = rs_create_download_file_atomic(&cfg_copy, fname, dl_path, 1024u);
+            HANDLE close_extra = INVALID_HANDLE_VALUE;
+            if (hf != INVALID_HANDLE_VALUE && fsize == 0u) {
+                CloseHandle(hf);
+                hf = INVALID_HANDLE_VALUE;
+                EnterCriticalSection(&s->agent_lock);
+                if (s->agent_connected && !s->dn.active) {
+                    reply_status = RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS;
+                    rs_xfer_update_snap_locked(s, false, false, xid, fname, 0u, 0u, "Downloaded (0 B)", true);
+                }
+                rs_agent_queue_xfer_status_locked(s, xid, reply_status);
+                LeaveCriticalSection(&s->agent_lock);
+            } else {
+                EnterCriticalSection(&s->agent_lock);
+                if (hf != INVALID_HANDLE_VALUE && s->agent_connected && !s->dn.active) {
+                    s->dn.active = true;
+                    s->dn.id = xid;
+                    s->dn.hf = hf;
+                    s->dn.bytes_done = 0u;
+                    s->dn.bytes_total = fsize;
+                    strncpy(s->dn.filename, fname, sizeof(s->dn.filename) - 1u);
+                    s->dn.filename[sizeof(s->dn.filename) - 1u] = '\0';
+                    wcsncpy(s->dn.full_path, dl_path, 1023u);
+                    s->dn.full_path[1023] = L'\0';
+                    reply_status = RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA;
+                    rs_xfer_update_snap_locked(s, true, false, xid, fname, 0u, fsize, "Downloading...", true);
+                } else {
+                    close_extra = hf;
+                    reply_status = RS_VD_AGENT_FILE_XFER_STATUS_ERROR;
+                }
+                rs_agent_queue_xfer_status_locked(s, xid, reply_status);
+                LeaveCriticalSection(&s->agent_lock);
+                if (close_extra != INVALID_HANDLE_VALUE) {
+                    CloseHandle(close_extra);
+                    DeleteFileW(dl_path);
                 }
             }
         }
-        if (parsed || !s->settings.file_xfer_enabled) {
-            uint8_t sbuf[8];
-            if (proven_is_ok(rs_vdagent_encode_file_xfer_status(xid, reply_status, sbuf))) {
-                rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
-                                          (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
-            }
-        }
-        LeaveCriticalSection(&s->agent_lock);
 
         if (parsed) {
             rs_win_log_appendf_utf8("INFO", "[Xfer] Download id=%u \"%s\" (%llu B) -> %s",
@@ -625,48 +822,54 @@ static proven_err_t rs_agent_on_msg_cb(
         char fname[RS_PROFILE_CA_CAP] = { 0 };
         uint64_t total = 0u;
 
+        HANDLE hf = INVALID_HANDLE_VALUE;
+        uint64_t rem = 0u;
         EnterCriticalSection(&s->agent_lock);
         if (s->dn.active && s->dn.id == xid && s->dn.hf != INVALID_HANDLE_VALUE) {
-            if (dview.size > s->dn.bytes_total - s->dn.bytes_done) {
+            hf = s->dn.hf;
+            rem = s->dn.bytes_total - s->dn.bytes_done;
+        }
+        LeaveCriticalSection(&s->agent_lock);
+
+        if (hf == INVALID_HANDLE_VALUE) break;
+
+        if (dview.size > rem) {
+            HANDLE close_hf = INVALID_HANDLE_VALUE;
+            wchar_t del_path[1024] = { 0 };
+            EnterCriticalSection(&s->agent_lock);
+            if (s->dn.active && s->dn.id == xid) {
                 failed = true;
                 snprintf(fname, sizeof(fname), "%s", s->dn.filename);
                 total = s->dn.bytes_total;
-                rs_close_download_locked(s, true, "Download error: size mismatch");
-                uint8_t sbuf[8];
-                if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
-                        xid, RS_VD_AGENT_FILE_XFER_STATUS_ERROR, sbuf))) {
-                    rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
-                                              (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
-                }
-            } else {
-                DWORD wrote = 0u;
-                BOOL wok = (dview.size == 0u) ||
-                           (WriteFile(s->dn.hf, dview.ptr, (DWORD)dview.size, &wrote, nullptr) &&
-                            wrote == (DWORD)dview.size);
+                rs_take_download_close_locked(s, true, "Download error: size mismatch", &close_hf, del_path);
+                rs_agent_queue_xfer_status_locked(s, xid, RS_VD_AGENT_FILE_XFER_STATUS_ERROR);
+            }
+            LeaveCriticalSection(&s->agent_lock);
+            if (close_hf != INVALID_HANDLE_VALUE) CloseHandle(close_hf);
+            if (del_path[0] != L'\0') DeleteFileW(del_path);
+        } else {
+            DWORD wrote = 0u;
+            BOOL wok = (dview.size == 0u) ||
+                       (WriteFile(hf, dview.ptr, (DWORD)dview.size, &wrote, nullptr) &&
+                        wrote == (DWORD)dview.size);
+            HANDLE close_hf = INVALID_HANDLE_VALUE;
+            wchar_t del_path[1024] = { 0 };
+            EnterCriticalSection(&s->agent_lock);
+            if (s->dn.active && s->dn.id == xid) {
                 if (!wok) {
                     failed = true;
                     snprintf(fname, sizeof(fname), "%s", s->dn.filename);
                     total = s->dn.bytes_total;
-                    rs_close_download_locked(s, true, "Download error: disk write failed");
-                    uint8_t sbuf[8];
-                    if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
-                            xid, RS_VD_AGENT_FILE_XFER_STATUS_ERROR, sbuf))) {
-                        rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
-                                                  (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
-                    }
+                    rs_take_download_close_locked(s, true, "Download error: disk write failed", &close_hf, del_path);
+                    rs_agent_queue_xfer_status_locked(s, xid, RS_VD_AGENT_FILE_XFER_STATUS_ERROR);
                 } else {
                     s->dn.bytes_done += dview.size;
                     if (s->dn.bytes_done >= s->dn.bytes_total) {
                         finished = true;
                         snprintf(fname, sizeof(fname), "%s", s->dn.filename);
                         total = s->dn.bytes_total;
-                        rs_close_download_locked(s, false, "Download complete");
-                        uint8_t sbuf[8];
-                        if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
-                                xid, RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS, sbuf))) {
-                            rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
-                                                      (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
-                        }
+                        rs_take_download_close_locked(s, false, "Download complete", &close_hf, del_path);
+                        rs_agent_queue_xfer_status_locked(s, xid, RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS);
                     } else {
                         rs_xfer_update_snap_locked(s, true, false, xid, s->dn.filename,
                                                    s->dn.bytes_done, s->dn.bytes_total,
@@ -674,8 +877,10 @@ static proven_err_t rs_agent_on_msg_cb(
                     }
                 }
             }
+            LeaveCriticalSection(&s->agent_lock);
+            if (close_hf != INVALID_HANDLE_VALUE) CloseHandle(close_hf);
+            if (del_path[0] != L'\0') DeleteFileW(del_path);
         }
-        LeaveCriticalSection(&s->agent_lock);
 
         if (finished) {
             rs_win_log_appendf_utf8("INFO", "[Xfer] Download complete: \"%s\" (%llu B)",
@@ -778,9 +983,8 @@ static proven_err_t rs_cur_dispatch_one(
     EnterCriticalSection(&s->cursor_lock);
     err = rs_cursor_handle_msg(&s->cursor, msg_type, body);
     LeaveCriticalSection(&s->cursor_lock);
-    if (proven_is_ok(err) && InterlockedExchange(&s->cursor_pending, 1) == 0 &&
-        s->notify_hwnd != nullptr) {
-        PostMessageW(s->notify_hwnd, WM_APP_CURSOR_READY, 0, 0);
+    if (proven_is_ok(err) && InterlockedExchange(&s->cursor_pending, 1) == 0) {
+        rs_sess_post_ui(s, WM_APP_CURSOR_READY, 0, 0);
     }
     return err;
 }
@@ -833,19 +1037,19 @@ static proven_err_t rs_main_dispatch_one(
 
     case RS_SPICE_MSG_MAIN_AGENT_CONNECTED:
         EnterCriticalSection(&s->agent_lock);
+        rs_agent_clear_tx_locked(s);
         s->agent_connected = true;
         s->agent_started = false;
         s->have_peer_caps = false;
         rs_vdagent_rx_reset(&s->agent_rx);
         LeaveCriticalSection(&s->agent_lock);
         rs_win_log_append_utf8("INFO", "[vdagent] Connected");
-        if (s->notify_hwnd != nullptr) {
-            PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
-        }
+        rs_sess_post_ui(s, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
         break;
 
     case RS_SPICE_MSG_MAIN_AGENT_CONNECTED_TOKENS:
         EnterCriticalSection(&s->agent_lock);
+        rs_agent_clear_tx_locked(s);
         s->agent_connected = true;
         s->agent_started = false;
         s->have_peer_caps = false;
@@ -856,27 +1060,31 @@ static proven_err_t rs_main_dispatch_one(
         LeaveCriticalSection(&s->agent_lock);
         rs_win_log_appendf_utf8("INFO", "[vdagent] Connected (tokens=%u)",
                                 (unsigned)((body.size >= 4u) ? rs_get_u32_le(body.ptr) : 0u));
-        if (s->notify_hwnd != nullptr) {
-            PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
-        }
+        rs_sess_post_ui(s, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
         break;
 
-    case RS_SPICE_MSG_MAIN_AGENT_DISCONNECTED:
+    case RS_SPICE_MSG_MAIN_AGENT_DISCONNECTED: {
+        HANDLE up_hf = INVALID_HANDLE_VALUE;
+        HANDLE dn_hf = INVALID_HANDLE_VALUE;
+        wchar_t dn_del[1024] = { 0 };
         EnterCriticalSection(&s->agent_lock);
         s->agent_connected = false;
         s->agent_started = false;
         s->have_peer_caps = false;
         s->agent_peer_caps = 0u;
         s->agent_server_tokens = 0u;
-        rs_close_upload_locked(s, "Agent disconnected");
-        rs_close_download_locked(s, true, "Agent disconnected");
+        rs_agent_clear_tx_locked(s);
+        rs_take_upload_close_locked(s, "Agent disconnected", &up_hf);
+        rs_take_download_close_locked(s, true, "Agent disconnected", &dn_hf, dn_del);
         rs_vdagent_rx_reset(&s->agent_rx);
         LeaveCriticalSection(&s->agent_lock);
+        if (up_hf != INVALID_HANDLE_VALUE) CloseHandle(up_hf);
+        if (dn_hf != INVALID_HANDLE_VALUE) CloseHandle(dn_hf);
+        if (dn_del[0] != L'\0') DeleteFileW(dn_del);
         rs_win_log_append_utf8("INFO", "[vdagent] Disconnected");
-        if (s->notify_hwnd != nullptr) {
-            PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
-        }
+        rs_sess_post_ui(s, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
         break;
+    }
 
     case RS_SPICE_MSG_MAIN_AGENT_TOKEN:
         if (body.size >= 4u) {
@@ -908,7 +1116,7 @@ static proven_err_t rs_main_dispatch_one(
     return PROVEN_OK;
 }
 
-static void rs_main_service_agent_tx(rs_win_session_t *s) {
+static proven_err_t rs_main_service_agent_tx(rs_win_session_t *s) {
     proven_net_deadline_t dl = proven_net_deadline_in(2000u);
 
     /* 1. Start agent token negotiation & announce caps if newly connected */
@@ -929,23 +1137,35 @@ static void rs_main_service_agent_tx(rs_win_session_t *s) {
     if (need_start) {
         uint8_t st_buf[4];
         rs_put_u32_le(st_buf, 32u); /* Initial client token budget */
-        (void)rs_spice_channel_write_msg(
+        proven_err_t err = rs_spice_channel_write_msg(
             &s->main_ch, RS_SPICE_MSGC_MAIN_AGENT_START,
             (proven_mem_view_t){ .ptr = st_buf, .size = sizeof(st_buf) }, dl);
+        if (!proven_is_ok(err)) return err;
     }
     if (send_client_tokens > 0u) {
         uint8_t tk_buf[4];
         rs_put_u32_le(tk_buf, send_client_tokens);
-        (void)rs_spice_channel_write_msg(
+        proven_err_t err = rs_spice_channel_write_msg(
             &s->main_ch, RS_SPICE_MSGC_MAIN_AGENT_TOKEN,
             (proven_mem_view_t){ .ptr = tk_buf, .size = sizeof(tk_buf) }, dl);
+        if (!proven_is_ok(err)) return err;
     }
 
-    /* 2. Materialize pending monitors config / clipboard grab / upload pump */
-    char started_up_name[RS_PROFILE_CA_CAP] = { 0 };
-    uint64_t started_up_size = 0u;
-    uint32_t started_up_id = 0u;
-    bool did_start_up = false;
+    /* 2. Materialize cancellations, download prompt response, monitors, clipboard grab, uploads */
+    HANDLE cancel_up_hf = INVALID_HANDLE_VALUE;
+    HANDLE cancel_dn_hf = INVALID_HANDLE_VALUE;
+    wchar_t cancel_dn_del[1024] = { 0 };
+    bool have_prompt_decision = false;
+    bool prompt_accept = false;
+    uint32_t prompt_id = 0u;
+    uint64_t prompt_size = 0u;
+    char prompt_name[RS_PROFILE_CA_CAP] = { 0 };
+    rs_global_settings_t prompt_cfg = { 0 };
+
+    bool try_open_upload = false;
+    wchar_t up_wpath[1024] = { 0 };
+    HANDLE pump_up_hf = INVALID_HANDLE_VALUE;
+    DWORD pump_to_read = 0u;
 
     EnterCriticalSection(&s->agent_lock);
     if (s->cancel_xfers_req) {
@@ -953,26 +1173,34 @@ static void rs_main_service_agent_tx(rs_win_session_t *s) {
         s->upload_count = 0u;
         s->upload_head = 0u;
         if (s->up.active) {
-            uint8_t sbuf[8];
-            if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
-                    s->up.id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED, sbuf))) {
-                rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
-                                          (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
-            }
-            rs_close_upload_locked(s, "Cancelled");
+            rs_agent_queue_xfer_status_locked(s, s->up.id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED);
+            rs_take_upload_close_locked(s, "Cancelled", &cancel_up_hf);
         }
         if (s->dn.active) {
-            uint8_t sbuf[8];
-            if (proven_is_ok(rs_vdagent_encode_file_xfer_status(
-                    s->dn.id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED, sbuf))) {
-                rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_STATUS, 0u,
-                                          (proven_mem_view_t){ .ptr = sbuf, .size = sizeof(sbuf) });
-            }
-            rs_close_download_locked(s, true, "Cancelled");
+            rs_agent_queue_xfer_status_locked(s, s->dn.id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED);
+            rs_take_download_close_locked(s, true, "Cancelled", &cancel_dn_hf, cancel_dn_del);
+        }
+        if (s->dn_prompt_pending) {
+            s->dn_prompt_pending = false;
+            s->dn_prompt_decided = false;
+            rs_agent_queue_xfer_status_locked(s, s->dn_prompt_id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED);
         }
     }
 
     if (s->agent_connected) {
+        if (s->dn_prompt_pending && s->dn_prompt_decided) {
+            have_prompt_decision = true;
+            prompt_accept = s->dn_prompt_accept;
+            prompt_id = s->dn_prompt_id;
+            prompt_size = s->dn_prompt_size;
+            memcpy(prompt_name, s->dn_prompt_name, sizeof(prompt_name));
+            prompt_cfg = s->settings;
+            s->dn_prompt_pending = false;
+            s->dn_prompt_decided = false;
+            if (!prompt_accept) {
+                rs_agent_queue_xfer_status_locked(s, prompt_id, RS_VD_AGENT_FILE_XFER_STATUS_CANCELLED);
+            }
+        }
         if (s->pending_mon_cfg) {
             s->pending_mon_cfg = false;
             rs_agent_queue_mon_cfg_locked(s, s->pending_mon_w, s->pending_mon_h);
@@ -986,100 +1214,204 @@ static void rs_main_service_agent_tx(rs_win_session_t *s) {
             if (proven_is_ok(rs_vdagent_encode_clipboard_grab(
                     has_sel, RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
                     tlist, 1u, gbuf, sizeof(gbuf), &glen))) {
-                rs_agent_queue_msg_locked(s, RS_VD_AGENT_CLIPBOARD_GRAB, 0u,
-                                          (proven_mem_view_t){ .ptr = gbuf, .size = glen });
+                (void)rs_agent_queue_msg_locked(
+                    s, RS_VD_AGENT_CLIPBOARD_GRAB, 0u,
+                    (proven_mem_view_t){ .ptr = gbuf, .size = glen });
             }
         }
-        while (!s->up.active && s->upload_count > 0u) {
-            wchar_t wpath[1024];
-            wcsncpy(wpath, s->upload_q[s->upload_head], 1023u);
-            wpath[1023] = L'\0';
+        if (!s->up.active && s->upload_count > 0u) {
+            wcsncpy(up_wpath, s->upload_q[s->upload_head], 1023u);
+            up_wpath[1023] = L'\0';
             s->upload_head = (s->upload_head + 1u) % RS_WIN_UPLOAD_Q_CAP;
             --s->upload_count;
-
-            HANDLE hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                    OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-            if (hf == INVALID_HANDLE_VALUE) {
-                continue;
-            }
-            LARGE_INTEGER fsz = { 0 };
-            if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart < 0) {
-                CloseHandle(hf);
-                continue;
-            }
-            const wchar_t *base = wcsrchr(wpath, L'\\');
-            if (base == nullptr) base = wcsrchr(wpath, L'/');
-            base = (base != nullptr) ? (base + 1) : wpath;
-
-            char utf8_name[260] = { 0 };
-            int un = WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8_name, sizeof(utf8_name), nullptr, nullptr);
-            char safe_name[260] = { 0 };
-            if (un <= 0 || !proven_is_ok(rs_vdagent_sanitize_filename(
-                    proven_u8str_view_from_cstr(utf8_name), safe_name, sizeof(safe_name)))) {
-                CloseHandle(hf);
-                continue;
-            }
-
-            uint32_t xid = ++s->next_xfer_id;
-            uint8_t sbuf[384];
-            size_t slen = 0u;
-            if (!proven_is_ok(rs_vdagent_encode_file_xfer_start(
-                    xid, safe_name, (uint64_t)fsz.QuadPart, sbuf, sizeof(sbuf), &slen))) {
-                CloseHandle(hf);
-                continue;
-            }
-            s->up.active = true;
-            s->up.id = xid;
-            s->up.hf = hf;
-            s->up.waiting_start_ack = true;
-            s->up.bytes_done = 0u;
-            s->up.bytes_total = (uint64_t)fsz.QuadPart;
-            strncpy(s->up.filename, safe_name, sizeof(s->up.filename) - 1u);
-            s->up.filename[sizeof(s->up.filename) - 1u] = '\0';
-            rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_START, 0u,
-                                      (proven_mem_view_t){ .ptr = sbuf, .size = slen });
-            rs_xfer_update_snap_locked(s, true, true, xid, safe_name, 0u, s->up.bytes_total,
-                                       "Starting upload...", true);
-            did_start_up = true;
-            started_up_id = xid;
-            started_up_size = s->up.bytes_total;
-            memcpy(started_up_name, safe_name, sizeof(started_up_name));
-            break;
-        }
-
-        if (s->up.active && !s->up.waiting_start_ack &&
-            s->up.hf != INVALID_HANDLE_VALUE && s->tx_count < 32u) {
-            uint8_t rbuf[RS_WIN_XFER_CHUNK];
-            DWORD got = 0u;
-            if (ReadFile(s->up.hf, rbuf, sizeof(rbuf), &got, nullptr) && got > 0u) {
-                proven_mem_t dmsg = { 0 };
-                if (proven_is_ok(rs_vdagent_encode_file_xfer_data(
-                        s->up.id, (proven_mem_view_t){ .ptr = rbuf, .size = got },
-                        s->alloc, &dmsg))) {
-                    rs_agent_queue_msg_locked(s, RS_VD_AGENT_FILE_XFER_DATA, 0u,
-                                              proven_mem_view_from_owned(dmsg));
-                    s->alloc.free_fn(s->alloc.ctx, dmsg.ptr);
-                }
-                s->up.bytes_done += got;
+            try_open_upload = true;
+        } else if (s->up.active && !s->up.waiting_start_ack &&
+                   s->up.hf != INVALID_HANDLE_VALUE && s->tx_count < 32u) {
+            uint64_t rem = (s->up.bytes_total > s->up.bytes_done)
+                ? (s->up.bytes_total - s->up.bytes_done)
+                : 0u;
+            if (rem > 0u) {
+                pump_up_hf = s->up.hf;
+                pump_to_read = (rem < (uint64_t)RS_WIN_XFER_CHUNK)
+                    ? (DWORD)rem
+                    : (DWORD)RS_WIN_XFER_CHUNK;
+            } else {
+                pump_up_hf = s->up.hf;
+                s->up.hf = INVALID_HANDLE_VALUE;
                 rs_xfer_update_snap_locked(s, true, true, s->up.id, s->up.filename,
                                            s->up.bytes_done, s->up.bytes_total,
-                                           "Uploading...", s->up.bytes_done >= s->up.bytes_total);
-                if (s->up.bytes_done >= s->up.bytes_total) {
-                    CloseHandle(s->up.hf);
-                    s->up.hf = INVALID_HANDLE_VALUE;
-                }
-            } else {
-                CloseHandle(s->up.hf);
-                s->up.hf = INVALID_HANDLE_VALUE;
-                if (s->up.bytes_done >= s->up.bytes_total) {
-                    rs_xfer_update_snap_locked(s, true, true, s->up.id, s->up.filename,
-                                               s->up.bytes_done, s->up.bytes_total,
-                                               "Waiting for guest confirmation...", true);
-                }
+                                           "Waiting for guest confirmation...", true);
             }
         }
     }
     LeaveCriticalSection(&s->agent_lock);
+
+    if (cancel_up_hf != INVALID_HANDLE_VALUE) CloseHandle(cancel_up_hf);
+    if (cancel_dn_hf != INVALID_HANDLE_VALUE) CloseHandle(cancel_dn_hf);
+    if (cancel_dn_del[0] != L'\0') DeleteFileW(cancel_dn_del);
+    if (pump_up_hf != INVALID_HANDLE_VALUE && pump_to_read == 0u) {
+        CloseHandle(pump_up_hf);
+        pump_up_hf = INVALID_HANDLE_VALUE;
+    }
+
+    if (have_prompt_decision) {
+        if (!prompt_accept) {
+            rs_win_log_appendf_utf8("INFO", "[Xfer] User declined download id=%u \"%s\"",
+                                    (unsigned)prompt_id, prompt_name);
+        } else {
+            wchar_t dl_path[1024] = { 0 };
+            HANDLE hf = rs_create_download_file_atomic(&prompt_cfg, prompt_name, dl_path, 1024u);
+            uint32_t st = RS_VD_AGENT_FILE_XFER_STATUS_ERROR;
+            if (hf != INVALID_HANDLE_VALUE && prompt_size == 0u) {
+                CloseHandle(hf);
+                hf = INVALID_HANDLE_VALUE;
+                EnterCriticalSection(&s->agent_lock);
+                if (s->agent_connected && !s->dn.active) {
+                    st = RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS;
+                    rs_xfer_update_snap_locked(s, false, false, prompt_id, prompt_name, 0u, 0u, "Downloaded (0 B)", true);
+                }
+                rs_agent_queue_xfer_status_locked(s, prompt_id, st);
+                LeaveCriticalSection(&s->agent_lock);
+            } else {
+                HANDLE close_extra = INVALID_HANDLE_VALUE;
+                EnterCriticalSection(&s->agent_lock);
+                if (hf != INVALID_HANDLE_VALUE && s->agent_connected && !s->dn.active) {
+                    s->dn.active = true;
+                    s->dn.id = prompt_id;
+                    s->dn.hf = hf;
+                    s->dn.bytes_done = 0u;
+                    s->dn.bytes_total = prompt_size;
+                    strncpy(s->dn.filename, prompt_name, sizeof(s->dn.filename) - 1u);
+                    s->dn.filename[sizeof(s->dn.filename) - 1u] = '\0';
+                    wcsncpy(s->dn.full_path, dl_path, 1023u);
+                    s->dn.full_path[1023] = L'\0';
+                    st = RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA;
+                    rs_xfer_update_snap_locked(s, true, false, prompt_id, prompt_name, 0u, prompt_size, "Downloading...", true);
+                } else {
+                    close_extra = hf;
+                }
+                rs_agent_queue_xfer_status_locked(s, prompt_id, st);
+                LeaveCriticalSection(&s->agent_lock);
+                if (close_extra != INVALID_HANDLE_VALUE) {
+                    CloseHandle(close_extra);
+                    DeleteFileW(dl_path);
+                }
+            }
+            rs_win_log_appendf_utf8("INFO", "[Xfer] Download id=%u \"%s\" (%llu B) -> %s",
+                                    (unsigned)prompt_id, prompt_name, (unsigned long long)prompt_size,
+                                    rs_vdagent_xfer_status_name(st));
+        }
+    }
+
+    char started_up_name[RS_PROFILE_CA_CAP] = { 0 };
+    uint64_t started_up_size = 0u;
+    uint32_t started_up_id = 0u;
+    bool did_start_up = false;
+    if (try_open_upload) {
+        HANDLE hf = CreateFileW(up_wpath, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER fsz = { 0 };
+            const wchar_t *base = wcsrchr(up_wpath, L'\\');
+            if (base == nullptr) base = wcsrchr(up_wpath, L'/');
+            base = (base != nullptr) ? (base + 1) : up_wpath;
+            char utf8_name[260] = { 0 };
+            char safe_name[RS_PROFILE_CA_CAP] = { 0 };
+            int un = WideCharToMultiByte(CP_UTF8, 0, base, -1, utf8_name, sizeof(utf8_name), nullptr, nullptr);
+            if (GetFileSizeEx(hf, &fsz) && fsz.QuadPart >= 0 && un > 0 &&
+                proven_is_ok(rs_vdagent_sanitize_filename(
+                    proven_u8str_view_from_cstr(utf8_name), safe_name, sizeof(safe_name)))) {
+                uint8_t sbuf[384];
+                size_t slen = 0u;
+                uint32_t xid = 0u;
+                bool keep_open = false;
+                EnterCriticalSection(&s->agent_lock);
+                if (s->agent_connected && !s->up.active) {
+                    xid = ++s->next_xfer_id;
+                    if (proven_is_ok(rs_vdagent_encode_file_xfer_start(
+                            xid, safe_name, (uint64_t)fsz.QuadPart, sbuf, sizeof(sbuf), &slen)) &&
+                        proven_is_ok(rs_agent_queue_msg_locked(
+                            s, RS_VD_AGENT_FILE_XFER_START, 0u,
+                            (proven_mem_view_t){ .ptr = sbuf, .size = slen }))) {
+                        s->up.active = true;
+                        s->up.id = xid;
+                        s->up.hf = hf;
+                        s->up.waiting_start_ack = true;
+                        s->up.bytes_done = 0u;
+                        s->up.bytes_total = (uint64_t)fsz.QuadPart;
+                        strncpy(s->up.filename, safe_name, sizeof(s->up.filename) - 1u);
+                        s->up.filename[sizeof(s->up.filename) - 1u] = '\0';
+                        rs_xfer_update_snap_locked(s, true, true, xid, safe_name, 0u, s->up.bytes_total,
+                                                   "Starting upload...", true);
+                        did_start_up = true;
+                        started_up_id = xid;
+                        started_up_size = s->up.bytes_total;
+                        snprintf(started_up_name, sizeof(started_up_name), "%s", safe_name);
+                        keep_open = true;
+                    }
+                }
+                LeaveCriticalSection(&s->agent_lock);
+                if (!keep_open) CloseHandle(hf);
+            } else {
+                CloseHandle(hf);
+            }
+        }
+    }
+
+    if (pump_up_hf != INVALID_HANDLE_VALUE && pump_to_read > 0u) {
+        uint8_t rbuf[RS_WIN_XFER_CHUNK];
+        DWORD got = 0u;
+        BOOL rok = ReadFile(pump_up_hf, rbuf, pump_to_read, &got, nullptr);
+        HANDLE close_hf = INVALID_HANDLE_VALUE;
+        bool up_read_failed = false;
+        EnterCriticalSection(&s->agent_lock);
+        if (s->up.active && s->up.hf == pump_up_hf) {
+            if (rok && got > 0u) {
+                proven_mem_t dmsg = { 0 };
+                proven_err_t qerr = rs_vdagent_encode_file_xfer_data(
+                    s->up.id, (proven_mem_view_t){ .ptr = rbuf, .size = got },
+                    s->alloc, &dmsg);
+                if (proven_is_ok(qerr)) {
+                    qerr = rs_agent_queue_msg_locked(
+                        s, RS_VD_AGENT_FILE_XFER_DATA, 0u, proven_mem_view_from_owned(dmsg));
+                    s->alloc.free_fn(s->alloc.ctx, dmsg.ptr);
+                }
+                if (!proven_is_ok(qerr)) {
+                    up_read_failed = true;
+                    rs_agent_queue_xfer_status_locked(s, s->up.id, RS_VD_AGENT_FILE_XFER_STATUS_ERROR);
+                    rs_take_upload_close_locked(s, "Upload error: queue failed", &close_hf);
+                } else {
+                    s->up.bytes_done += got;
+                    bool done = (s->up.bytes_done >= s->up.bytes_total);
+                    rs_xfer_update_snap_locked(
+                        s, true, true, s->up.id, s->up.filename,
+                        s->up.bytes_done, s->up.bytes_total,
+                        done ? "Waiting for guest confirmation..." : "Uploading...", done);
+                    if (done) {
+                        close_hf = s->up.hf;
+                        s->up.hf = INVALID_HANDLE_VALUE;
+                    }
+                }
+            } else {
+                if (s->up.bytes_done >= s->up.bytes_total) {
+                    close_hf = s->up.hf;
+                    s->up.hf = INVALID_HANDLE_VALUE;
+                    rs_xfer_update_snap_locked(s, true, true, s->up.id, s->up.filename,
+                                               s->up.bytes_done, s->up.bytes_total,
+                                               "Waiting for guest confirmation...", true);
+                } else {
+                    up_read_failed = true;
+                    rs_agent_queue_xfer_status_locked(s, s->up.id, RS_VD_AGENT_FILE_XFER_STATUS_ERROR);
+                    rs_take_upload_close_locked(s, "Upload error: read failed", &close_hf);
+                }
+            }
+        }
+        LeaveCriticalSection(&s->agent_lock);
+        if (close_hf != INVALID_HANDLE_VALUE) CloseHandle(close_hf);
+        if (up_read_failed) {
+            rs_win_log_append_utf8("ERROR", "[Xfer] Upload aborted due to read/queue error");
+        }
+    }
 
     if (did_start_up) {
         rs_win_log_appendf_utf8("INFO", "[Xfer] Upload start id=%u \"%s\" (%llu B)",
@@ -1087,7 +1419,7 @@ static void rs_main_service_agent_tx(rs_win_session_t *s) {
     }
 
     /* 3. Flush queued agent chunks paced by agent_server_tokens */
-    for (int burst = 0; burst < 16; ++burst) {
+    for (int burst = 0; burst < 16 && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0; ++burst) {
         rs_agent_chunk_node_t node = { 0 };
         EnterCriticalSection(&s->agent_lock);
         if (s->agent_connected && s->tx_count > 0u && s->agent_server_tokens > 0u) {
@@ -1099,11 +1431,13 @@ static void rs_main_service_agent_tx(rs_win_session_t *s) {
         }
         LeaveCriticalSection(&s->agent_lock);
         if (node.bytes == nullptr) break;
-        (void)rs_spice_channel_write_msg(
+        proven_err_t werr = rs_spice_channel_write_msg(
             &s->main_ch, RS_SPICE_MSGC_MAIN_AGENT_DATA,
             (proven_mem_view_t){ .ptr = node.bytes, .size = node.len }, dl);
         s->alloc.free_fn(s->alloc.ctx, node.bytes);
+        if (!proven_is_ok(werr)) return werr;
     }
+    return PROVEN_OK;
 }
 
 static DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
@@ -1212,12 +1546,12 @@ static DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
                                             (unsigned)fw, (unsigned)fh);
                 }
             }
-            if (proven_is_ok(err) && s->notify_hwnd != nullptr) {
+            if (proven_is_ok(err)) {
                 if (size_changed) {
-                    PostMessageW(s->notify_hwnd, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
+                    rs_sess_post_ui(s, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
                 }
                 if (InterlockedExchange(&s->frame_pending, 1) == 0) {
-                    PostMessageW(s->notify_hwnd, WM_APP_FRAME_READY, 0, 0);
+                    rs_sess_post_ui(s, WM_APP_FRAME_READY, 0, 0);
                 }
             }
         }
@@ -1264,6 +1598,8 @@ static DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
         emsg[sizeof(emsg) - 1u] = '\0';
         rs_win_log_append_utf8("ERROR", emsg);
         rs_sess_set_utf8_status(s, RS_SESS_ERROR, emsg);
+        InterlockedExchange(&s->stop_req, 1);
+        if (s->input_event != nullptr) SetEvent(s->input_event);
     }
 
     EnterCriticalSection(&s->display_lock);
@@ -1322,7 +1658,7 @@ static DWORD WINAPI rs_cursor_thread_fn(LPVOID param) {
     return 0u;
 }
 
-static void rs_inp_exec_cmd(
+static proven_err_t rs_inp_exec_cmd(
     rs_win_session_t *s,
     rs_input_tracker_t *trk,
     const rs_win_input_cmd_t *cmd) {
@@ -1330,35 +1666,28 @@ static void rs_inp_exec_cmd(
     switch (cmd->kind) {
     case RS_INP_CMD_KEY_DOWN:
         rs_input_tracker_on_key(trk, cmd->u1, true);
-        (void)rs_inputs_send_key_down(&s->inp_ch, cmd->u1, dl);
-        break;
+        return rs_inputs_send_key_down(&s->inp_ch, cmd->u1, dl);
     case RS_INP_CMD_KEY_UP:
         rs_input_tracker_on_key(trk, cmd->u1, false);
-        (void)rs_inputs_send_key_up(&s->inp_ch, cmd->u1, dl);
-        break;
+        return rs_inputs_send_key_up(&s->inp_ch, cmd->u1, dl);
     case RS_INP_CMD_KEY_MODIFIERS:
-        (void)rs_inputs_send_key_modifiers(&s->inp_ch, cmd->u1, dl);
-        break;
+        return rs_inputs_send_key_modifiers(&s->inp_ch, cmd->u1, dl);
     case RS_INP_CMD_MOUSE_POS:
-        (void)rs_inputs_send_mouse_position(&s->inp_ch, cmd->u1, cmd->u2, trk->mouse_buttons_mask, cmd->u8, dl);
-        break;
+        return rs_inputs_send_mouse_position(&s->inp_ch, cmd->u1, cmd->u2, trk->mouse_buttons_mask, cmd->u8, dl);
     case RS_INP_CMD_MOUSE_MOTION:
-        (void)rs_inputs_send_mouse_motion(&s->inp_ch, cmd->dx, cmd->dy, trk->mouse_buttons_mask, dl);
-        break;
+        return rs_inputs_send_mouse_motion(&s->inp_ch, cmd->dx, cmd->dy, trk->mouse_buttons_mask, dl);
     case RS_INP_CMD_MOUSE_PRESS:
         rs_input_tracker_on_mouse_button(trk, cmd->u8, true);
-        (void)rs_inputs_send_mouse_press(&s->inp_ch, cmd->u8, trk->mouse_buttons_mask, dl);
-        break;
+        return rs_inputs_send_mouse_press(&s->inp_ch, cmd->u8, trk->mouse_buttons_mask, dl);
     case RS_INP_CMD_MOUSE_RELEASE:
         rs_input_tracker_on_mouse_button(trk, cmd->u8, false);
-        (void)rs_inputs_send_mouse_release(&s->inp_ch, cmd->u8, trk->mouse_buttons_mask, dl);
-        break;
+        return rs_inputs_send_mouse_release(&s->inp_ch, cmd->u8, trk->mouse_buttons_mask, dl);
     case RS_INP_CMD_CTRL_ALT_DEL:
-        (void)rs_inputs_send_ctrl_alt_del(&s->inp_ch, dl);
-        break;
+        return rs_inputs_send_ctrl_alt_del(&s->inp_ch, dl);
     case RS_INP_CMD_RELEASE_ALL:
-        (void)rs_input_tracker_release_all(trk, &s->inp_ch, dl);
-        break;
+        return rs_input_tracker_release_all(trk, &s->inp_ch, dl);
+    default:
+        return PROVEN_OK;
     }
 }
 
@@ -1377,7 +1706,7 @@ static DWORD WINAPI rs_inp_thread_fn(LPVOID param) {
     while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
         (void)WaitForSingleObject(s->input_event, 10u);
 
-        for (;;) {
+        while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
             rs_win_input_cmd_t cmd;
             bool has = false;
             EnterCriticalSection(&s->input_lock);
@@ -1389,7 +1718,12 @@ static DWORD WINAPI rs_inp_thread_fn(LPVOID param) {
             }
             LeaveCriticalSection(&s->input_lock);
             if (!has) break;
-            rs_inp_exec_cmd(s, &trk, &cmd);
+            proven_err_t werr = rs_inp_exec_cmd(s, &trk, &cmd);
+            if (!proven_is_ok(werr)) {
+                inp_err = werr;
+                err_stage = "send";
+                goto inp_done;
+            }
         }
 
         if (InterlockedCompareExchange(&s->stop_req, 0, 0) != 0) break;
@@ -1430,7 +1764,9 @@ inp_done:
             proven_err_message(inp_err),
             proven_err_name(inp_err));
     }
-    (void)rs_input_tracker_release_all(&trk, &s->inp_ch, proven_net_deadline_in(250u));
+    if (proven_is_ok(inp_err)) {
+        (void)rs_input_tracker_release_all(&trk, &s->inp_ch, proven_net_deadline_in(250u));
+    }
     InterlockedExchange(&s->inp_up, 0);
     return 0u;
 }
@@ -1503,13 +1839,20 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         s->main_ch.mini_header ? 1u : 0u,
         (unsigned)s->main_ch.common_caps);
 
+    if (InterlockedCompareExchange(&s->stop_req, 0, 0) != 0) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
+        if (ca_pem.size > 0u) s->alloc.free_fn(s->alloc.ctx, ca_pem.ptr);
+        InterlockedExchange(&s->main_up, 0);
+        return 0u;
+    }
+
     rs_spice_main_init_t minit = { 0 };
     bool got_init = false;
     uint16_t init_last_type = 0u;
     uint32_t init_last_size = 0u;
     proven_err_t init_err = PROVEN_OK;
     proven_net_deadline_t dl = proven_net_deadline_in(5000u);
-    for (int step = 0; step < 16; ++step) {
+    for (int step = 0; step < 16 && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0; ++step) {
         rs_spice_msg_hdr_t hdr;
         proven_mem_t body;
         err = rs_spice_channel_read_msg(&s->main_ch, s->alloc, dl, &hdr, &body);
@@ -1615,6 +1958,13 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     rs_win_log_appendf_utf8("INFO", "[Display] Connected (channel_caps=0x%x)",
                             (unsigned)s->disp_ch.channel_caps);
 
+    if (InterlockedCompareExchange(&s->stop_req, 0, 0) != 0) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
+        if (ca_pem.size > 0u) s->alloc.free_fn(s->alloc.ctx, ca_pem.ptr);
+        InterlockedExchange(&s->main_up, 0);
+        return 0u;
+    }
+
     rs_spice_diag_t cur_diag = { 0 };
     rs_spice_connect_options_t cur_opt = opt;
     cur_opt.connection_id = minit.session_id;
@@ -1631,20 +1981,22 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         rs_win_log_append_utf8("WARN", wmsg);
     }
 
-    rs_spice_diag_t inp_diag = { 0 };
-    rs_spice_connect_options_t inp_opt = opt;
-    inp_opt.connection_id = minit.session_id;
-    inp_opt.channel_type = RS_SPICE_CH_INPUTS;
-    inp_opt.channel_caps = 0u;
-    inp_opt.diag = &inp_diag;
-    s->has_inp = proven_is_ok(rs_spice_channel_connect(s->alloc, &inp_opt, &s->inp_ch, &lerr));
-    if (s->has_inp) {
-        InterlockedExchange(&s->inp_up, 1);
-        rs_win_log_append_utf8("INFO", "[Inputs] Connected");
-    } else {
-        char wmsg[384];
-        rs_spice_format_diag(&inp_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-        rs_win_log_append_utf8("WARN", wmsg);
+    if (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
+        rs_spice_diag_t inp_diag = { 0 };
+        rs_spice_connect_options_t inp_opt = opt;
+        inp_opt.connection_id = minit.session_id;
+        inp_opt.channel_type = RS_SPICE_CH_INPUTS;
+        inp_opt.channel_caps = 0u;
+        inp_opt.diag = &inp_diag;
+        s->has_inp = proven_is_ok(rs_spice_channel_connect(s->alloc, &inp_opt, &s->inp_ch, &lerr));
+        if (s->has_inp) {
+            InterlockedExchange(&s->inp_up, 1);
+            rs_win_log_append_utf8("INFO", "[Inputs] Connected");
+        } else {
+            char wmsg[384];
+            rs_spice_format_diag(&inp_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
+            rs_win_log_append_utf8("WARN", wmsg);
+        }
     }
 
     proven_mem_wipe((proven_mem_mut_t){
@@ -1657,9 +2009,27 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
 
     if (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
         s->disp_th = CreateThread(nullptr, 0u, rs_disp_thread_fn, s, 0u, nullptr);
-        if (s->has_cur) s->cur_th = CreateThread(nullptr, 0u, rs_cursor_thread_fn, s, 0u, nullptr);
-        if (s->has_inp) s->inp_th = CreateThread(nullptr, 0u, rs_inp_thread_fn, s, 0u, nullptr);
-        rs_sess_set_status(s, RS_SESS_CONNECTED, L"Connected");
+        if (s->disp_th == nullptr) {
+            InterlockedExchange(&s->disp_up, 0);
+            InterlockedExchange(&s->cur_up, 0);
+            InterlockedExchange(&s->inp_up, 0);
+            InterlockedExchange(&s->stop_req, 1);
+            rs_sess_set_status(s, RS_SESS_ERROR, L"Failed to start display worker thread");
+        } else {
+            if (s->has_cur) {
+                s->cur_th = CreateThread(nullptr, 0u, rs_cursor_thread_fn, s, 0u, nullptr);
+                if (s->cur_th == nullptr) InterlockedExchange(&s->cur_up, 0);
+            }
+            if (s->has_inp) {
+                s->inp_th = CreateThread(nullptr, 0u, rs_inp_thread_fn, s, 0u, nullptr);
+                if (s->inp_th == nullptr) InterlockedExchange(&s->inp_up, 0);
+            }
+            rs_sess_set_status(s, RS_SESS_CONNECTED, L"Connected");
+        }
+    } else {
+        InterlockedExchange(&s->disp_up, 0);
+        InterlockedExchange(&s->cur_up, 0);
+        InterlockedExchange(&s->inp_up, 0);
     }
 
     bool server_error = false;
@@ -1669,10 +2039,18 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     uint32_t main_msg_size = 0u;
     rs_win_ch_ctx_t main_ctx = { .s = s };
     while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_main_service_agent_tx(s);
+        err = rs_main_service_agent_tx(s);
+        if (!proven_is_ok(err)) {
+            server_error = true;
+            main_err = err;
+            main_stage = "send";
+            break;
+        }
 
         EnterCriticalSection(&s->agent_lock);
-        bool fast_poll = (s->tx_count > 0u || (s->up.active && !s->up.waiting_start_ack));
+        bool fast_poll = (s->tx_count > 0u ||
+                          (s->up.active && !s->up.waiting_start_ack) ||
+                          (s->dn_prompt_pending && s->dn_prompt_decided));
         LeaveCriticalSection(&s->agent_lock);
 
         rs_spice_msg_hdr_t hdr;
@@ -1817,6 +2195,9 @@ proven_err_t rs_win_session_start(
 void rs_win_session_stop(rs_win_session_t *s) {
     if (s == nullptr) return;
     InterlockedExchange(&s->stop_req, 1);
+    EnterCriticalSection(&s->state_lock);
+    s->notify_hwnd = nullptr;
+    LeaveCriticalSection(&s->state_lock);
     if (s->input_event != nullptr) SetEvent(s->input_event);
 
     if (s->main_th != nullptr) {
@@ -1982,6 +2363,31 @@ bool rs_win_session_get_xfer_status(rs_win_session_t *s, rs_win_xfer_info_t *out
     *out = s->xfer_snap;
     LeaveCriticalSection(&s->agent_lock);
     return out->active;
+}
+
+bool rs_win_session_peek_download_prompt(rs_win_session_t *s, rs_win_dl_prompt_t *out) {
+    if (s == nullptr || out == nullptr) return false;
+    bool ok = false;
+    EnterCriticalSection(&s->agent_lock);
+    if (s->dn_prompt_pending && !s->dn_prompt_decided) {
+        out->id = s->dn_prompt_id;
+        out->bytes_total = s->dn_prompt_size;
+        snprintf(out->filename, sizeof(out->filename), "%s", s->dn_prompt_name);
+        out->filename[sizeof(out->filename) - 1u] = '\0';
+        ok = true;
+    }
+    LeaveCriticalSection(&s->agent_lock);
+    return ok;
+}
+
+void rs_win_session_respond_download_prompt(rs_win_session_t *s, uint32_t id, bool accept) {
+    if (s == nullptr) return;
+    EnterCriticalSection(&s->agent_lock);
+    if (s->dn_prompt_pending && s->dn_prompt_id == id && !s->dn_prompt_decided) {
+        s->dn_prompt_accept = accept;
+        s->dn_prompt_decided = true;
+    }
+    LeaveCriticalSection(&s->agent_lock);
 }
 
 void rs_win_session_enqueue_input(rs_win_session_t *s, const rs_win_input_cmd_t *cmd) {

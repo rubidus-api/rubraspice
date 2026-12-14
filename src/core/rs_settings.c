@@ -56,6 +56,7 @@ void rs_settings_defaults(rs_global_settings_t *s) {
     s->capture_on_connect = false;
     s->clipboard_mode = RS_CLIP_BIDIRECTIONAL;
     s->file_xfer_enabled = true;
+    s->download_policy = RS_DL_POLICY_ASK;
     s->download_dir[0] = '\0';
     s->force_resolution = false;
     s->forced_width = 1920u;
@@ -71,6 +72,9 @@ void rs_settings_normalize(rs_global_settings_t *s) {
     }
     if ((int)s->clipboard_mode < 0 || (int)s->clipboard_mode >= RS_CLIP_MODE_COUNT) {
         s->clipboard_mode = RS_CLIP_BIDIRECTIONAL;
+    }
+    if ((int)s->download_policy < 0 || (int)s->download_policy >= RS_DL_POLICY_COUNT) {
+        s->download_policy = RS_DL_POLICY_ASK;
     }
     switch (s->preferred_compression) {
     case RS_SPICE_IMAGE_COMPRESSION_OFF:
@@ -154,6 +158,26 @@ rs_clipboard_mode_t rs_clipboard_mode_parse(proven_u8str_view_t v) {
     return RS_CLIP_BIDIRECTIONAL;
 }
 
+const char *rs_download_policy_name(rs_download_policy_t pol) {
+    switch (pol) {
+    case RS_DL_POLICY_OFF:  return "off";
+    case RS_DL_POLICY_ASK:  return "ask";
+    case RS_DL_POLICY_AUTO: return "auto";
+    default:                return "ask";
+    }
+}
+
+rs_download_policy_t rs_download_policy_parse(proven_u8str_view_t v) {
+    if (proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("off")) != 0 ||
+        proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("disabled")) != 0) {
+        return RS_DL_POLICY_OFF;
+    }
+    if (proven_u8str_view_eq_ascii_ci(v, PROVEN_LIT("auto")) != 0) {
+        return RS_DL_POLICY_AUTO;
+    }
+    return RS_DL_POLICY_ASK;
+}
+
 const char *rs_compression_name(rs_spice_image_compression_t comp) {
     switch (comp) {
     case RS_SPICE_IMAGE_COMPRESSION_OFF:      return "off";
@@ -198,6 +222,8 @@ static void rs_apply_setting_kv(
         s->clipboard_mode = rs_clipboard_mode_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("file_xfer_enabled")) != 0) {
         s->file_xfer_enabled = rs_parse_bool_view(val, s->file_xfer_enabled);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("download_policy")) != 0) {
+        s->download_policy = rs_download_policy_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("download_dir")) != 0) {
         (void)rs_copy_clean_path(s->download_dir, sizeof(s->download_dir), val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("force_resolution")) != 0) {
@@ -350,6 +376,7 @@ proven_err_t rs_config_format(
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "capture_on_connect", norm.capture_on_connect ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "clipboard_mode", rs_clipboard_mode_name(norm.clipboard_mode))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "file_xfer_enabled", norm.file_xfer_enabled ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "download_policy", rs_download_policy_name(norm.download_policy))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "download_dir", norm.download_dir)) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "force_resolution", norm.force_resolution ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "forced_width", w_buf)) ||

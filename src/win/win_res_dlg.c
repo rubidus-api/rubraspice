@@ -2,6 +2,7 @@
 #ifdef _WIN32
 
 #include "win_res_dlg.h"
+#include "win_modal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -160,6 +161,17 @@ static LRESULT CALLBACK rs_res_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         }
         return 0;
 
+    case WM_DESTROY:
+        if (ui != nullptr) {
+            ui->accepted = false;
+            ui->done = true;
+        }
+        return 0;
+
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return 0;
+
     default:
         break;
     }
@@ -301,22 +313,8 @@ bool rs_win_res_dialog(
         if (ctrls[i] != nullptr) SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)font, FALSE);
     }
 
-    if (owner != nullptr) EnableWindow(owner, FALSE);
     SetFocus(ui.cmb_scale);
-
-    MSG msg;
-    while (!ui.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (!IsDialogMessageW(dlg, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
-    if (owner != nullptr) {
-        EnableWindow(owner, TRUE);
-        SetActiveWindow(owner);
-    }
-    DestroyWindow(dlg);
+    rs_win_modal_run(dlg, owner, &ui.done);
     return ui.accepted;
 }
 

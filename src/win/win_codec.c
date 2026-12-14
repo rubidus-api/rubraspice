@@ -15,6 +15,8 @@
 #include "rs_core.h"
 #include "rs_spice_proto.h"
 
+#include "proven/types.h"
+
 #include <string.h>
 
 typedef HRESULT (WINAPI *rs_mf_startup_fn)(ULONG version, DWORD flags);
@@ -60,17 +62,27 @@ static uint8_t rs_clamp_u8(int v) {
     return (uint8_t)v;
 }
 
-static void rs_nv12_to_bgrx(
+static bool rs_nv12_to_bgrx(
     const uint8_t *nv12,
     size_t nv12_len,
     uint32_t width,
     uint32_t height,
     uint32_t stride,
     uint8_t *out_bgra) {
+    if (nv12 == nullptr || out_bgra == nullptr || width == 0u || height == 0u) {
+        return false;
+    }
     if (stride < width) stride = width;
-    size_t y_plane_bytes = (size_t)stride * (size_t)height;
+    size_t y_plane_bytes = 0u;
     size_t uv_rows = ((size_t)height + 1u) / 2u;
-    if (nv12_len < y_plane_bytes + (size_t)stride * uv_rows) return;
+    size_t uv_plane_bytes = 0u;
+    size_t total_need = 0u;
+    if (PROVEN_CKD_MUL(&y_plane_bytes, (size_t)stride, (size_t)height) ||
+        PROVEN_CKD_MUL(&uv_plane_bytes, (size_t)stride, uv_rows) ||
+        PROVEN_CKD_ADD(&total_need, y_plane_bytes, uv_plane_bytes) ||
+        nv12_len < total_need) {
+        return false;
+    }
 
     const uint8_t *y_plane = nv12;
     const uint8_t *uv_plane = nv12 + y_plane_bytes;
@@ -81,8 +93,14 @@ static void rs_nv12_to_bgrx(
         for (uint32_t x = 0u; x < width; ++x) {
             int yv = (int)yr[x] - 16;
             size_t uv_idx = (size_t)(x & ~1u);
-            int u = (int)uvr[uv_idx + 0u] - 128;
-            int v = (int)uvr[uv_idx + 1u] - 128;
+            int u = 0;
+            int v = 0;
+            if (uv_idx + 1u < (size_t)stride) {
+                u = (int)uvr[uv_idx + 0u] - 128;
+                v = (int)uvr[uv_idx + 1u] - 128;
+            } else if (uv_idx < (size_t)stride) {
+                u = (int)uvr[uv_idx] - 128;
+            }
             int c = 298 * (yv < 0 ? 0 : yv);
             int r = (c + 409 * v + 128) >> 8;
             int g = (c - 100 * u - 208 * v + 128) >> 8;
@@ -93,6 +111,7 @@ static void rs_nv12_to_bgrx(
             dst[x * 4u + 3u] = 0xffu;
         }
     }
+    return true;
 }
 
 static bool rs_codec_type_to_mf_guid(uint32_t codec_type, GUID *out_guid) {
@@ -105,7 +124,7 @@ static bool rs_codec_type_to_mf_guid(uint32_t codec_type, GUID *out_guid) {
 }
 
 static void rs_win_codec_load_mf(rs_win_codec_ctx_t *c) {
-    c->mfplat = LoadLibraryW(L"mfplat.dll");
+    c->mfplat = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (c->mfplat == nullptr) return;
 
     FARPROC fp_start = GetProcAddress(c->mfplat, "MFStartup");
@@ -450,8 +469,8 @@ proven_err_t rs_win_decode_video(
     HRESULT hr = IMFTransform_ProcessOutput(slot->mft, 0u, 1u, &odb, &status);
     if (odb.pEvents != nullptr) IMFCollection_Release(odb.pEvents);
     if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
-        /* Buffered B/P frame; keep existing surface pixels intact. */
-        res = PROVEN_OK;
+        /* Buffered B/P frame; tell caller to skip blitting uninitialized buffer. */
+        res = PROVEN_ERR_AGAIN;
         goto cleanup;
     }
     if (FAILED(hr) || odb.pSample == nullptr) {
@@ -465,9 +484,9 @@ proven_err_t rs_win_decode_video(
         BYTE *nv12_p = nullptr;
         DWORD nv12_len = 0u;
         if (SUCCEEDED(IMFMediaBuffer_Lock(locked_out, &nv12_p, nullptr, &nv12_len)) && nv12_p != nullptr) {
-            rs_nv12_to_bgrx(nv12_p, nv12_len, width, height, width, out_bgra);
+            bool ok = rs_nv12_to_bgrx(nv12_p, nv12_len, width, height, width, out_bgra);
             IMFMediaBuffer_Unlock(locked_out);
-            res = PROVEN_OK;
+            res = ok ? PROVEN_OK : PROVEN_ERR_INVALID_FORMAT;
         }
     }
     if (odb.pSample != out_samp && odb.pSample != nullptr) {

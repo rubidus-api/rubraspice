@@ -1,4 +1,4 @@
-[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.4-en.pdf)
+[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.5-en.pdf)
 
 # RubraSpice
 
@@ -15,7 +15,7 @@ Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib
 
 ## Download & Usage
 
-Download the single standalone executable (`rubraspice-0.0.4-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable.
+Download the single standalone executable (`rubraspice-0.0.5-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable.
 
 ![RubraSpice Connections panel](screenshots/connections-panel.png)
 
@@ -26,7 +26,7 @@ Download the single standalone executable (`rubraspice-0.0.4-win-x64.exe`, or `r
 ## Current Scope
 
 - **Supported**: SPICE ticket password auth (`SPICE_COMMON_CAP_AUTH_SPICE`), verified TLS or opt-in plaintext TCP, Main / Display / Cursor / Inputs channels, `vdagent` clipboard sync, file upload/download, and `MONITORS_CONFIG` resolution control, `BITMAP` / `LZ_RGB` / `LZ_PLT` / `LZ4` / `QUIC` / WIC JPEG decoding, live bandwidth/codec diagnostics, and separate timestamped **Messages & Log** window.
-- **Deferred / Unverified in `v0.0.4`**: SASL / Kerberos authentication, SPICE audio (`Playback`/`Record`), USB / smartcard redirection, and runtime testing against live Media Foundation H.264/VP8/VP9 streams.
+- **Deferred / Unverified in `v0.0.5`**: SASL / Kerberos authentication, SPICE audio (`Playback`/`Record`), USB / smartcard redirection, and runtime testing against live Media Foundation H.264/VP8/VP9 streams.
 
 ## Architecture
 

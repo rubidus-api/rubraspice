@@ -134,6 +134,7 @@ static void rs_mgf1_sha1(
     size_t mask_len) {
     uint8_t ctr_be[4];
     uint8_t digest[PROVEN_SHA1_SIZE];
+    proven_sha1_t ctx;
     uint32_t counter = 0;
     size_t pos = 0;
 
@@ -143,7 +144,6 @@ static void rs_mgf1_sha1(
         ctr_be[2] = (uint8_t)((counter >> 8) & 0xffu);
         ctr_be[3] = (uint8_t)(counter & 0xffu);
 
-        proven_sha1_t ctx;
         proven_sha1_init(&ctx);
         proven_sha1_update(&ctx, (proven_mem_view_t){ .ptr = seed, .size = seed_len });
         proven_sha1_update(&ctx, (proven_mem_view_t){ .ptr = ctr_be, .size = sizeof(ctr_be) });
@@ -155,6 +155,7 @@ static void rs_mgf1_sha1(
         pos += take;
         ++counter;
     }
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)&ctx, .size = sizeof(ctx) });
     proven_mem_wipe((proven_mem_mut_t){ .ptr = digest, .size = sizeof(digest) });
 }
 

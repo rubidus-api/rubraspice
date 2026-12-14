@@ -37,6 +37,13 @@ typedef enum {
     RS_CLIP_MODE_COUNT = 4,
 } rs_clipboard_mode_t;
 
+typedef enum {
+    RS_DL_POLICY_OFF = 0,
+    RS_DL_POLICY_ASK = 1,
+    RS_DL_POLICY_AUTO = 2,
+    RS_DL_POLICY_COUNT = 3,
+} rs_download_policy_t;
+
 typedef struct {
     bool                         default_tls;
     rs_spice_image_compression_t preferred_compression;
@@ -46,6 +53,7 @@ typedef struct {
     bool                         capture_on_connect;
     rs_clipboard_mode_t          clipboard_mode;
     bool                         file_xfer_enabled;
+    rs_download_policy_t         download_policy;
     char                         download_dir[RS_PROFILE_CA_CAP];
     bool                         force_resolution;
     uint32_t                     forced_width;
@@ -62,6 +70,9 @@ rs_scale_mode_t rs_scale_mode_parse(proven_u8str_view_t v);
 
 const char *rs_clipboard_mode_name(rs_clipboard_mode_t mode);
 rs_clipboard_mode_t rs_clipboard_mode_parse(proven_u8str_view_t v);
+
+const char *rs_download_policy_name(rs_download_policy_t pol);
+rs_download_policy_t rs_download_policy_parse(proven_u8str_view_t v);
 
 const char *rs_compression_name(rs_spice_image_compression_t comp);
 rs_spice_image_compression_t rs_compression_parse(proven_u8str_view_t v);

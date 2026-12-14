@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
 
 #include "win_ui.h"
+
+#include <string.h>
 
 static void rs_enable_dpi_awareness(void) {
     typedef BOOL (WINAPI *rs_set_dpi_ctx_fn)(DPI_AWARENESS_CONTEXT);
@@ -27,6 +30,12 @@ int WINAPI wWinMain(
     (void)lpCmdLine;
     (void)nCmdShow;
 
+    (void)SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     rs_enable_dpi_awareness();
-    return rs_win_app_run(hInstance);
+    HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    int rc = rs_win_app_run(hInstance);
+    if (SUCCEEDED(co_hr)) {
+        CoUninitialize();
+    }
+    return rc;
 }

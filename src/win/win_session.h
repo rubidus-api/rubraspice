@@ -23,6 +23,7 @@ enum {
     WM_APP_SESSION_STATE  = (WM_APP + 3),
     WM_APP_CLIPBOARD_DATA = (WM_APP + 4),
     WM_APP_XFER_UPDATE    = (WM_APP + 5),
+    WM_APP_XFER_ASK       = (WM_APP + 6),
 };
 
 typedef enum {
@@ -52,6 +53,12 @@ typedef struct {
     int32_t                 dy;
     uint8_t                 u8;      /* display_id or button */
 } rs_win_input_cmd_t;
+
+typedef struct {
+    uint32_t id;
+    uint64_t bytes_total;
+    char     filename[RS_PROFILE_CA_CAP];
+} rs_win_dl_prompt_t;
 
 typedef struct {
     bool     active;
@@ -128,6 +135,8 @@ void rs_win_session_free_buf(rs_win_session_t *sess, void *ptr);
 bool rs_win_session_upload_file(rs_win_session_t *sess, const wchar_t *file_path);
 void rs_win_session_cancel_xfers(rs_win_session_t *sess);
 bool rs_win_session_get_xfer_status(rs_win_session_t *sess, rs_win_xfer_info_t *out);
+bool rs_win_session_peek_download_prompt(rs_win_session_t *sess, rs_win_dl_prompt_t *out);
+void rs_win_session_respond_download_prompt(rs_win_session_t *sess, uint32_t id, bool accept);
 
 bool rs_win_session_paint_surface(rs_win_session_t *sess, HDC hdc, RECT dst_rect);
 bool rs_win_session_paint_surface_ex(

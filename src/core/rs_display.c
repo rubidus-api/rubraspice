@@ -368,10 +368,10 @@ static void rs_blit_clipped(
     rs_spice_rect_t base_r = rs_intersect_rect(box, surf_r);
     if (base_r.left >= base_r.right || base_r.top >= base_r.bottom) return;
 
-    int32_t box_w = box.right - box.left;
-    int32_t box_h = box.bottom - box.top;
-    int32_t sa_w = src_area.right - src_area.left;
-    int32_t sa_h = src_area.bottom - src_area.top;
+    int64_t box_w = (int64_t)box.right - (int64_t)box.left;
+    int64_t box_h = (int64_t)box.bottom - (int64_t)box.top;
+    int64_t sa_w = (int64_t)src_area.right - (int64_t)src_area.left;
+    int64_t sa_h = (int64_t)src_area.bottom - (int64_t)src_area.top;
     if (box_w <= 0 || box_h <= 0 || sa_w <= 0 || sa_h <= 0) return;
 
     uint32_t key_rgb = transparent_rgb & 0x00ffffffu;
@@ -381,13 +381,17 @@ static void rs_blit_clipped(
         if (cr.left >= cr.right || cr.top >= cr.bottom) continue;
 
         for (int32_t y = cr.top; y < cr.bottom; ++y) {
-            int64_t sy = (int64_t)src_area.top + ((int64_t)(y - box.top) * (int64_t)sa_h) / (int64_t)box_h;
+            int64_t dy = (int64_t)y - (int64_t)box.top;
+            if (dy < 0) continue;
+            int64_t sy = (int64_t)src_area.top + (int64_t)(((uint64_t)dy * (uint64_t)sa_h) / (uint64_t)box_h);
             if (sy < 0 || sy >= (int64_t)src_h) continue;
             uint8_t *drow = dst->pixels + (size_t)y * (size_t)dst->width * 4u;
             const uint8_t *srow = src_bgra + (size_t)sy * (size_t)src_w * 4u;
 
             for (int32_t x = cr.left; x < cr.right; ++x) {
-                int64_t sx = (int64_t)src_area.left + ((int64_t)(x - box.left) * (int64_t)sa_w) / (int64_t)box_w;
+                int64_t dx = (int64_t)x - (int64_t)box.left;
+                if (dx < 0) continue;
+                int64_t sx = (int64_t)src_area.left + (int64_t)(((uint64_t)dx * (uint64_t)sa_w) / (uint64_t)box_w);
                 if (sx < 0 || sx >= (int64_t)src_w) continue;
                 const uint8_t *sp = srow + (size_t)sx * 4u;
                 uint8_t *dp = drow + (size_t)x * 4u;
@@ -833,25 +837,39 @@ static proven_err_t rs_handle_draw_fill(rs_display_state_t *st, proven_mem_view_
         uint32_t pw = 0, ph = 0;
         bool owned = false;
         err = rs_decode_spice_image(st, msg, brush.pat_off, &pat_px, &pat_sz, &pw, &ph, &owned);
-        if (proven_is_ok(err) && pw > 0 && ph > 0) {
-            rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
-            rs_spice_rect_t r = rs_intersect_rect(base.box, surf_r);
-            for (int32_t y = r.top; y < r.bottom; ++y) {
-                int32_t py_s = (y - brush.pat_y) % (int32_t)ph;
-                if (py_s < 0) py_s += (int32_t)ph;
-                uint32_t py = (uint32_t)py_s;
-                uint8_t *drow = dst->pixels + (size_t)y * (size_t)dst->width * 4u;
-                const uint8_t *prow = pat_px + (size_t)py * (size_t)pw * 4u;
-                for (int32_t x = r.left; x < r.right; ++x) {
-                    int32_t px_s = (x - brush.pat_x) % (int32_t)pw;
-                    if (px_s < 0) px_s += (int32_t)pw;
-                    uint32_t px = (uint32_t)px_s;
-                    uint32_t c = rs_get_u32_le(prow + (size_t)px * 4u);
-                    uint32_t d = rs_get_u32_le(drow + (size_t)x * 4u);
-                    rs_put_u32_le(drow + (size_t)x * 4u, rs_apply_rop_px(d, c, rop));
-                }
+        if (!proven_is_ok(err)) {
+            if (err == PROVEN_ERR_UNSUPPORTED) {
+                ++st->stats.unhandled_msgs;
+                return PROVEN_OK;
             }
-            rs_mark_dirty(st, r);
+            return err;
+        }
+        if (pw > 0 && ph > 0) {
+            rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
+            rs_spice_rect_t base_r = rs_intersect_rect(base.box, surf_r);
+            size_t n_clips = base.clip.has_clip ? base.clip.count : 1u;
+            for (size_t ci = 0; ci < n_clips; ++ci) {
+                rs_spice_rect_t cr = base.clip.has_clip
+                    ? rs_intersect_rect(base_r, base.clip.rects[ci])
+                    : base_r;
+                if (cr.left >= cr.right || cr.top >= cr.bottom) continue;
+                for (int32_t y = cr.top; y < cr.bottom; ++y) {
+                    int64_t py_s = ((int64_t)y - (int64_t)brush.pat_y) % (int64_t)ph;
+                    if (py_s < 0) py_s += (int64_t)ph;
+                    uint32_t py = (uint32_t)py_s;
+                    uint8_t *drow = dst->pixels + (size_t)y * (size_t)dst->width * 4u;
+                    const uint8_t *prow = pat_px + (size_t)py * (size_t)pw * 4u;
+                    for (int32_t x = cr.left; x < cr.right; ++x) {
+                        int64_t px_s = ((int64_t)x - (int64_t)brush.pat_x) % (int64_t)pw;
+                        if (px_s < 0) px_s += (int64_t)pw;
+                        uint32_t px = (uint32_t)px_s;
+                        uint32_t c = rs_get_u32_le(prow + (size_t)px * 4u);
+                        uint32_t d = rs_get_u32_le(drow + (size_t)x * 4u);
+                        rs_put_u32_le(drow + (size_t)x * 4u, rs_apply_rop_px(d, c, rop));
+                    }
+                }
+                rs_mark_dirty(st, cr);
+            }
         }
         if (owned && pat_px != nullptr) st->alloc.free_fn(st->alloc.ctx, pat_px);
     }
@@ -875,34 +893,55 @@ static proven_err_t rs_handle_copy_bits(rs_display_state_t *st, proven_mem_view_
     rs_spice_rect_t r = rs_intersect_rect(base.box, surf_r);
     if (r.left >= r.right || r.top >= r.bottom) return PROVEN_OK;
 
-    int32_t dx = base.box.left - src_x;
-    int32_t dy = base.box.top - src_y;
+    int64_t dx = (int64_t)base.box.left - (int64_t)src_x;
+    int64_t dy = (int64_t)base.box.top - (int64_t)src_y;
 
-    /* Clamp source rect inside surface */
-    if (r.left - dx < 0) r.left = dx;
-    if (r.top - dy < 0) r.top = dy;
-    if (r.right - dx > (int32_t)dst->width) r.right = (int32_t)dst->width + dx;
-    if (r.bottom - dy > (int32_t)dst->height) r.bottom = (int32_t)dst->height + dy;
-    if (r.left >= r.right || r.top >= r.bottom) return PROVEN_OK;
+    int64_t dl = (int64_t)r.left;
+    int64_t dt = (int64_t)r.top;
+    int64_t dr = (int64_t)r.right;
+    int64_t db = (int64_t)r.bottom;
 
-    int32_t w = r.right - r.left;
-    size_t row_bytes = (size_t)w * 4u;
+    /* Clamp destination rect so both destination and source lie inside surface bounds */
+    if (dl - dx < 0) dl = dx;
+    if (dt - dy < 0) dt = dy;
+    int64_t src_lim_r = dx + (int64_t)dst->width;
+    int64_t src_lim_b = dy + (int64_t)dst->height;
+    if (dr > src_lim_r) dr = src_lim_r;
+    if (db > src_lim_b) db = src_lim_b;
+
+    if (dl < 0) dl = 0;
+    if (dt < 0) dt = 0;
+    if (dr > (int64_t)dst->width) dr = (int64_t)dst->width;
+    if (db > (int64_t)dst->height) db = (int64_t)dst->height;
+    if (dl >= dr || dt >= db) return PROVEN_OK;
+
+    rs_spice_rect_t clamped = { (int32_t)dt, (int32_t)dl, (int32_t)db, (int32_t)dr };
     size_t stride = (size_t)dst->width * 4u;
     bool top_to_bottom = (dy <= 0);
-    for (int32_t i = 0; i < (r.bottom - r.top); ++i) {
-        int32_t y = top_to_bottom ? (r.top + i) : (r.bottom - 1 - i);
-        int32_t sy = y - dy;
-        uint8_t *dp = dst->pixels + (size_t)y * stride + (size_t)r.left * 4u;
-        const uint8_t *sp = dst->pixels + (size_t)sy * stride + (size_t)(r.left - dx) * 4u;
-        memmove(dp, sp, row_bytes);
+    size_t n_clips = base.clip.has_clip ? base.clip.count : 1u;
+    for (size_t ci = 0; ci < n_clips; ++ci) {
+        rs_spice_rect_t cr = base.clip.has_clip
+            ? rs_intersect_rect(clamped, base.clip.rects[ci])
+            : clamped;
+        if (cr.left >= cr.right || cr.top >= cr.bottom) continue;
+        size_t w = (size_t)((int64_t)cr.right - (int64_t)cr.left);
+        size_t row_bytes = w * 4u;
+        int64_t ch = (int64_t)cr.bottom - (int64_t)cr.top;
+        for (int64_t i = 0; i < ch; ++i) {
+            int64_t y = top_to_bottom ? ((int64_t)cr.top + i) : ((int64_t)cr.bottom - 1 - i);
+            int64_t sy = y - dy;
+            uint8_t *dp = dst->pixels + (size_t)y * stride + (size_t)cr.left * 4u;
+            const uint8_t *sp = dst->pixels + (size_t)sy * stride + (size_t)(cr.left - dx) * 4u;
+            memmove(dp, sp, row_bytes);
+        }
+        rs_mark_dirty(st, cr);
     }
-    rs_mark_dirty(st, r);
     ++st->stats.copy_bits;
     return PROVEN_OK;
 }
 
 static proven_err_t rs_handle_stream_create(rs_display_state_t *st, proven_mem_view_t msg) {
-    if (msg.size < 48u) return PROVEN_ERR_INVALID_FORMAT;
+    if (msg.size < 56u) return PROVEN_ERR_INVALID_FORMAT;
     uint32_t surface_id = rs_get_u32_le(msg.ptr + 0);
     uint32_t id = rs_get_u32_le(msg.ptr + 4);
     uint32_t codec_type = rs_get_u32_le(msg.ptr + 12);
@@ -1001,7 +1040,7 @@ static proven_err_t rs_handle_stream_data(
             st, dst, dest, &no_clip, frame_mem.value.ptr, w, h, src_area,
             RS_SPICE_ROPD_OP_PUT, false, 255u, false, 0u);
         ++st->stats.stream_frames;
-    } else {
+    } else if (err != PROVEN_ERR_AGAIN) {
         ++st->stats.unhandled_msgs;
     }
     st->alloc.free_fn(st->alloc.ctx, frame_mem.value.ptr);

@@ -18,8 +18,8 @@ enum {
     WM_APP_LOG_SYNC    = (WM_APP + 50),
 };
 
-static CRITICAL_SECTION g_log_lock;
-static bool             g_log_inited = false;
+static SRWLOCK          g_log_lock = SRWLOCK_INIT;
+static volatile LONG    g_log_state = 0; /* 0 = uninit, 1 = active, 2 = shutdown */
 static wchar_t         *g_log_buf = nullptr;
 static size_t           g_log_len = 0u;
 static HWND             g_log_hwnd = nullptr;
@@ -31,45 +31,59 @@ static volatile LONG    g_log_sync_pending = 0;
 static bool             g_log_cls_reg = false;
 
 static void rs_log_ensure_init(void) {
-    if (!g_log_inited) {
+    if (InterlockedCompareExchange(&g_log_state, 0, 0) == 0) {
         rs_win_log_init();
     }
 }
 
 void rs_win_log_init(void) {
-    if (g_log_inited) return;
-    InitializeCriticalSection(&g_log_lock);
-    g_log_buf = (wchar_t *)calloc(RS_LOG_BUF_CAP, sizeof(wchar_t));
-    g_log_len = 0u;
-    g_log_inited = true;
+    AcquireSRWLockExclusive(&g_log_lock);
+    if (InterlockedCompareExchange(&g_log_state, 0, 0) == 0) {
+        g_log_buf = (wchar_t *)calloc(RS_LOG_BUF_CAP, sizeof(wchar_t));
+        g_log_len = 0u;
+        if (g_log_buf != nullptr) {
+            InterlockedExchange(&g_log_state, 1);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_log_lock);
 }
 
 void rs_win_log_shutdown(void) {
-    if (!g_log_inited) return;
+    if (InterlockedCompareExchange(&g_log_state, 2, 1) != 1 &&
+        InterlockedCompareExchange(&g_log_state, 0, 0) != 2) {
+        InterlockedExchange(&g_log_state, 2);
+    }
     rs_win_log_close_window();
-    EnterCriticalSection(&g_log_lock);
+    AcquireSRWLockExclusive(&g_log_lock);
     free(g_log_buf);
     g_log_buf = nullptr;
     g_log_len = 0u;
-    LeaveCriticalSection(&g_log_lock);
-    DeleteCriticalSection(&g_log_lock);
-    g_log_inited = false;
+    g_log_hwnd = nullptr;
+    g_log_edit = nullptr;
+    ReleaseSRWLockExclusive(&g_log_lock);
 }
 
 static void rs_log_sync_edit_text(void) {
     InterlockedExchange(&g_log_sync_pending, 0);
-    if (!g_log_inited || g_log_edit == nullptr || !IsWindow(g_log_edit)) return;
+    if (InterlockedCompareExchange(&g_log_state, 0, 0) != 1 ||
+        g_log_edit == nullptr || !IsWindow(g_log_edit)) {
+        return;
+    }
 
-    EnterCriticalSection(&g_log_lock);
+    AcquireSRWLockShared(&g_log_lock);
+    if (InterlockedCompareExchange(&g_log_state, 0, 0) != 1 || g_log_buf == nullptr) {
+        ReleaseSRWLockShared(&g_log_lock);
+        return;
+    }
     size_t len = g_log_len;
     wchar_t *snap = (wchar_t *)malloc((len + 1u) * sizeof(wchar_t));
     if (snap != nullptr) {
-        if (len > 0u && g_log_buf != nullptr) {
+        if (len > 0u) {
             memcpy(snap, g_log_buf, len * sizeof(wchar_t));
         }
         snap[len] = L'\0';
     }
-    LeaveCriticalSection(&g_log_lock);
+    ReleaseSRWLockShared(&g_log_lock);
 
     if (snap != nullptr) {
         SetWindowTextW(g_log_edit, snap);
@@ -80,10 +94,14 @@ static void rs_log_sync_edit_text(void) {
 }
 
 static void rs_log_append_raw_w(const wchar_t *entry, size_t entry_len) {
-    if (!g_log_inited || g_log_buf == nullptr || entry == nullptr || entry_len == 0u) return;
+    if (entry == nullptr || entry_len == 0u) return;
 
     HWND notify_win = nullptr;
-    EnterCriticalSection(&g_log_lock);
+    AcquireSRWLockExclusive(&g_log_lock);
+    if (InterlockedCompareExchange(&g_log_state, 0, 0) != 1 || g_log_buf == nullptr) {
+        ReleaseSRWLockExclusive(&g_log_lock);
+        return;
+    }
     if (entry_len >= RS_LOG_BUF_CAP) {
         entry_len = RS_LOG_BUF_CAP - 1u;
     }
@@ -108,11 +126,13 @@ static void rs_log_append_raw_w(const wchar_t *entry, size_t entry_len) {
     g_log_len += entry_len;
     g_log_buf[g_log_len] = L'\0';
     notify_win = g_log_hwnd;
-    LeaveCriticalSection(&g_log_lock);
+    ReleaseSRWLockExclusive(&g_log_lock);
 
     if (notify_win != nullptr && IsWindow(notify_win)) {
         if (InterlockedExchange(&g_log_sync_pending, 1) == 0) {
-            PostMessageW(notify_win, WM_APP_LOG_SYNC, 0, 0);
+            if (!PostMessageW(notify_win, WM_APP_LOG_SYNC, 0, 0)) {
+                InterlockedExchange(&g_log_sync_pending, 0);
+            }
         }
     }
 }
@@ -184,14 +204,14 @@ void rs_win_log_appendf_utf8(const char *level, const char *fmt, ...) {
 }
 
 void rs_win_log_clear(void) {
-    if (!g_log_inited) return;
-    EnterCriticalSection(&g_log_lock);
+    if (InterlockedCompareExchange(&g_log_state, 0, 0) != 1) return;
+    AcquireSRWLockExclusive(&g_log_lock);
     if (g_log_buf != nullptr) {
         g_log_buf[0] = L'\0';
     }
     g_log_len = 0u;
     HWND hwnd = g_log_hwnd;
-    LeaveCriticalSection(&g_log_lock);
+    ReleaseSRWLockExclusive(&g_log_lock);
 
     if (hwnd != nullptr && IsWindow(hwnd)) {
         PostMessageW(hwnd, WM_APP_LOG_SYNC, 0, 0);
@@ -199,8 +219,8 @@ void rs_win_log_clear(void) {
 }
 
 static void rs_log_copy_all_to_clipboard(HWND hwnd) {
-    if (!g_log_inited) return;
-    EnterCriticalSection(&g_log_lock);
+    if (InterlockedCompareExchange(&g_log_state, 0, 0) != 1) return;
+    AcquireSRWLockShared(&g_log_lock);
     size_t len = g_log_len;
     HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (len + 1u) * sizeof(wchar_t));
     if (hg != nullptr) {
@@ -211,9 +231,12 @@ static void rs_log_copy_all_to_clipboard(HWND hwnd) {
             }
             dst[len] = L'\0';
             GlobalUnlock(hg);
+        } else {
+            GlobalFree(hg);
+            hg = nullptr;
         }
     }
-    LeaveCriticalSection(&g_log_lock);
+    ReleaseSRWLockShared(&g_log_lock);
 
     if (hg != nullptr) {
         if (OpenClipboard(hwnd)) {
@@ -285,14 +308,20 @@ static LRESULT CALLBACK rs_log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
 
     case WM_DESTROY:
+        InterlockedExchange(&g_log_sync_pending, 0);
+        AcquireSRWLockExclusive(&g_log_lock);
+        g_log_hwnd = nullptr;
+        ReleaseSRWLockExclusive(&g_log_lock);
+        g_log_edit = nullptr;
+        g_log_btn_copy = nullptr;
+        g_log_btn_clear = nullptr;
+        return 0;
+
+    case WM_NCDESTROY:
         if (g_log_mono_font != nullptr) {
             DeleteObject(g_log_mono_font);
             g_log_mono_font = nullptr;
         }
-        g_log_edit = nullptr;
-        g_log_btn_copy = nullptr;
-        g_log_btn_clear = nullptr;
-        g_log_hwnd = nullptr;
         return 0;
 
     default:
@@ -341,12 +370,15 @@ void rs_win_log_show(HINSTANCE hinst, HWND owner) {
             wy = wa.top + (ah - wh) / 2;
         }
 
-        g_log_hwnd = CreateWindowExW(
+        HWND new_hwnd = CreateWindowExW(
             0, k_cls, L"RubraSpice \u2014 Messages & Log",
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             wx, wy, ww, wh,
             owner, nullptr, hinst, nullptr);
-        if (g_log_hwnd == nullptr) return;
+        if (new_hwnd == nullptr) return;
+        AcquireSRWLockExclusive(&g_log_lock);
+        g_log_hwnd = new_hwnd;
+        ReleaseSRWLockExclusive(&g_log_lock);
 
         g_log_edit = CreateWindowExW(
             WS_EX_CLIENTEDGE, L"EDIT", L"",
@@ -393,10 +425,13 @@ void rs_win_log_show(HINSTANCE hinst, HWND owner) {
 }
 
 void rs_win_log_close_window(void) {
-    if (g_log_hwnd != nullptr && IsWindow(g_log_hwnd)) {
-        DestroyWindow(g_log_hwnd);
-    }
+    AcquireSRWLockExclusive(&g_log_lock);
+    HWND hw = g_log_hwnd;
     g_log_hwnd = nullptr;
+    ReleaseSRWLockExclusive(&g_log_lock);
+    if (hw != nullptr && IsWindow(hw)) {
+        DestroyWindow(hw);
+    }
 }
 
 #endif /* _WIN32 */

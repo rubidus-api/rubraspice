@@ -1,4 +1,4 @@
-**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.4-ko.pdf)
+**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.0.5-ko.pdf)
 
 # RubraSpice
 
@@ -15,7 +15,7 @@
 
 ## 다운로드 및 사용 방법
 
-[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.0.4-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다.
+[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.0.5-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다.
 
 ![RubraSpice 접속 목록 창](screenshots/connections-panel.png)
 
@@ -26,7 +26,7 @@
 ## 현재 지원 범위
 
 - **지원**: SPICE 티켓 비밀번호 인증(`SPICE_COMMON_CAP_AUTH_SPICE`), 검증 TLS 및 명시적 평문 TCP, Main / Display / Cursor / Inputs 채널, `vdagent` 클립보드 동기화·파일 올리기/받기·`MONITORS_CONFIG` 해상도 제어, `BITMAP` / `LZ_RGB` / `LZ_PLT` / `LZ4` / `QUIC` / WIC JPEG 디코딩, 실시간 대역폭/코덱 진단 및 별도 **Messages & Log** 창.
-- **추후/미검증(`v0.0.4` 기준)**: SASL / Kerberos 인증, SPICE 오디오(`Playback`/`Record`), USB / 스마트카드 리디렉션, 실시간 H.264/VP8/VP9 비디오 스트림 대상 Media Foundation 실행 검증.
+- **추후/미검증(`v0.0.5` 기준)**: SASL / Kerberos 인증, SPICE 오디오(`Playback`/`Record`), USB / 스마트카드 리디렉션, 실시간 H.264/VP8/VP9 비디오 스트림 대상 Media Foundation 실행 검증.
 
 ## 구조
 

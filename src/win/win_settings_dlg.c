@@ -2,6 +2,7 @@
 #ifdef _WIN32
 
 #include "win_settings_dlg.h"
+#include "win_modal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@ enum {
     ID_SET_EDT_DL_DIR     = 6012,
     ID_SET_CHK_LOG_OPEN   = 6013,
     ID_SET_CHK_LOG_VERB   = 6014,
+    ID_SET_CMB_DL_POL     = 6015,
 };
 
 typedef struct {
@@ -42,6 +44,7 @@ typedef struct {
     HWND chk_cap_conn;
     HWND cmb_clip;
     HWND chk_xfer;
+    HWND cmb_dl_pol;
     HWND edt_dl;
     HWND chk_log_open;
     HWND chk_log_verb;
@@ -74,6 +77,19 @@ static const wchar_t *const k_clip_items[] = {
     L"Guest -> Host only",
     L"Disabled",
 };
+
+static const wchar_t *const k_dl_policy_items[] = {
+    L"Off (Block guest downloads)",
+    L"Ask before saving (Default)",
+    L"Auto-save to Downloads folder",
+};
+
+_Static_assert(sizeof(k_scale_items) / sizeof(k_scale_items[0]) == RS_SCALE_MODE_COUNT,
+               "k_scale_items must match RS_SCALE_MODE_COUNT");
+_Static_assert(sizeof(k_clip_items) / sizeof(k_clip_items[0]) == RS_CLIP_MODE_COUNT,
+               "k_clip_items must match RS_CLIP_MODE_COUNT");
+_Static_assert(sizeof(k_dl_policy_items) / sizeof(k_dl_policy_items[0]) == RS_DL_POLICY_COUNT,
+               "k_dl_policy_items must match RS_DL_POLICY_COUNT");
 
 static void rs_sync_force_edits_enabled(rs_settings_dlg_state_t *st) {
     BOOL en = (SendMessageW(st->chk_force, BM_GETCHECK, 0, 0) == BST_CHECKED) ? TRUE : FALSE;
@@ -126,6 +142,10 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
                 out.clipboard_mode = (rs_clipboard_mode_t)li;
             }
             out.file_xfer_enabled = (SendMessageW(st->chk_xfer, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            LRESULT dpi = SendMessageW(st->cmb_dl_pol, CB_GETCURSEL, 0, 0);
+            if (dpi >= 0 && dpi < RS_DL_POLICY_COUNT) {
+                out.download_policy = (rs_download_policy_t)dpi;
+            }
             wchar_t dlw[260] = { 0 };
             GetWindowTextW(st->edt_dl, dlw, 260);
             (void)WideCharToMultiByte(CP_UTF8, 0, dlw, -1, out.download_dir, sizeof(out.download_dir), nullptr, nullptr);
@@ -152,6 +172,17 @@ static LRESULT CALLBACK rs_settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
             st->accepted = false;
             st->done = true;
         }
+        return 0;
+
+    case WM_DESTROY:
+        if (st != nullptr) {
+            st->accepted = false;
+            st->done = true;
+        }
+        return 0;
+
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         return 0;
 
     default:
@@ -182,7 +213,7 @@ bool rs_win_settings_dialog(
     }
 
     rs_settings_dlg_state_t st = { .settings = inout_settings };
-    int w = 470, h = 470;
+    int w = 470, h = 506;
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     RECT or = { 0 };
     if (owner != nullptr && GetWindowRect(owner, &or)) {
@@ -290,6 +321,17 @@ bool rs_win_settings_dialog(
     SendMessageW(st.chk_xfer, BM_SETCHECK, inout_settings->file_xfer_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     ycur += 28;
 
+    HWND ldlp = CreateWindowExW(0, L"STATIC", L"Guest -> Host download policy:", WS_CHILD | WS_VISIBLE,
+        16, ycur + 4, 185, 20, dlg, nullptr, hinst, nullptr);
+    st.cmb_dl_pol = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        208, ycur, 236, 120, dlg, (HMENU)(INT_PTR)ID_SET_CMB_DL_POL, hinst, nullptr);
+    for (size_t i = 0u; i < RS_DL_POLICY_COUNT; ++i) {
+        SendMessageW(st.cmb_dl_pol, CB_ADDSTRING, 0, (LPARAM)k_dl_policy_items[i]);
+    }
+    SendMessageW(st.cmb_dl_pol, CB_SETCURSEL, (WPARAM)inout_settings->download_policy, 0);
+    ycur += 32;
+
     HWND ldl = CreateWindowExW(0, L"STATIC", L"Download dir (blank=exe/downloads):", WS_CHILD | WS_VISIBLE,
         16, ycur + 4, 210, 20, dlg, nullptr, hinst, nullptr);
     wchar_t dlw[260] = { 0 };
@@ -324,29 +366,15 @@ bool rs_win_settings_dialog(
         st.chk_tls, lcomp, st.cmb_comp, lscale, st.cmb_scale,
         st.chk_force, st.edt_fw, lx, st.edt_fh, st.chk_pin,
         st.chk_auto_cap, st.chk_cap_conn, lclip, st.cmb_clip,
-        st.chk_xfer, ldl, st.edt_dl, st.chk_log_open, st.chk_log_verb,
+        st.chk_xfer, ldlp, st.cmb_dl_pol, ldl, st.edt_dl, st.chk_log_open, st.chk_log_verb,
         okb, cnb,
     };
     for (size_t i = 0u; i < sizeof(ctrls) / sizeof(ctrls[0]); ++i) {
         if (ctrls[i] != nullptr) SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)font, FALSE);
     }
 
-    if (owner != nullptr) EnableWindow(owner, FALSE);
     SetFocus(st.chk_tls);
-
-    MSG msg;
-    while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (!IsDialogMessageW(dlg, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
-    if (owner != nullptr) {
-        EnableWindow(owner, TRUE);
-        SetActiveWindow(owner);
-    }
-    DestroyWindow(dlg);
+    rs_win_modal_run(dlg, owner, &st.done);
     return st.accepted;
 }
 

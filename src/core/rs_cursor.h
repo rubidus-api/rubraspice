@@ -12,8 +12,8 @@
 
 enum {
     RS_CURSOR_MAX_DIM = 256u,
-    RS_CURSOR_CACHE_SLOTS = 32u,
-    RS_CURSOR_CACHE_MAX_BYTES = (4u * 1024u * 1024u),
+    RS_CURSOR_CACHE_SLOTS = 128u,
+    RS_CURSOR_CACHE_MAX_BYTES = (32u * 1024u * 1024u),
 };
 
 typedef struct {

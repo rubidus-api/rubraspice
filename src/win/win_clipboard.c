@@ -7,6 +7,14 @@
 #include <string.h>
 #include <wchar.h>
 
+static bool rs_open_clipboard_retry(HWND hwnd) {
+    for (int i = 0; i < 5; ++i) {
+        if (OpenClipboard(hwnd)) return true;
+        if (i + 1 < 5) Sleep(10u);
+    }
+    return false;
+}
+
 void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->sess == nullptr || vw->disconnecting || vw->clip_self_update) return;
     rs_clipboard_mode_t cm = vw->app->settings.clipboard_mode;
@@ -14,8 +22,11 @@ void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw) {
     DWORD seq = GetClipboardSequenceNumber();
     if (seq != 0u && seq == vw->last_self_clip_seq) return;
     if (GetClipboardOwner() == vw->hwnd) return;
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return;
-    if (!OpenClipboard(vw->hwnd)) return;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        rs_win_session_clear_host_clipboard(vw->sess);
+        return;
+    }
+    if (!rs_open_clipboard_retry(vw->hwnd)) return;
 
     HANDLE hdata = GetClipboardData(CF_UNICODETEXT);
     if (hdata != nullptr) {
@@ -48,16 +59,22 @@ void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw) {
 
 void rs_viewer_apply_guest_clipboard(rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->sess == nullptr || vw->disconnecting) return;
+    rs_clipboard_mode_t cm = vw->app->settings.clipboard_mode;
+    if (cm != RS_CLIP_BIDIRECTIONAL && cm != RS_CLIP_GUEST_TO_HOST) return;
+    if (!rs_open_clipboard_retry(vw->hwnd)) return;
+
     char *utf8 = nullptr;
     size_t len = 0u;
-    if (!rs_win_session_take_guest_clipboard_utf8(vw->sess, &utf8, &len)) return;
+    if (!rs_win_session_take_guest_clipboard_utf8(vw->sess, &utf8, &len)) {
+        CloseClipboard();
+        return;
+    }
 
-    rs_clipboard_mode_t cm = vw->app->settings.clipboard_mode;
-    if ((cm == RS_CLIP_BIDIRECTIONAL || cm == RS_CLIP_GUEST_TO_HOST) &&
-        len > 0u && len <= (size_t)INT_MAX) {
+    if (len > 0u && len <= (size_t)INT_MAX) {
         int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, (int)len, nullptr, 0);
-        if (wlen > 0 && OpenClipboard(vw->hwnd)) {
-            HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, ((SIZE_T)wlen + 1u) * sizeof(wchar_t));
+        if (wlen > 0) {
+            SIZE_T hbytes = ((SIZE_T)wlen + 1u) * sizeof(wchar_t);
+            HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, hbytes);
             if (hg != nullptr) {
                 wchar_t *dst = (wchar_t *)GlobalLock(hg);
                 if (dst != nullptr) {
@@ -73,14 +90,15 @@ void rs_viewer_apply_guest_clipboard(rs_viewer_win_t *vw) {
                         }
                         vw->clip_self_update = false;
                     } else {
+                        SecureZeroMemory(dst, hbytes);
                         GlobalUnlock(hg);
                     }
                 }
                 if (hg != nullptr) GlobalFree(hg);
             }
-            CloseClipboard();
         }
     }
+    CloseClipboard();
     if (len > 0u) SecureZeroMemory(utf8, len);
     rs_win_session_free_buf(vw->sess, utf8);
 }

@@ -5,17 +5,33 @@
 #include "rs_wire.h"
 
 #include <limits.h>
+#include <string.h>
 
 proven_err_t rs_handle_stream_create(rs_display_state_t *st, proven_mem_view_t msg) {
-    if (msg.size < 56u) return PROVEN_ERR_INVALID_FORMAT;
-    uint32_t surface_id = rs_get_u32_le(msg.ptr + 0);
-    uint32_t id = rs_get_u32_le(msg.ptr + 4);
-    uint32_t codec_type = rs_get_u32_le(msg.ptr + 12);
-    uint32_t stream_w = rs_get_u32_le(msg.ptr + 24);
-    uint32_t stream_h = rs_get_u32_le(msg.ptr + 28);
-    uint32_t src_w = rs_get_u32_le(msg.ptr + 32);
-    uint32_t src_h = rs_get_u32_le(msg.ptr + 36);
-    rs_spice_rect_t dest = rs_read_rect(msg.ptr + 40);
+    /* SPICE v2 STREAM_CREATE:
+     * surface_id(4), id(4), flags(u8), codec_type(u8), stamp(u64),
+     * stream_w(4), stream_h(4), src_w(4), src_h(4), dest(16), clip(>=1) = >=51 bytes */
+    rs_wire_reader_t cur = rs_wire_reader_init(msg.ptr, msg.size);
+    uint32_t surface_id = 0u, id = 0u, stream_w = 0u, stream_h = 0u, src_w = 0u, src_h = 0u;
+    uint8_t flags = 0u, codec_type = 0u;
+    const uint8_t *rect_p = nullptr;
+    if (!rs_wire_read_u32_le(&cur, &surface_id) ||
+        !rs_wire_read_u32_le(&cur, &id) ||
+        !rs_wire_read_u8(&cur, &flags) ||
+        !rs_wire_read_u8(&cur, &codec_type) ||
+        !rs_wire_reader_skip(&cur, 8u) ||
+        !rs_wire_read_u32_le(&cur, &stream_w) ||
+        !rs_wire_read_u32_le(&cur, &stream_h) ||
+        !rs_wire_read_u32_le(&cur, &src_w) ||
+        !rs_wire_read_u32_le(&cur, &src_h) ||
+        !rs_wire_reader_bytes(&cur, 16u, &rect_p)) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+    rs_spice_rect_t dest = rs_read_rect(rect_p);
+    size_t clip_pos = cur.pos;
+    rs_clip_list_t clip;
+    proven_err_t cerr = rs_parse_clip(st->alloc, msg, &clip_pos, &clip);
+    if (!proven_is_ok(cerr)) return cerr;
 
     rs_video_stream_t *slot = nullptr;
     for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS; ++i) {
@@ -23,6 +39,7 @@ proven_err_t rs_handle_stream_create(rs_display_state_t *st, proven_mem_view_t m
             if (st->stream_destroy_fn != nullptr) {
                 st->stream_destroy_fn(st->cb_ctx, id);
             }
+            rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
             slot = &st->streams[i];
             break;
         }
@@ -30,17 +47,45 @@ proven_err_t rs_handle_stream_create(rs_display_state_t *st, proven_mem_view_t m
             slot = &st->streams[i];
         }
     }
-    if (slot == nullptr) return PROVEN_ERR_OUT_OF_BOUNDS;
+    if (slot == nullptr) {
+        rs_clip_list_destroy(st->alloc, &clip);
+        return PROVEN_ERR_OUT_OF_BOUNDS;
+    }
 
     slot->active = true;
     slot->id = id;
     slot->surface_id = surface_id;
+    slot->flags = flags;
     slot->codec_type = codec_type;
     slot->stream_width = stream_w;
     slot->stream_height = stream_h;
     slot->src_width = src_w;
     slot->src_height = src_h;
     slot->dest = dest;
+    slot->clip = clip;
+    return PROVEN_OK;
+}
+
+proven_err_t rs_handle_stream_clip(rs_display_state_t *st, proven_mem_view_t msg) {
+    if (msg.ptr == nullptr || msg.size < 5u) return PROVEN_ERR_INVALID_FORMAT;
+    uint32_t id = rs_get_u32_le(msg.ptr + 0);
+    size_t pos = 4u;
+    rs_clip_list_t clip;
+    proven_err_t err = rs_parse_clip(st->alloc, msg, &pos, &clip);
+    if (!proven_is_ok(err)) return err;
+
+    bool assigned = false;
+    for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS; ++i) {
+        if (st->streams[i].active && st->streams[i].id == id) {
+            rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
+            st->streams[i].clip = clip;
+            assigned = true;
+            break;
+        }
+    }
+    if (!assigned) {
+        rs_clip_list_destroy(st->alloc, &clip);
+    }
     return PROVEN_OK;
 }
 
@@ -111,11 +156,16 @@ proven_err_t rs_handle_stream_data(
     }
 
     if (proven_is_ok(err)) {
-        rs_clip_list_t no_clip = { 0 };
-        rs_spice_rect_t src_area = { 0, 0, (int32_t)h, (int32_t)w };
+        uint32_t area_w = w;
+        uint32_t area_h = h;
+        if (!sized) {
+            if (vs->src_width > 0u && vs->src_width <= w) area_w = vs->src_width;
+            if (vs->src_height > 0u && vs->src_height <= h) area_h = vs->src_height;
+        }
+        rs_spice_rect_t src_area = { 0, 0, (int32_t)area_h, (int32_t)area_w };
         rs_blit_clipped(
-            st, dst, dest, &no_clip, frame_mem.value.ptr, w, h, src_area,
-            RS_SPICE_ROPD_OP_PUT, false, 255u, false, 0u);
+            st, dst, dest, &vs->clip, nullptr, frame_mem.value.ptr, w, h, src_area,
+            RS_SPICE_ROPD_OP_PUT, false, false, false, 255u, false, 0u);
         ++st->stats.stream_frames;
     } else if (err != PROVEN_ERR_AGAIN) {
         ++st->stats.unhandled_msgs;

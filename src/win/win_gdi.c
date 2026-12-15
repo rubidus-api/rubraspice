@@ -145,6 +145,7 @@ bool rs_win_session_get_monitor_info(
         LeaveCriticalSection(&s->display_lock);
         if (k >= ex) return false;
         rs_win_extra_disp_t *ed = &s->extra_disp[k];
+        if (InterlockedCompareExchange(&ed->up, 0, 0) == 0) return false;
         EnterCriticalSection(&ed->lock);
         const rs_surface_t *prim = rs_display_primary(&ed->disp);
         out->display_id = ed->channel_id;

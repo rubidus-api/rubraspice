@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.2.1] - 2026-12-15
+
+### Security
+
+- **SPICE `AUTH_SASL` & SSPI Kerberos (`rs_sasl`, `win_sasl`, `rs_spice_link`)**: Required server mutual-authentication final tokens before accepting completion, enforced negotiated RFC 4752 QOP/maxbuf and RFC 4422 SSF transport wrapping, prevented authentication downgrade, fixed an SSPI `empty_w` stack use-after-free, wiped plaintext SASL tail buffers, and bounded SASL step and frame allocations.
+- **Shared Folder WebDAV (`rs_webdav`, `win_webdav`)**: Rejected HTTP request smuggling (`Content-Length` / `Transfer-Encoding` ambiguity, malformed headers, embedded NUL bytes), prevented temp-file truncation and TOCTOU races, blocked Windows DOS device names with extensions (such as `CON.txt`), and added streaming `PUT` support for payloads above 16 KiB instead of rejecting with `431`.
+- **USB Redirection (`win_usbdk`)**: Hardened dynamic `UsbDkHelper.dll` loading, UsbDk device enumeration/handle lifetimes, and `UsbdStatus` error propagation.
+- **Transport, Wire & Config Hygiene**: Enforced per-channel RX payload caps, UTF-8 and control-character sanitization in `rubraspice.ini` loading (`rs_settings`, `rs_profiles`), and fail-closed checked wire readers/writers (`rs_wire.h`).
+
+### Fixed
+
+- **Display & Image/Video Codecs (`rs_display*`, `rs_img_*`, `win_codec.c`, `win_d3d11.c`)**:
+  - Fixed `SpiceBitmap` inline pixel reading (resolving `DRAW_COPY` `INVALID_FORMAT` errors on live QEMU/SPICE servers), `DrawAlphaBlend` `flags8` offset and double-premultiply, `DRAW_OPAQUE` / self-surface copy overlap, and `STREAM_CREATE` 6-byte wire offset alignment (enabling H.264/MJPEG streams).
+  - Fixed `LZ4`, `JPEG_ALPHA`, `QUIC`, and `GLZ` wire parsing and alpha handling, `IMF2DBuffer` stride bounds checks, Media Foundation sample leaks, D3D11 `RowPitch` texture uploads, and non-fatal recovery for unknown/oversized display operations with raised cache and resource limits.
+- **Main, VDAgent, Inputs & Cursor (`rs_vdagent`, `rs_inputs`, `rs_cursor`, `win_vdagent`, `win_clipboard`, `win_xfer`, `win_viewer_input`)**:
+  - Removed the erroneous 8-byte `VDIChunkHeader` on Main-channel `AGENT_DATA` (resolving `[vdagent] Disconnected` and `Stream parse reset`), fixed Inputs `flags32` multi-monitor pointer encoding, relative mouse stalls, 2 MiB CRLF clipboard expansion stalls, file-transfer `task_id` collisions and `GKeyFile` unescaping, `COLOR32` cursor alpha, Hangul/Hanja key double-toggles, and common `RS_SPICE_MSG_LIST` dispatch across channels.
+- **Audio, Smartcard & USBRedir (`win_audio`, `rs_smartcard`, `win_smartcard`, `rs_usbredir`, `win_usbdk`)**:
+  - Fixed `VSC_ATR` packet storms, `usbredir` capability and 64-byte header framing mismatches, Opus MFT multi-packet decoding and resampler handling, and session worker, `usb_slot_count`, and lock-order concurrency races.
+
+### Changed
+
+- Decomposed `src/win/win_session.c` into 5 focused Win32 session modules (`win_session.c`, `win_sess_display.c`, `win_sess_audio.c`, `win_sess_usb.c`, `win_sess_aux.c`) sharing `win_session_internal.h`.
+- Introduced shared checked wire-cursor primitives in `src/core/rs_wire.h` and expanded adversarial protocol, codec, and redirection unit tests across all 11 test groups under Linux ASan+UBSan.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

@@ -92,6 +92,16 @@ typedef enum {
     RS_WIN_GSS_PHASE_DONE,
 } rs_win_gss_phase_t;
 
+static const ULONG k_win_gss_req_ret_attrs =
+    ISC_RET_MUTUAL_AUTH |
+    ISC_RET_INTEGRITY |
+    ISC_RET_REPLAY_DETECT |
+    ISC_RET_SEQUENCE_DETECT;
+
+static bool rs_win_view_has_nul(proven_u8str_view_t v) {
+    return (v.size > 0u && v.ptr != nullptr && memchr(v.ptr, 0, v.size) != nullptr);
+}
+
 typedef struct {
     proven_allocator_t  alloc;
     bool                use_tls;
@@ -265,6 +275,9 @@ static proven_err_t rs_win_gss_encode_msg(
         packed += sbufs[2].cbBuffer;
     }
 
+    if (packed < total) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = buf + packed, .size = total - packed });
+    }
     *out_ptr = buf;
     *out_size = packed;
     return PROVEN_OK;
@@ -334,6 +347,12 @@ static proven_err_t rs_win_gss_start(
     }
 
     if (st == SEC_E_OK || st == SEC_I_COMPLETE_NEEDED) {
+        if ((ctx->ctx_attrs & k_win_gss_req_ret_attrs) != k_win_gss_req_ret_attrs) {
+            rs_win_gss_clear_out_tok(ctx);
+            *out_has_token = false;
+            *out_token = (proven_mem_view_t){ 0 };
+            return PROVEN_ERR_PROTOCOL;
+        }
         ctx->phase = RS_WIN_GSS_PHASE_SEC_LAYER;
     } else {
         ctx->phase = RS_WIN_GSS_PHASE_AUTH;
@@ -412,6 +431,12 @@ static proven_err_t rs_win_gss_step(
             return err;
         }
         if (st == SEC_E_OK || st == SEC_I_COMPLETE_NEEDED) {
+            if ((ctx->ctx_attrs & k_win_gss_req_ret_attrs) != k_win_gss_req_ret_attrs) {
+                rs_win_gss_clear_out_tok(ctx);
+                *out_has_token = false;
+                *out_token = (proven_mem_view_t){ 0 };
+                return PROVEN_ERR_PROTOCOL;
+            }
             ctx->phase = RS_WIN_GSS_PHASE_SEC_LAYER;
             if (!*out_has_token) {
                 /* RFC 4752 step 3 requires an explicit empty client token when server keeps stepping. */
@@ -461,6 +486,27 @@ static proven_err_t rs_win_gss_step(
         if (!proven_is_ok(err)) {
             return err;
         }
+        if (chosen_layer == RS_SASL_GSS_LAYER_CONF &&
+            (ctx->ctx_attrs & ISC_RET_CONFIDENTIALITY) == 0u) {
+            return PROVEN_ERR_PROTOCOL;
+        }
+        if (chosen_layer != RS_SASL_GSS_LAYER_NONE) {
+            if (!ctx->have_sizes) {
+                SECURITY_STATUS qst = g_sspi.ft->QueryContextAttributesW(
+                    &ctx->sec_ctx, SECPKG_ATTR_SIZES, &ctx->sizes);
+                if (qst != SEC_E_OK) {
+                    return PROVEN_ERR_INVALID_STATE;
+                }
+                ctx->have_sizes = true;
+            }
+            size_t overhead = 0u;
+            if (PROVEN_CKD_ADD(&overhead,
+                               (size_t)ctx->sizes.cbSecurityTrailer,
+                               (size_t)ctx->sizes.cbBlockSize) ||
+                overhead >= (size_t)chosen_maxbuf) {
+                return PROVEN_ERR_PROTOCOL;
+            }
+        }
 
         uint8_t rep[4] = {
             chosen_layer,
@@ -501,7 +547,25 @@ static uint32_t rs_win_gss_get_ssf(void *vctx) {
 
 static uint32_t rs_win_gss_get_max_buf(void *vctx) {
     rs_win_gss_ctx_t *ctx = (rs_win_gss_ctx_t *)vctx;
-    return (ctx != nullptr) ? ctx->max_buf : 0u;
+    if (ctx == nullptr || ctx->chosen_layer == RS_SASL_GSS_LAYER_NONE || ctx->max_buf == 0u) {
+        return 0u;
+    }
+    if (!ctx->have_sizes) {
+        SECURITY_STATUS qst = g_sspi.ft->QueryContextAttributesW(
+            &ctx->sec_ctx, SECPKG_ATTR_SIZES, &ctx->sizes);
+        if (qst != SEC_E_OK) {
+            return 0u;
+        }
+        ctx->have_sizes = true;
+    }
+    size_t overhead = 0u;
+    if (PROVEN_CKD_ADD(&overhead,
+                       (size_t)ctx->sizes.cbSecurityTrailer,
+                       (size_t)ctx->sizes.cbBlockSize) ||
+        overhead >= (size_t)ctx->max_buf) {
+        return 0u;
+    }
+    return (uint32_t)((size_t)ctx->max_buf - overhead);
 }
 
 static proven_err_t rs_win_gss_encode(
@@ -553,6 +617,11 @@ static proven_err_t rs_win_gss_decode(
         ctx->alloc.free_fn(ctx->alloc.ctx, mem.value.ptr);
         return PROVEN_ERR_PROTOCOL;
     }
+    if (ctx->chosen_layer == RS_SASL_GSS_LAYER_CONF && qop == SECQOP_WRAP_NO_ENCRYPT) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = mem.value.ptr, .size = wrapped.size });
+        ctx->alloc.free_fn(ctx->alloc.ctx, mem.value.ptr);
+        return PROVEN_ERR_PROTOCOL;
+    }
 
     size_t pt_len = dbufs[1].cbBuffer;
     if (pt_len > wrapped.size || (pt_len > 0u && dbufs[1].pvBuffer == nullptr)) {
@@ -562,6 +631,9 @@ static proven_err_t rs_win_gss_decode(
     }
     if (pt_len > 0u && dbufs[1].pvBuffer != mem.value.ptr) {
         memmove(mem.value.ptr, dbufs[1].pvBuffer, pt_len);
+    }
+    if (pt_len < wrapped.size) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = mem.value.ptr + pt_len, .size = wrapped.size - pt_len });
     }
     out_plaintext->ptr = mem.value.ptr;
     out_plaintext->size = pt_len;
@@ -604,7 +676,21 @@ static void rs_win_gss_destroy(void *vctx) {
 static proven_err_t rs_win_gss_create(
     const rs_sasl_params_t *params,
     rs_sasl_client_t *out_client) {
-    if (params->host.size == 0u || params->host.ptr == nullptr) {
+    if (params->host.size == 0u || params->host.ptr == nullptr ||
+        (params->service.size > 0u && params->service.ptr == nullptr) ||
+        (params->username.size > 0u && params->username.ptr == nullptr) ||
+        (params->password.size > 0u && params->password.ptr == nullptr)) {
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    if (rs_win_view_has_nul(params->host) ||
+        rs_win_view_has_nul(params->service) ||
+        rs_win_view_has_nul(params->username) ||
+        rs_win_view_has_nul(params->password)) {
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    if (params->service.size > 0u &&
+        (memchr(params->service.ptr, '/', params->service.size) != nullptr ||
+         memchr(params->service.ptr, '\\', params->service.size) != nullptr)) {
         return PROVEN_ERR_INVALID_ARG;
     }
 
@@ -624,22 +710,49 @@ static proven_err_t rs_win_gss_create(
         return proven_is_ok(err) ? PROVEN_ERR_INVALID_ARG : err;
     }
 
-    const wchar_t *svc_w = L"spice/";
-    size_t svc_len = 6u;
-    size_t spn_chars = svc_len + whost_len + 1u;
-    proven_result_mem_mut_t smem = alloc.alloc_fn(alloc.ctx, spn_chars * sizeof(wchar_t), sizeof(wchar_t));
+    wchar_t *wsvc = nullptr;
+    size_t wsvc_len = 0u;
+    const wchar_t *svc_ptr = L"spice";
+    if (params->service.size > 0u) {
+        err = rs_win_utf8_to_wide_alloc(alloc, params->service, &wsvc, &wsvc_len);
+        if (!proven_is_ok(err) || wsvc == nullptr) {
+            alloc.free_fn(alloc.ctx, whost);
+            alloc.free_fn(alloc.ctx, ctx);
+            return proven_is_ok(err) ? PROVEN_ERR_INVALID_ARG : err;
+        }
+        svc_ptr = wsvc;
+    } else {
+        wsvc_len = 5u;
+    }
+
+    size_t spn_chars = 0u;
+    size_t spn_bytes = 0u;
+    if (PROVEN_CKD_ADD(&spn_chars, wsvc_len, 1u) ||
+        PROVEN_CKD_ADD(&spn_chars, spn_chars, whost_len) ||
+        PROVEN_CKD_ADD(&spn_chars, spn_chars, 1u) ||
+        PROVEN_CKD_MUL(&spn_bytes, spn_chars, sizeof(wchar_t))) {
+        if (wsvc != nullptr) alloc.free_fn(alloc.ctx, wsvc);
+        alloc.free_fn(alloc.ctx, whost);
+        alloc.free_fn(alloc.ctx, ctx);
+        return PROVEN_ERR_OVERFLOW;
+    }
+    proven_result_mem_mut_t smem = alloc.alloc_fn(alloc.ctx, spn_bytes, sizeof(wchar_t));
     if (!proven_is_ok(smem.err)) {
+        if (wsvc != nullptr) alloc.free_fn(alloc.ctx, wsvc);
         alloc.free_fn(alloc.ctx, whost);
         alloc.free_fn(alloc.ctx, ctx);
         return smem.err;
     }
     ctx->spn = (wchar_t *)smem.value.ptr;
-    memcpy(ctx->spn, svc_w, svc_len * sizeof(wchar_t));
-    memcpy(ctx->spn + svc_len, whost, (whost_len + 1u) * sizeof(wchar_t));
+    memcpy(ctx->spn, svc_ptr, wsvc_len * sizeof(wchar_t));
+    ctx->spn[wsvc_len] = L'/';
+    memcpy(ctx->spn + wsvc_len + 1u, whost, (whost_len + 1u) * sizeof(wchar_t));
+    if (wsvc != nullptr) alloc.free_fn(alloc.ctx, wsvc);
     alloc.free_fn(alloc.ctx, whost);
 
     wchar_t *wuser = nullptr, *wdom = nullptr, *wpw = nullptr;
     size_t wuser_len = 0u, wdom_len = 0u, wpw_len = 0u;
+    wchar_t empty_w[1] = { L'\0' };
     SEC_WINNT_AUTH_IDENTITY_W auth_id = { 0 };
     void *auth_ptr = nullptr;
 
@@ -660,8 +773,15 @@ static proven_err_t rs_win_gss_create(
             proven_result_mem_mut_t dm = alloc.alloc_fn(alloc.ctx, (dom_n + 1u) * sizeof(wchar_t), sizeof(wchar_t));
             proven_result_mem_mut_t um = alloc.alloc_fn(alloc.ctx, (usr_n + 1u) * sizeof(wchar_t), sizeof(wchar_t));
             if (!proven_is_ok(dm.err) || !proven_is_ok(um.err)) {
-                if (proven_is_ok(dm.err)) alloc.free_fn(alloc.ctx, dm.value.ptr);
-                if (proven_is_ok(um.err)) alloc.free_fn(alloc.ctx, um.value.ptr);
+                if (proven_is_ok(dm.err)) {
+                    SecureZeroMemory(dm.value.ptr, (dom_n + 1u) * sizeof(wchar_t));
+                    alloc.free_fn(alloc.ctx, dm.value.ptr);
+                }
+                if (proven_is_ok(um.err)) {
+                    SecureZeroMemory(um.value.ptr, (usr_n + 1u) * sizeof(wchar_t));
+                    alloc.free_fn(alloc.ctx, um.value.ptr);
+                }
+                SecureZeroMemory(wfull, (wfull_len + 1u) * sizeof(wchar_t));
                 alloc.free_fn(alloc.ctx, wfull);
                 rs_win_gss_destroy(ctx);
                 return PROVEN_ERR_NOMEM;
@@ -671,6 +791,7 @@ static proven_err_t rs_win_gss_create(
             memcpy(wdom, wfull, dom_n * sizeof(wchar_t));
             wdom[dom_n] = L'\0';
             memcpy(wuser, slash + 1u, (usr_n + 1u) * sizeof(wchar_t));
+            SecureZeroMemory(wfull, (wfull_len + 1u) * sizeof(wchar_t));
             alloc.free_fn(alloc.ctx, wfull);
         } else {
             wuser = wfull;
@@ -680,14 +801,19 @@ static proven_err_t rs_win_gss_create(
         if (params->password.size > 0u) {
             err = rs_win_utf8_to_wide_alloc(alloc, params->password, &wpw, &wpw_len);
             if (!proven_is_ok(err)) {
-                if (wdom != nullptr) alloc.free_fn(alloc.ctx, wdom);
-                if (wuser != nullptr) alloc.free_fn(alloc.ctx, wuser);
+                if (wdom != nullptr) {
+                    SecureZeroMemory(wdom, (wdom_len + 1u) * sizeof(wchar_t));
+                    alloc.free_fn(alloc.ctx, wdom);
+                }
+                if (wuser != nullptr) {
+                    SecureZeroMemory(wuser, (wuser_len + 1u) * sizeof(wchar_t));
+                    alloc.free_fn(alloc.ctx, wuser);
+                }
                 rs_win_gss_destroy(ctx);
                 return err;
             }
         }
 
-        wchar_t empty_w[1] = { L'\0' };
         auth_id.User = (unsigned short *)wuser;
         auth_id.UserLength = (unsigned long)wuser_len;
         auth_id.Domain = (unsigned short *)wdom;
@@ -719,6 +845,7 @@ static proven_err_t rs_win_gss_create(
         alloc.free_fn(alloc.ctx, wuser);
     }
     if (wdom != nullptr) {
+        SecureZeroMemory(wdom, (wdom_len + 1u) * sizeof(wchar_t));
         alloc.free_fn(alloc.ctx, wdom);
     }
 

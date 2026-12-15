@@ -1,4 +1,13 @@
 /* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
+
 #include "rs_spice_conn_internal.h"
 
 #include "rs_wire.h"
@@ -173,6 +182,9 @@ static proven_err_t rs_spice_channel_finish_read_msg(
         out_hdr->type = rs_get_u16_le(hdr_buf + 8);
         out_hdr->size = rs_get_u32_le(hdr_buf + 10);
         out_hdr->sub_list = rs_get_u32_le(hdr_buf + 14);
+        if (out_hdr->sub_list != 0u) {
+            return PROVEN_ERR_UNSUPPORTED;
+        }
     }
 
     if ((size_t)out_hdr->size > ch->max_msg_bytes) {
@@ -199,14 +211,6 @@ static proven_err_t rs_spice_channel_finish_read_msg(
     atomic_fetch_add_explicit(&ch->rx_bytes, (uint64_t)hdr_len + (uint64_t)out_hdr->size, memory_order_relaxed);
     atomic_fetch_add_explicit(&ch->rx_msgs, 1u, memory_order_relaxed);
 
-    if (!ch->mini_header && out_hdr->sub_list != 0u) {
-        if (out_body->size > 0u) {
-            alloc.free_fn(alloc.ctx, out_body->ptr);
-            *out_body = (proven_mem_t){ 0 };
-        }
-        return PROVEN_ERR_UNSUPPORTED;
-    }
-
     if (ch->ack_window > 0 &&
         out_hdr->type != RS_SPICE_MSG_SET_ACK &&
         out_hdr->type != RS_SPICE_MSG_DISCONNECTING) {
@@ -214,7 +218,7 @@ static proven_err_t rs_spice_channel_finish_read_msg(
         if (ch->ack_count >= ch->ack_window) {
             ch->ack_count = 0;
             proven_err_t ack_err = rs_spice_channel_write_msg(
-                ch, RS_SPICE_MSGC_ACK, (proven_mem_view_t){ 0 }, proven_net_deadline_in(3000u));
+                ch, RS_SPICE_MSGC_ACK, (proven_mem_view_t){ 0 }, io_until);
             if (!proven_is_ok(ack_err)) {
                 if (out_body->size > 0) {
                     alloc.free_fn(alloc.ctx, out_body->ptr);
@@ -235,6 +239,7 @@ proven_err_t rs_spice_channel_read_msg(
     rs_spice_msg_hdr_t *out_hdr,
     proven_mem_t *out_body) {
     if (ch == nullptr || !proven_transport_is_valid(ch->transport) ||
+        !proven_alloc_is_valid(alloc) ||
         out_hdr == nullptr || out_body == nullptr) {
         return PROVEN_ERR_INVALID_ARG;
     }
@@ -255,6 +260,7 @@ proven_err_t rs_spice_channel_poll_msg(
     rs_spice_msg_hdr_t *out_hdr,
     proven_mem_t *out_body) {
     if (ch == nullptr || !proven_transport_is_valid(ch->transport) ||
+        !proven_alloc_is_valid(alloc) ||
         out_hdr == nullptr || out_body == nullptr) {
         return PROVEN_ERR_INVALID_ARG;
     }
@@ -382,6 +388,59 @@ proven_err_t rs_spice_channel_handle_common(
     }
 }
 
+typedef struct {
+    rs_spice_channel_t   *ch;
+    proven_net_deadline_t until;
+    rs_spice_submsg_cb_t  cb;
+    void                 *ctx;
+} rs_spice_dispatch_ctx_t;
+
+static proven_err_t rs_spice_dispatch_sub_cb(
+    void *vctx,
+    uint16_t sub_type,
+    proven_mem_view_t sub_body) {
+    rs_spice_dispatch_ctx_t *d = (rs_spice_dispatch_ctx_t *)vctx;
+    rs_spice_msg_hdr_t shdr = {
+        .type = sub_type,
+        .size = (uint32_t)sub_body.size,
+    };
+    bool handled = false;
+    proven_err_t err = rs_spice_channel_handle_common(
+        d->ch, &shdr, sub_body, d->until, &handled);
+    if (!proven_is_ok(err) || handled) {
+        return err;
+    }
+    return d->cb(d->ctx, sub_type, sub_body);
+}
+
+proven_err_t rs_spice_channel_dispatch_msg(
+    rs_spice_channel_t *ch,
+    const rs_spice_msg_hdr_t *hdr,
+    proven_mem_view_t body,
+    proven_net_deadline_t common_until,
+    rs_spice_submsg_cb_t cb,
+    void *ctx) {
+    if (ch == nullptr || hdr == nullptr || cb == nullptr) {
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    if (hdr->type == RS_SPICE_MSG_LIST) {
+        rs_spice_dispatch_ctx_t dctx = {
+            .ch = ch,
+            .until = common_until,
+            .cb = cb,
+            .ctx = ctx,
+        };
+        return rs_spice_dispatch_msg_list(body, rs_spice_dispatch_sub_cb, &dctx);
+    }
+    bool handled = false;
+    proven_err_t err = rs_spice_channel_handle_common(
+        ch, hdr, body, common_until, &handled);
+    if (!proven_is_ok(err) || handled) {
+        return err;
+    }
+    return cb(ctx, hdr->type, body);
+}
+
 proven_err_t rs_spice_parse_main_init(
     proven_mem_view_t body,
     rs_spice_main_init_t *out) {
@@ -483,4 +542,19 @@ void rs_spice_channel_get_stats(
     if (tx_bytes != nullptr) *tx_bytes = atomic_load_explicit(&ch->tx_bytes, memory_order_relaxed);
     if (rx_msgs != nullptr) *rx_msgs = atomic_load_explicit(&ch->rx_msgs, memory_order_relaxed);
     if (tx_msgs != nullptr) *tx_msgs = atomic_load_explicit(&ch->tx_msgs, memory_order_relaxed);
+}
+
+void rs_spice_channel_shutdown_io(const rs_spice_channel_t *ch) {
+    if (ch == nullptr || !proven_net_conn_is_open(&ch->tcp)) return;
+#ifdef _WIN32
+    SOCKET sock = (SOCKET)ch->tcp.internal.handle;
+    if (sock != INVALID_SOCKET) {
+        (void)shutdown(sock, SD_BOTH);
+    }
+#else
+    int fd = (int)ch->tcp.internal.handle;
+    if (fd >= 0) {
+        (void)shutdown(fd, SHUT_RDWR);
+    }
+#endif
 }

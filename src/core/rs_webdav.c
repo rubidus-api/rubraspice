@@ -187,6 +187,9 @@ static bool rs_is_windows_reserved_name(const char *seg, size_t len) {
             break;
         }
     }
+    while (base_len > 0u && seg[base_len - 1u] == ' ') {
+        --base_len;
+    }
     if (base_len == 3u) {
         if (rs_ascii_ci_eq_n(seg, "CON", 3u) ||
             rs_ascii_ci_eq_n(seg, "PRN", 3u) ||
@@ -196,7 +199,14 @@ static bool rs_is_windows_reserved_name(const char *seg, size_t len) {
         }
     } else if (base_len == 4u) {
         if ((rs_ascii_ci_eq_n(seg, "COM", 3u) || rs_ascii_ci_eq_n(seg, "LPT", 3u)) &&
-            seg[3] >= '1' && seg[3] <= '9') {
+            seg[3] >= '0' && seg[3] <= '9') {
+            return true;
+        }
+    } else if (base_len == 5u) {
+        if ((rs_ascii_ci_eq_n(seg, "COM", 3u) || rs_ascii_ci_eq_n(seg, "LPT", 3u)) &&
+            (unsigned char)seg[3] == 0xc2u &&
+            ((unsigned char)seg[4] == 0xb9u || (unsigned char)seg[4] == 0xb2u ||
+             (unsigned char)seg[4] == 0xb3u)) {
             return true;
         }
     }
@@ -400,12 +410,20 @@ static proven_err_t rs_webdav_send_mux(
     int64_t client_id,
     proven_mem_view_t raw) {
     if (srv->tx_cb == nullptr) return PROVEN_ERR_INVALID_STATE;
-    uint8_t frame[RS_WEBDAV_MUX_HDR_BYTES + RS_WEBDAV_TX_CHUNK];
+    if (srv->tx_buf == nullptr) {
+        if (!proven_alloc_is_valid(srv->alloc)) return PROVEN_ERR_INVALID_ARG;
+        proven_result_mem_mut_t tm = srv->alloc.alloc_fn(
+            srv->alloc.ctx, RS_WEBDAV_MUX_HDR_BYTES + RS_WEBDAV_TX_CHUNK, 16u);
+        if (!proven_is_ok(tm.err)) return tm.err;
+        srv->tx_buf = (uint8_t *)tm.value.ptr;
+    }
+    uint8_t *frame = srv->tx_buf;
+    size_t frame_cap = RS_WEBDAV_MUX_HDR_BYTES + RS_WEBDAV_TX_CHUNK;
     if (raw.size == 0u) {
         size_t flen = 0u;
         proven_err_t err = rs_webdav_mux_encode_frame(
             client_id, (proven_mem_view_t){ .ptr = nullptr, .size = 0u },
-            frame, sizeof(frame), &flen);
+            frame, frame_cap, &flen);
         if (!proven_is_ok(err)) return err;
         return srv->tx_cb(srv->tx_ctx, (proven_mem_view_t){ .ptr = frame, .size = flen });
     }
@@ -416,7 +434,7 @@ static proven_err_t rs_webdav_send_mux(
         size_t flen = 0u;
         proven_err_t err = rs_webdav_mux_encode_frame(
             client_id, (proven_mem_view_t){ .ptr = raw.ptr + off, .size = n },
-            frame, sizeof(frame), &flen);
+            frame, frame_cap, &flen);
         if (!proven_is_ok(err)) return err;
         err = srv->tx_cb(srv->tx_ctx, (proven_mem_view_t){ .ptr = frame, .size = flen });
         if (!proven_is_ok(err)) return err;
@@ -462,7 +480,10 @@ static proven_err_t rs_webdav_send_simple(
         status_code, reason,
         (extra_hdrs != nullptr) ? extra_hdrs : "",
         blen);
-    if (n <= 0 || (size_t)n >= sizeof(hdr)) return PROVEN_ERR_OUT_OF_BOUNDS;
+    if (n <= 0 || (size_t)n >= sizeof(hdr)) {
+        (void)rs_webdav_close_client(srv, c);
+        return PROVEN_ERR_OUT_OF_BOUNDS;
+    }
     proven_err_t err = rs_webdav_send_mux(
         srv, c->client_id, (proven_mem_view_t){ .ptr = (const uint8_t *)hdr, .size = (size_t)n });
     if (proven_is_ok(err) && blen > 0u) {
@@ -495,16 +516,19 @@ static proven_err_t rs_webdav_send_err_status(
     return rs_webdav_send_simple(srv, c, 500, "Internal Server Error", "Content-Type: text/plain\r\n", "Error\n");
 }
 
-static const char *rs_find_header_value(
+static const char *rs_find_header_counted(
     const char *hdrs,
     size_t hdrs_len,
     const char *name,
     char *out,
-    size_t out_cap) {
+    size_t out_cap,
+    size_t *out_count) {
+    if (out != nullptr && out_cap > 0u) out[0] = '\0';
+    if (out_count != nullptr) *out_count = 0u;
     if (out == nullptr || out_cap == 0u) return nullptr;
-    out[0] = '\0';
     size_t nlen = strlen(name);
     size_t pos = 0u;
+    size_t count = 0u;
     while (pos < hdrs_len) {
         size_t lend = pos;
         while (lend < hdrs_len && hdrs[lend] != '\n') ++lend;
@@ -513,33 +537,90 @@ static const char *rs_find_header_value(
         if (trim_end - pos > nlen + 1u &&
             rs_ascii_ci_eq_n(hdrs + pos, name, nlen) &&
             hdrs[pos + nlen] == ':') {
-            size_t v = pos + nlen + 1u;
-            while (v < trim_end && (hdrs[v] == ' ' || hdrs[v] == '\t')) ++v;
-            while (trim_end > v && (hdrs[trim_end - 1u] == ' ' || hdrs[trim_end - 1u] == '\t')) {
-                --trim_end;
+            if (count == 0u) {
+                size_t v = pos + nlen + 1u;
+                while (v < trim_end && (hdrs[v] == ' ' || hdrs[v] == '\t')) ++v;
+                while (trim_end > v && (hdrs[trim_end - 1u] == ' ' || hdrs[trim_end - 1u] == '\t')) {
+                    --trim_end;
+                }
+                size_t copy_n = trim_end - v;
+                if (copy_n >= out_cap) copy_n = out_cap - 1u;
+                if (copy_n > 0u) memcpy(out, hdrs + v, copy_n);
+                out[copy_n] = '\0';
             }
-            size_t copy_n = trim_end - v;
-            if (copy_n >= out_cap) copy_n = out_cap - 1u;
-            if (copy_n > 0u) memcpy(out, hdrs + v, copy_n);
-            out[copy_n] = '\0';
-            return out;
+            ++count;
         }
         pos = (lend < hdrs_len) ? (lend + 1u) : hdrs_len;
     }
-    return nullptr;
+    if (out_count != nullptr) *out_count = count;
+    return (count > 0u) ? out : nullptr;
 }
 
-static bool rs_parse_u64_dec(const char *s, uint64_t max_val, uint64_t *out) {
-    if (s == nullptr || *s < '0' || *s > '9') return false;
+static const char *rs_find_header_value(
+    const char *hdrs,
+    size_t hdrs_len,
+    const char *name,
+    char *out,
+    size_t out_cap) {
+    return rs_find_header_counted(hdrs, hdrs_len, name, out, out_cap, nullptr);
+}
+
+static int rs_parse_u64_dec_status(const char *s, uint64_t max_val, uint64_t *out) {
+    if (s == nullptr || *s < '0' || *s > '9') return 1;
+    for (size_t i = 0u; s[i] != '\0'; ++i) {
+        if (s[i] < '0' || s[i] > '9') return 1;
+    }
     uint64_t acc = 0u;
     for (size_t i = 0u; s[i] != '\0'; ++i) {
-        if (s[i] < '0' || s[i] > '9') return false;
         uint64_t d = (uint64_t)(s[i] - '0');
-        if (acc > (max_val - d) / 10u) return false;
+        if (acc > (max_val - d) / 10u) return 2;
         acc = acc * 10u + d;
     }
     *out = acc;
-    return true;
+    return 0;
+}
+
+static bool rs_parse_u64_dec(const char *s, uint64_t max_val, uint64_t *out) {
+    return rs_parse_u64_dec_status(s, max_val, out) == 0;
+}
+
+static int rs_webdav_check_framing(
+    const char *hdrs,
+    size_t hdrs_len,
+    bool is_put,
+    bool *out_chunked,
+    uint64_t *out_clen,
+    bool *out_has_cl) {
+    if (out_chunked != nullptr) *out_chunked = false;
+    if (out_clen != nullptr) *out_clen = 0u;
+    if (out_has_cl != nullptr) *out_has_cl = false;
+
+    char te_buf[64];
+    size_t te_cnt = 0u;
+    const char *teh = rs_find_header_counted(
+        hdrs, hdrs_len, "Transfer-Encoding", te_buf, sizeof(te_buf), &te_cnt);
+    char cl_buf[64];
+    size_t cl_cnt = 0u;
+    const char *clh = rs_find_header_counted(
+        hdrs, hdrs_len, "Content-Length", cl_buf, sizeof(cl_buf), &cl_cnt);
+
+    if (cl_cnt > 1u || (cl_cnt > 0u && te_cnt > 0u)) return 400;
+    if (te_cnt > 1u) return 501;
+    if (te_cnt == 1u) {
+        if (!is_put || teh == nullptr || !rs_ascii_ci_eq(teh, "chunked")) {
+            return 501;
+        }
+        if (out_chunked != nullptr) *out_chunked = true;
+        return 0;
+    }
+    if (cl_cnt == 1u && clh != nullptr) {
+        if (out_has_cl != nullptr) *out_has_cl = true;
+        uint64_t max_val = is_put ? RS_WEBDAV_MAX_PUT_BYTES : UINT64_MAX;
+        int ps = rs_parse_u64_dec_status(clh, max_val, out_clen);
+        if (ps == 1) return 400;
+        if (ps == 2) return 413;
+    }
+    return 0;
 }
 
 static bool rs_parse_byte_range(const char *hdr, uint64_t file_size, uint64_t *out_start, uint64_t *out_end) {
@@ -550,7 +631,7 @@ static bool rs_parse_byte_range(const char *hdr, uint64_t file_size, uint64_t *o
     if (dash == nullptr || strchr(dash + 1u, ',') != nullptr) return false;
     if (dash == p) {
         uint64_t suffix = 0u;
-        if (!rs_parse_u64_dec(dash + 1u, file_size, &suffix) || suffix == 0u) return false;
+        if (!rs_parse_u64_dec(dash + 1u, UINT64_MAX, &suffix) || suffix == 0u) return false;
         *out_start = (suffix >= file_size) ? 0u : (file_size - suffix);
         *out_end = file_size - 1u;
         return true;
@@ -618,20 +699,24 @@ static proven_err_t rs_append_propfind_entry(
         }
     } else {
         char props[256];
-        snprintf(props, sizeof(props),
-                 "<D:resourcetype/><D:getcontentlength>%llu</D:getcontentlength>"
-                 "<D:getcontenttype>application/octet-stream</D:getcontenttype>"
-                 "<D:getetag>\"%llx-%llx\"</D:getetag>",
-                 (unsigned long long)ent->size,
-                 (unsigned long long)ent->size,
-                 (unsigned long long)ent->mtime_unix);
+        int pn = snprintf(
+            props, sizeof(props),
+            "<D:resourcetype/><D:getcontentlength>%llu</D:getcontentlength>"
+            "<D:getcontenttype>application/octet-stream</D:getcontenttype>"
+            "<D:getetag>\"%llx-%llx\"</D:getetag>",
+            (unsigned long long)ent->size,
+            (unsigned long long)ent->size,
+            (unsigned long long)ent->mtime_unix);
+        if (pn <= 0 || (size_t)pn >= sizeof(props)) return PROVEN_ERR_OUT_OF_BOUNDS;
         if (!proven_is_ok(rs_u8str_append_cstr(alloc, xml, props))) return PROVEN_ERR_NOMEM;
     }
     char tail[256];
-    snprintf(tail, sizeof(tail),
-             "<D:getlastmodified>%s</D:getlastmodified>"
-             "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
-             dstr);
+    int tn = snprintf(
+        tail, sizeof(tail),
+        "<D:getlastmodified>%s</D:getlastmodified>"
+        "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+        dstr);
+    if (tn <= 0 || (size_t)tn >= sizeof(tail)) return PROVEN_ERR_OUT_OF_BOUNDS;
     return rs_u8str_append_cstr(alloc, xml, tail);
 }
 
@@ -642,6 +727,9 @@ static proven_err_t rs_handle_propfind(
     const char *depth_hdr) {
     if (srv->fs.stat == nullptr) {
         return rs_webdav_send_simple(srv, c, 501, "Not Implemented", nullptr, "");
+    }
+    if (!proven_alloc_is_valid(srv->alloc)) {
+        return rs_webdav_send_simple(srv, c, 500, "Internal Server Error", nullptr, "");
     }
     rs_webdav_entry_t self = { 0 };
     proven_err_t ferr = srv->fs.stat(srv->fs.ctx, rel, &self);
@@ -713,6 +801,10 @@ static proven_err_t rs_handle_propfind(
         "Content-Length: %zu\r\n"
         "Connection: close\r\n\r\n",
         xv.size);
+    if (hn <= 0 || (size_t)hn >= sizeof(hdr)) {
+        proven_u8str_destroy(srv->alloc, &xml);
+        return rs_webdav_send_err_status(srv, c, PROVEN_ERR_OUT_OF_BOUNDS);
+    }
     proven_err_t serr = rs_webdav_send_mux(
         srv, c->client_id, (proven_mem_view_t){ .ptr = (const uint8_t *)hdr, .size = (size_t)hn });
     if (proven_is_ok(serr) && xv.size > 0u) {
@@ -730,13 +822,21 @@ static proven_err_t rs_handle_get_head(
     const char *rel,
     bool is_head,
     const char *range_hdr) {
-    if (srv->fs.stat == nullptr || srv->fs.read_range == nullptr) {
+    bool use_stream = (srv->fs.get_open != nullptr &&
+                       srv->fs.get_read != nullptr &&
+                       srv->fs.get_close != nullptr);
+    if (!use_stream && (srv->fs.stat == nullptr || srv->fs.read_range == nullptr)) {
         return rs_webdav_send_simple(srv, c, 501, "Not Implemented", nullptr, "");
     }
+
     rs_webdav_entry_t st = { 0 };
-    proven_err_t ferr = srv->fs.stat(srv->fs.ctx, rel, &st);
+    void *gh = nullptr;
+    proven_err_t ferr = use_stream
+        ? srv->fs.get_open(srv->fs.ctx, rel, &gh, &st)
+        : srv->fs.stat(srv->fs.ctx, rel, &st);
     if (!proven_is_ok(ferr)) return rs_webdav_send_err_status(srv, c, ferr);
     if (st.is_dir) {
+        if (use_stream && gh != nullptr) srv->fs.get_close(srv->fs.ctx, gh);
         return rs_webdav_send_simple(srv, c, 405, "Method Not Allowed", "Allow: OPTIONS, PROPFIND, MKCOL, DELETE\r\n", "");
     }
 
@@ -747,6 +847,7 @@ static proven_err_t rs_handle_get_head(
     bool partial = false;
     if (range_hdr != nullptr && range_hdr[0] != '\0') {
         if (!rs_parse_byte_range(range_hdr, st.size, &rstart, &rend)) {
+            if (use_stream && gh != nullptr) srv->fs.get_close(srv->fs.ctx, gh);
             char cr[96];
             snprintf(cr, sizeof(cr), "Content-Range: bytes */%llu\r\n", (unsigned long long)st.size);
             return rs_webdav_send_simple(srv, c, 416, "Range Not Satisfiable", cr, "");
@@ -786,24 +887,43 @@ static proven_err_t rs_handle_get_head(
             (unsigned long long)st.size, (unsigned long long)st.mtime_unix,
             (unsigned long long)send_len);
     }
+    if (hn <= 0 || (size_t)hn >= sizeof(hdr)) {
+        if (use_stream && gh != nullptr) srv->fs.get_close(srv->fs.ctx, gh);
+        return rs_webdav_send_simple(srv, c, 500, "Internal Server Error", nullptr, "");
+    }
+
+    if (!is_head && send_len > 0u && srv->io_buf == nullptr) {
+        if (!proven_alloc_is_valid(srv->alloc)) {
+            if (use_stream && gh != nullptr) srv->fs.get_close(srv->fs.ctx, gh);
+            return rs_webdav_send_simple(srv, c, 500, "Internal Server Error", nullptr, "");
+        }
+        proven_result_mem_mut_t bm = srv->alloc.alloc_fn(srv->alloc.ctx, 16384u, 16u);
+        if (!proven_is_ok(bm.err)) {
+            if (use_stream && gh != nullptr) srv->fs.get_close(srv->fs.ctx, gh);
+            return rs_webdav_send_err_status(srv, c, bm.err);
+        }
+        srv->io_buf = (uint8_t *)bm.value.ptr;
+    }
 
     proven_err_t err = rs_webdav_send_mux(
         srv, c->client_id, (proven_mem_view_t){ .ptr = (const uint8_t *)hdr, .size = (size_t)hn });
     if (proven_is_ok(err) && !is_head && send_len > 0u) {
-        uint8_t buf[16384];
         uint64_t cur = rstart;
         uint64_t rem = send_len;
         while (rem > 0u && proven_is_ok(err)) {
-            size_t want = (rem > sizeof(buf)) ? sizeof(buf) : (size_t)rem;
+            size_t want = (rem > 16384u) ? 16384u : (size_t)rem;
             size_t got = 0u;
-            err = srv->fs.read_range(srv->fs.ctx, rel, cur, buf, want, &got);
+            err = use_stream
+                ? srv->fs.get_read(srv->fs.ctx, gh, cur, srv->io_buf, want, &got)
+                : srv->fs.read_range(srv->fs.ctx, rel, cur, srv->io_buf, want, &got);
             if (!proven_is_ok(err) || got == 0u) break;
             err = rs_webdav_send_mux(
-                srv, c->client_id, (proven_mem_view_t){ .ptr = buf, .size = got });
+                srv, c->client_id, (proven_mem_view_t){ .ptr = srv->io_buf, .size = got });
             cur += (uint64_t)got;
             rem -= (uint64_t)got;
         }
     }
+    if (use_stream && gh != nullptr) srv->fs.get_close(srv->fs.ctx, gh);
     proven_err_t cerr = rs_webdav_close_client(srv, c);
     return proven_is_ok(err) ? cerr : err;
 }
@@ -839,26 +959,33 @@ static proven_err_t rs_webdav_feed_put_bytes(
         return PROVEN_OK;
     }
 
-    /* Chunked Transfer-Encoding decoder */
+    /* Chunked Transfer-Encoding decoder (RFC 9112 §7.1) */
     size_t pos = 0u;
     while (pos < len) {
         if (c->chunk_state == 0u || c->chunk_state == 2u) {
             char ch = (char)data[pos++];
             if (ch == '\n') {
-                c->line_buf[c->line_len] = '\0';
-                if (c->line_len > 0u && c->line_buf[c->line_len - 1u] == '\r') {
-                    c->line_buf[--c->line_len] = '\0';
+                if (c->line_len == 0u || c->line_buf[c->line_len - 1u] != '\r') {
+                    return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
                 }
+                c->line_buf[--c->line_len] = '\0';
                 if (c->chunk_state == 2u) {
+                    if (c->line_len != 0u) {
+                        return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
+                    }
                     c->chunk_state = 0u;
                     c->line_len = 0u;
                     continue;
                 }
                 char *semi = strchr(c->line_buf, ';');
                 if (semi != nullptr) *semi = '\0';
+                size_t hlen = strlen(c->line_buf);
+                while (hlen > 0u && (c->line_buf[hlen - 1u] == ' ' || c->line_buf[hlen - 1u] == '\t')) {
+                    c->line_buf[--hlen] = '\0';
+                }
                 uint64_t sz = 0u;
-                bool ok_hex = (c->line_len > 0u);
-                for (size_t i = 0u; c->line_buf[i] != '\0'; ++i) {
+                bool ok_hex = (hlen > 0u);
+                for (size_t i = 0u; i < hlen; ++i) {
                     int hv = rs_ascii_hex_val(c->line_buf[i]);
                     if (hv < 0 || sz > (RS_WEBDAV_MAX_PUT_BYTES >> 4)) {
                         ok_hex = false;
@@ -867,11 +994,16 @@ static proven_err_t rs_webdav_feed_put_bytes(
                     sz = (sz << 4) | (uint64_t)hv;
                 }
                 c->line_len = 0u;
-                if (!ok_hex || c->put_written + sz > RS_WEBDAV_MAX_PUT_BYTES) {
+                if (!ok_hex || sz > RS_WEBDAV_MAX_PUT_BYTES ||
+                    c->put_written > RS_WEBDAV_MAX_PUT_BYTES - sz) {
                     return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
                 }
                 if (sz == 0u) {
-                    return rs_webdav_finish_put(srv, c);
+                    c->chunk_state = 3u;
+                    c->trailer_line_len = 0u;
+                    c->trailer_total = 0u;
+                    c->trailer_prev_cr = false;
+                    continue;
                 }
                 c->put_remaining = sz;
                 c->chunk_state = 1u;
@@ -879,6 +1011,31 @@ static proven_err_t rs_webdav_feed_put_bytes(
                 c->line_buf[c->line_len++] = ch;
             } else {
                 return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
+            }
+        } else if (c->chunk_state == 3u) {
+            char ch = (char)data[pos++];
+            if (++c->trailer_total > 4096u) {
+                return rs_webdav_send_simple(srv, c, 431, "Request Header Fields Too Large", nullptr, "");
+            }
+            if (ch == '\n') {
+                if (!c->trailer_prev_cr) {
+                    return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
+                }
+                if (c->trailer_line_len == 0u) {
+                    return rs_webdav_finish_put(srv, c);
+                }
+                c->trailer_line_len = 0u;
+                c->trailer_prev_cr = false;
+            } else if (ch == '\r') {
+                if (c->trailer_prev_cr) {
+                    return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
+                }
+                c->trailer_prev_cr = true;
+            } else {
+                if (c->trailer_prev_cr) {
+                    return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
+                }
+                ++c->trailer_line_len;
             }
         } else {
             size_t avail = len - pos;
@@ -902,7 +1059,9 @@ static proven_err_t rs_webdav_feed_put_bytes(
 static proven_err_t rs_webdav_dispatch_request(
     rs_webdav_server_t *srv,
     rs_webdav_client_t *c,
-    size_t hdr_end) {
+    size_t hdr_end,
+    const uint8_t *extra_ptr,
+    size_t extra_len) {
     ++srv->req_count;
     const char *hb = (const char *)c->hdr_buf;
 
@@ -948,6 +1107,21 @@ static proven_err_t rs_webdav_dispatch_request(
     size_t hdrs_len = (size_t)((hb + hdr_end) - hdrs);
     char val_buf[2048];
 
+    bool is_put = rs_ascii_ci_eq(method, "PUT");
+    bool req_chunked = false;
+    uint64_t req_clen = 0u;
+    bool req_has_cl = false;
+    int fcode = rs_webdav_check_framing(hdrs, hdrs_len, is_put, &req_chunked, &req_clen, &req_has_cl);
+    if (fcode == 400) {
+        return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
+    }
+    if (fcode == 413) {
+        return rs_webdav_send_simple(srv, c, 413, "Payload Too Large", nullptr, "");
+    }
+    if (fcode == 501) {
+        return rs_webdav_send_simple(srv, c, 501, "Not Implemented", nullptr, "");
+    }
+
     if (rs_ascii_ci_eq(method, "OPTIONS")) {
         const char *allow = srv->readonly
             ? "DAV: 1, 2\r\nMS-Author-Via: DAV\r\nAllow: OPTIONS, HEAD, GET, PROPFIND\r\n"
@@ -975,36 +1149,65 @@ static proven_err_t rs_webdav_dispatch_request(
         if (!proven_is_ok(rs_webdav_uri_encode_path(rel, false, href, sizeof(href), &hlen))) {
             return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
         }
-        snprintf(xml, sizeof(xml),
-                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-                 "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>%s</D:href>"
-                 "<D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
-                 "</D:response></D:multistatus>",
-                 href);
+        int xn = snprintf(
+            xml, sizeof(xml),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+            "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>%s</D:href>"
+            "<D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+            "</D:response></D:multistatus>",
+            href);
+        if (xn <= 0 || (size_t)xn >= sizeof(xml)) {
+            return rs_webdav_send_simple(srv, c, 500, "Internal Server Error", nullptr, "");
+        }
         return rs_webdav_send_simple(
             srv, c, 207, "Multi-Status",
             "Content-Type: application/xml; charset=\"utf-8\"\r\n", xml);
     }
 
     if (rs_ascii_ci_eq(method, "LOCK")) {
+        bool created = false;
+        if (srv->fs.stat != nullptr) {
+            rs_webdav_entry_t lst = { 0 };
+            proven_err_t lerr = srv->fs.stat(srv->fs.ctx, rel, &lst);
+            if (lerr == PROVEN_ERR_NOT_FOUND && rel[0] != '\0') {
+                if (srv->fs.put_open == nullptr || srv->fs.put_close == nullptr) {
+                    return rs_webdav_send_err_status(srv, c, PROVEN_ERR_NOT_FOUND);
+                }
+                void *lph = nullptr;
+                bool lexisted = false;
+                proven_err_t oerr = srv->fs.put_open(srv->fs.ctx, rel, &lph, &lexisted);
+                if (!proven_is_ok(oerr)) return rs_webdav_send_err_status(srv, c, oerr);
+                proven_err_t cerr = srv->fs.put_close(srv->fs.ctx, lph, true);
+                if (!proven_is_ok(cerr)) return rs_webdav_send_err_status(srv, c, cerr);
+                created = !lexisted;
+            } else if (!proven_is_ok(lerr)) {
+                return rs_webdav_send_err_status(srv, c, lerr);
+            }
+        }
         uint64_t tok = ++srv->lock_seq;
         char body[512];
         char extra[160];
-        snprintf(extra, sizeof(extra),
-                 "Content-Type: application/xml; charset=\"utf-8\"\r\n"
-                 "Lock-Token: <opaquelocktoken:rubraspice-%llu>\r\n",
-                 (unsigned long long)tok);
-        snprintf(body, sizeof(body),
-                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-                 "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock>"
-                 "<D:locktype><D:write/></D:locktype>"
-                 "<D:lockscope><D:exclusive/></D:lockscope>"
-                 "<D:depth>0</D:depth>"
-                 "<D:timeout>Second-3600</D:timeout>"
-                 "<D:locktoken><D:href>opaquelocktoken:rubraspice-%llu</D:href></D:locktoken>"
-                 "</D:activelock></D:lockdiscovery></D:prop>",
-                 (unsigned long long)tok);
-        return rs_webdav_send_simple(srv, c, 200, "OK", extra, body);
+        int en = snprintf(
+            extra, sizeof(extra),
+            "Content-Type: application/xml; charset=\"utf-8\"\r\n"
+            "Lock-Token: <opaquelocktoken:rubraspice-%llu>\r\n",
+            (unsigned long long)tok);
+        int bn = snprintf(
+            body, sizeof(body),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+            "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock>"
+            "<D:locktype><D:write/></D:locktype>"
+            "<D:lockscope><D:exclusive/></D:lockscope>"
+            "<D:depth>0</D:depth>"
+            "<D:timeout>Second-3600</D:timeout>"
+            "<D:locktoken><D:href>opaquelocktoken:rubraspice-%llu</D:href></D:locktoken>"
+            "</D:activelock></D:lockdiscovery></D:prop>",
+            (unsigned long long)tok);
+        if (en <= 0 || (size_t)en >= sizeof(extra) || bn <= 0 || (size_t)bn >= sizeof(body)) {
+            return rs_webdav_send_simple(srv, c, 500, "Internal Server Error", nullptr, "");
+        }
+        return rs_webdav_send_simple(
+            srv, c, created ? 201 : 200, created ? "Created" : "OK", extra, body);
     }
 
     if (rs_ascii_ci_eq(method, "UNLOCK")) {
@@ -1050,32 +1253,37 @@ static proven_err_t rs_webdav_dispatch_request(
         char ov_buf[16];
         const char *ovh = rs_find_header_value(hdrs, hdrs_len, "Overwrite", ov_buf, sizeof(ov_buf));
         bool overwrite = (ovh == nullptr || !rs_ascii_ci_eq(ovh, "F"));
+        bool dst_existed = false;
+        if (srv->fs.stat != nullptr) {
+            rs_webdav_entry_t dst_st = { 0 };
+            proven_err_t derr = srv->fs.stat(srv->fs.ctx, dst_rel, &dst_st);
+            if (proven_is_ok(derr)) {
+                dst_existed = true;
+                if (!overwrite) {
+                    return rs_webdav_send_simple(srv, c, 412, "Precondition Failed", nullptr, "");
+                }
+            } else if (derr != PROVEN_ERR_NOT_FOUND) {
+                return rs_webdav_send_err_status(srv, c, derr);
+            }
+        }
         bool is_move = rs_ascii_ci_eq(method, "MOVE");
         proven_err_t ferr = is_move
             ? (srv->fs.move != nullptr ? srv->fs.move(srv->fs.ctx, rel, dst_rel, overwrite) : PROVEN_ERR_UNSUPPORTED)
             : (srv->fs.copy != nullptr ? srv->fs.copy(srv->fs.ctx, rel, dst_rel, overwrite) : PROVEN_ERR_UNSUPPORTED);
         if (!proven_is_ok(ferr)) return rs_webdav_send_err_status(srv, c, ferr);
+        if (dst_existed) return rs_webdav_send_simple(srv, c, 204, "No Content", nullptr, "");
         return rs_webdav_send_simple(srv, c, 201, "Created", nullptr, "");
     }
 
-    if (rs_ascii_ci_eq(method, "PUT")) {
+    if (is_put) {
         if (rel[0] == '\0') {
             return rs_webdav_send_simple(srv, c, 405, "Method Not Allowed", nullptr, "");
         }
         if (srv->fs.put_open == nullptr || srv->fs.put_write == nullptr || srv->fs.put_close == nullptr) {
             return rs_webdav_send_simple(srv, c, 501, "Not Implemented", nullptr, "");
         }
-        char te_buf[64];
-        const char *teh = rs_find_header_value(hdrs, hdrs_len, "Transfer-Encoding", te_buf, sizeof(te_buf));
-        bool chunked = (teh != nullptr && rs_ascii_ci_eq(teh, "chunked"));
-        uint64_t clen = 0u;
-        if (!chunked) {
-            const char *clh = rs_find_header_value(hdrs, hdrs_len, "Content-Length", val_buf, sizeof(val_buf));
-            if (clh == nullptr) clen = 0u;
-            else if (!rs_parse_u64_dec(clh, RS_WEBDAV_MAX_PUT_BYTES, &clen)) {
-                return rs_webdav_send_simple(srv, c, 413, "Payload Too Large", nullptr, "");
-            }
-        }
+        bool chunked = req_chunked;
+        uint64_t clen = req_has_cl ? req_clen : 0u;
 
         void *ph = nullptr;
         bool existed = false;
@@ -1096,23 +1304,26 @@ static proven_err_t rs_webdav_dispatch_request(
         c->put_chunked = chunked;
         c->chunk_state = 0u;
         c->line_len = 0u;
+        c->trailer_line_len = 0u;
+        c->trailer_total = 0u;
+        c->trailer_prev_cr = false;
         c->put_remaining = clen;
         c->put_written = 0u;
 
-        size_t body_off = hdr_end;
-        size_t rem_in_buf = (c->hdr_len > body_off) ? (c->hdr_len - body_off) : 0u;
-        uint8_t tail_copy[RS_WEBDAV_HDR_MAX];
-        if (rem_in_buf > 0u) {
-            memcpy(tail_copy, c->hdr_buf + body_off, rem_in_buf);
-        }
+        const uint8_t *tail_ptr = c->hdr_buf + hdr_end;
+        size_t rem_in_buf = (c->hdr_len > hdr_end) ? (c->hdr_len - hdr_end) : 0u;
         c->hdr_len = 0u;
         if (!chunked && clen == 0u) {
             return rs_webdav_finish_put(srv, c);
         }
+        proven_err_t perr = PROVEN_OK;
         if (rem_in_buf > 0u) {
-            return rs_webdav_feed_put_bytes(srv, c, tail_copy, rem_in_buf);
+            perr = rs_webdav_feed_put_bytes(srv, c, tail_ptr, rem_in_buf);
         }
-        return PROVEN_OK;
+        if (proven_is_ok(perr) && extra_len > 0u && extra_ptr != nullptr && c->active && c->in_put) {
+            perr = rs_webdav_feed_put_bytes(srv, c, extra_ptr, extra_len);
+        }
+        return perr;
     }
 
     return rs_webdav_send_simple(srv, c, 405, "Method Not Allowed", nullptr, "");
@@ -1134,12 +1345,25 @@ void rs_webdav_server_init(
     srv->tx_ctx = tx_ctx;
 }
 
-void rs_webdav_server_destroy(rs_webdav_server_t *srv) {
+void rs_webdav_server_close_all(rs_webdav_server_t *srv) {
     if (srv == nullptr) return;
     for (size_t i = 0u; i < RS_WEBDAV_MAX_CLIENTS; ++i) {
         if (srv->clients[i].active || srv->clients[i].hdr_buf != nullptr || srv->clients[i].put_handle != nullptr) {
             rs_webdav_client_reset(srv, &srv->clients[i]);
         }
+    }
+}
+
+void rs_webdav_server_destroy(rs_webdav_server_t *srv) {
+    if (srv == nullptr) return;
+    rs_webdav_server_close_all(srv);
+    if (srv->tx_buf != nullptr && srv->alloc.free_fn != nullptr) {
+        srv->alloc.free_fn(srv->alloc.ctx, srv->tx_buf);
+        srv->tx_buf = nullptr;
+    }
+    if (srv->io_buf != nullptr && srv->alloc.free_fn != nullptr) {
+        srv->alloc.free_fn(srv->alloc.ctx, srv->io_buf);
+        srv->io_buf = nullptr;
     }
     memset(srv, 0, sizeof(*srv));
 }
@@ -1155,6 +1379,7 @@ static rs_webdav_client_t *rs_find_or_alloc_client(rs_webdav_server_t *srv, int6
         }
     }
     if (!create || empty == nullptr) return nullptr;
+    if (!proven_alloc_is_valid(srv->alloc)) return nullptr;
     proven_result_mem_mut_t hmem = srv->alloc.alloc_fn(srv->alloc.ctx, RS_WEBDAV_HDR_MAX, 16u);
     if (!proven_is_ok(hmem.err)) return nullptr;
     memset(empty, 0, sizeof(*empty));
@@ -1196,35 +1421,56 @@ proven_err_t rs_webdav_server_on_frame(
         return rs_webdav_feed_put_bytes(srv, c, payload.ptr, payload.size);
     }
 
-    if (payload.size > RS_WEBDAV_HDR_MAX - c->hdr_len) {
-        return rs_webdav_send_simple(srv, c, 431, "Request Header Fields Too Large", nullptr, "");
+    size_t space = RS_WEBDAV_HDR_MAX - c->hdr_len;
+    size_t take = (payload.size <= space) ? payload.size : space;
+    if (take > 0u) {
+        memcpy(c->hdr_buf + c->hdr_len, payload.ptr, take);
+        c->hdr_len += take;
     }
-    memcpy(c->hdr_buf + c->hdr_len, payload.ptr, payload.size);
-    c->hdr_len += payload.size;
+    const uint8_t *extra_ptr = payload.ptr + take;
+    size_t extra_len = payload.size - take;
 
     size_t hdr_end = 0u;
     if (!rs_find_crlfcrlf(c->hdr_buf, c->hdr_len, &hdr_end)) {
+        if (c->hdr_len >= RS_WEBDAV_HDR_MAX || extra_len > 0u) {
+            return rs_webdav_send_simple(srv, c, 431, "Request Header Fields Too Large", nullptr, "");
+        }
         return PROVEN_OK;
     }
 
-    /* For non-PUT methods that carry an XML body (PROPFIND/LOCK), wait until body is buffered if small */
-    if (c->hdr_len >= 4u && !rs_ascii_ci_eq_n((const char *)c->hdr_buf, "PUT ", 4u)) {
+    /* Check non-PUT small body framing before dispatching */
+    if (!(c->hdr_len >= 4u && rs_ascii_ci_eq_n((const char *)c->hdr_buf, "PUT ", 4u))) {
+        if (extra_len > 0u) {
+            return rs_webdav_send_simple(srv, c, 413, "Payload Too Large", nullptr, "");
+        }
         const char *hb = (const char *)c->hdr_buf;
         const char *nl = memchr(hb, '\n', hdr_end);
         if (nl != nullptr) {
             size_t hstart = (size_t)(nl - hb) + 1u;
-            char cl_buf[32];
-            const char *clh = rs_find_header_value(hb + hstart, hdr_end - hstart, "Content-Length", cl_buf, sizeof(cl_buf));
-            if (clh != nullptr) {
-                uint64_t cl = 0u;
-                if (rs_parse_u64_dec(clh, RS_WEBDAV_HDR_MAX - hdr_end, &cl)) {
-                    if (c->hdr_len - hdr_end < (size_t)cl) {
-                        return PROVEN_OK;
-                    }
+            bool dummy_chunked = false, has_cl = false;
+            uint64_t cl = 0u;
+            int fc = rs_webdav_check_framing(
+                hb + hstart, hdr_end - hstart, false, &dummy_chunked, &cl, &has_cl);
+            if (fc == 400) {
+                return rs_webdav_send_simple(srv, c, 400, "Bad Request", nullptr, "");
+            }
+            if (fc == 413) {
+                return rs_webdav_send_simple(srv, c, 413, "Payload Too Large", nullptr, "");
+            }
+            if (fc == 501) {
+                return rs_webdav_send_simple(srv, c, 501, "Not Implemented", nullptr, "");
+            }
+            if (has_cl) {
+                if (cl > (uint64_t)(RS_WEBDAV_HDR_MAX - hdr_end)) {
+                    return rs_webdav_send_simple(srv, c, 413, "Payload Too Large", nullptr, "");
+                }
+                if (c->hdr_len - hdr_end < (size_t)cl) {
+                    return PROVEN_OK;
                 }
             }
         }
+        return rs_webdav_dispatch_request(srv, c, hdr_end, nullptr, 0u);
     }
 
-    return rs_webdav_dispatch_request(srv, c, hdr_end);
+    return rs_webdav_dispatch_request(srv, c, hdr_end, extra_ptr, extra_len);
 }

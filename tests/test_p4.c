@@ -348,6 +348,9 @@ static int test_vdagent_wire_and_chunking(void) {
     P4_ASSERT(rs_vdagent_chunk_message(
         RS_VD_AGENT_CLIPBOARD, 42ULL, proven_mem_view_from_owned(cdata), capture_chunk_cb, &cc) == PROVEN_OK);
     P4_ASSERT(cc.count == 3u);
+    P4_ASSERT(clens[0] == RS_VD_AGENT_MAX_DATA_SIZE);
+    P4_ASSERT(rs_get_u32_le(chunks[0] + 0) == RS_VD_AGENT_PROTOCOL);
+    P4_ASSERT(rs_get_u32_le(chunks[0] + 4) == RS_VD_AGENT_CLIPBOARD);
     for (size_t i = 0u; i < cc.count; ++i) {
         P4_ASSERT(clens[i] <= RS_VD_AGENT_MAX_DATA_SIZE);
     }
@@ -366,13 +369,34 @@ static int test_vdagent_wire_and_chunking(void) {
     P4_ASSERT(rc.last_len == cdata.size);
     P4_ASSERT(memcmp(rc.last_payload, cdata.ptr, cdata.size) == 0);
 
-    /* Malformed header size larger than chunk buffer rejected */
-    uint8_t bad_hdr[12] = { 0 };
-    rs_put_u32_le(bad_hdr + 0, RS_VDP_CLIENT_PORT);
-    rs_put_u32_le(bad_hdr + 4, 9999u);
+    /* Malformed VDAgentMessage protocol latches corrupt until explicit reset */
+    uint8_t bad_msg[RS_VD_AGENT_MSG_HDR_SIZE] = { 0 };
+    rs_put_u32_le(bad_msg + 0, 999u);
+    rs_put_u32_le(bad_msg + 4, RS_VD_AGENT_ANNOUNCE_CAPABILITIES);
+    rs_put_u32_le(bad_msg + 16, 8u);
     P4_ASSERT(rs_vdagent_rx_feed(
-        &rx, (proven_mem_view_t){ .ptr = bad_hdr, .size = sizeof(bad_hdr) },
+        &rx, (proven_mem_view_t){ .ptr = bad_msg, .size = sizeof(bad_msg) },
         capture_msg_cb, &rc) == PROVEN_ERR_INVALID_FORMAT);
+    P4_ASSERT(rx.stream.corrupt);
+    rs_vdagent_rx_reset(&rx);
+
+    uint8_t caps_wire[28] = { 0 };
+    rs_put_u32_le(caps_wire + 0, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(caps_wire + 4, RS_VD_AGENT_ANNOUNCE_CAPABILITIES);
+    rs_put_u64_le(caps_wire + 8, 0u);
+    rs_put_u32_le(caps_wire + 16, 8u);
+    rs_put_u32_le(caps_wire + 20, 1u);
+    rs_put_u32_le(caps_wire + 24, (1u << RS_VD_AGENT_CAP_CLIPBOARD_SELECTION));
+    P4_ASSERT(rs_vdagent_rx_feed(
+        &rx, (proven_mem_view_t){ .ptr = caps_wire, .size = sizeof(caps_wire) },
+        capture_msg_cb, &rc) == PROVEN_OK);
+    P4_ASSERT(rc.msg_count == 2u && rc.last_type == RS_VD_AGENT_ANNOUNCE_CAPABILITIES && rc.last_len == 8u);
+    bool creq = false;
+    uint32_t ccaps = 0u;
+    P4_ASSERT(rs_vdagent_parse_announce_caps(
+        (proven_mem_view_t){ .ptr = rc.last_payload, .size = rc.last_len },
+        &creq, &ccaps) == PROVEN_OK);
+    P4_ASSERT(creq && (ccaps & (1u << RS_VD_AGENT_CAP_CLIPBOARD_SELECTION)) != 0u);
 
     for (size_t i = 0u; i < cc.count; ++i) alloc.free_fn(alloc.ctx, chunks[i]);
     alloc.free_fn(alloc.ctx, cdata.ptr);
@@ -423,6 +447,13 @@ static int test_bw_meter_and_format(void) {
     P4_ASSERT(strcmp(buf, "1.5 KiB") == 0);
     rs_format_rate(2097152u, buf, sizeof(buf));
     P4_ASSERT(strcmp(buf, "2.00 MiB/s") == 0);
+
+    /* L-16: Saturating rate computation avoids unsigned wrap when dt_ms < 1000 */
+    rs_bw_meter_t msat;
+    rs_bw_meter_init(&msat);
+    rs_bw_meter_sample(&msat, 1000u, 0u, 0u, &rx_bps, &tx_bps);
+    rs_bw_meter_sample(&msat, 1500u, UINT64_MAX - 10u, 500u, &rx_bps, &tx_bps);
+    P4_ASSERT(rx_bps == UINT64_MAX && tx_bps == 1000u);
     return 0;
 }
 
@@ -509,16 +540,14 @@ static int test_p5_100x_connect_disconnect_soak(void) {
     rs_put_u32_le(minit + 20, 16u);        /* agent_tokens */
     off = append_mini_msg(stream, off, RS_SPICE_MSG_MAIN_INIT, minit, sizeof(minit));
 
-    /* MAIN_AGENT_DATA containing ANNOUNCE_CAPABILITIES */
-    uint8_t caps_msg[36];
-    rs_put_u32_le(caps_msg + 0, RS_VDP_SERVER_PORT);
-    rs_put_u32_le(caps_msg + 4, 28u);
-    rs_put_u32_le(caps_msg + 8, RS_VD_AGENT_PROTOCOL);
-    rs_put_u32_le(caps_msg + 12, RS_VD_AGENT_ANNOUNCE_CAPABILITIES);
-    rs_put_u64_le(caps_msg + 16, 0u);
-    rs_put_u32_le(caps_msg + 24, 8u);
-    rs_put_u32_le(caps_msg + 28, 1u); /* request=1 */
-    rs_put_u32_le(caps_msg + 32, (1u << RS_VD_AGENT_CAP_CLIPBOARD_SELECTION) | (1u << RS_VD_AGENT_CAP_GUEST_LINEEND_LF));
+    /* MAIN_AGENT_DATA containing raw VDAgentMessage ANNOUNCE_CAPABILITIES */
+    uint8_t caps_msg[28];
+    rs_put_u32_le(caps_msg + 0, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(caps_msg + 4, RS_VD_AGENT_ANNOUNCE_CAPABILITIES);
+    rs_put_u64_le(caps_msg + 8, 0u);
+    rs_put_u32_le(caps_msg + 16, 8u);
+    rs_put_u32_le(caps_msg + 20, 1u); /* request=1 */
+    rs_put_u32_le(caps_msg + 24, (1u << RS_VD_AGENT_CAP_CLIPBOARD_SELECTION) | (1u << RS_VD_AGENT_CAP_GUEST_LINEEND_LF));
     off = append_mini_msg(stream, off, RS_SPICE_MSG_MAIN_AGENT_DATA, caps_msg, sizeof(caps_msg));
 
     uint8_t tx_buf[1024];
@@ -789,6 +818,72 @@ static int test_d3d11_uv_rect(void) {
     return 0;
 }
 
+static int test_batch3_vdagent_helpers(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+
+    /* M-19: 0-word (4B) and 2-word (12B) ANNOUNCE_CAPABILITIES */
+    uint8_t ac0[4];
+    rs_put_u32_le(ac0, 1u);
+    bool req = false;
+    uint32_t c0 = 0xdeadbeefu;
+    P4_ASSERT(rs_vdagent_parse_announce_caps(
+        (proven_mem_view_t){ .ptr = ac0, .size = sizeof(ac0) }, &req, &c0) == PROVEN_OK);
+    P4_ASSERT(req && c0 == 0u);
+
+    uint8_t ac2[12];
+    rs_put_u32_le(ac2 + 0, 0u);
+    rs_put_u32_le(ac2 + 4, 0x11223344u);
+    rs_put_u32_le(ac2 + 8, 0x55667788u);
+    uint32_t caps2[2] = { 0 };
+    size_t nwords = 0u;
+    P4_ASSERT(rs_vdagent_parse_announce_caps_ex(
+        (proven_mem_view_t){ .ptr = ac2, .size = sizeof(ac2) }, &req, caps2, 2u, &nwords) == PROVEN_OK);
+    P4_ASSERT(!req && nwords == 2u && caps2[0] == 0x11223344u && caps2[1] == 0x55667788u);
+
+    /* H-19: MAX_CLIPBOARD round-trip */
+    uint8_t mcb[4];
+    int32_t mval = 0;
+    P4_ASSERT(rs_vdagent_encode_max_clipboard(2 * 1024 * 1024, mcb) == PROVEN_OK);
+    P4_ASSERT(rs_vdagent_parse_max_clipboard(
+        (proven_mem_view_t){ .ptr = mcb, .size = sizeof(mcb) }, &mval) == PROVEN_OK);
+    P4_ASSERT(mval == 2 * 1024 * 1024);
+
+    /* M-21: CLIPBOARD_GRAB >16 types scanning */
+    uint8_t grab30[4 + 30 * 4] = { 0 };
+    grab30[0] = RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD;
+    for (uint32_t i = 0u; i < 30u; ++i) {
+        rs_put_u32_le(grab30 + 4u + i * 4u, (i == 25u) ? RS_VD_AGENT_CLIPBOARD_UTF8_TEXT : (100u + i));
+    }
+    uint8_t gsel = 99u;
+    bool found = false;
+    P4_ASSERT(rs_vdagent_clipboard_grab_has_type(
+        true, (proven_mem_view_t){ .ptr = grab30, .size = sizeof(grab30) },
+        &gsel, RS_VD_AGENT_CLIPBOARD_UTF8_TEXT, &found) == PROVEN_OK);
+    P4_ASSERT(gsel == RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD && found);
+
+    /* M-23: >16 KiB line-ending normalization round-trip */
+    const size_t nlines = 2200u;
+    size_t lf_len = nlines * 9u;
+    proven_result_mem_mut_t lm = alloc.alloc_fn(alloc.ctx, lf_len, 1u);
+    P4_ASSERT(proven_is_ok(lm.err));
+    for (size_t i = 0u; i < nlines; ++i) {
+        memcpy(lm.value.ptr + i * 9u, "abcdefgh\n", 9u);
+    }
+    proven_u8str_t crlf = { 0 };
+    proven_u8str_t back_lf = { 0 };
+    P4_ASSERT(rs_vdagent_normalize_line_endings(
+        alloc, (proven_u8str_view_t){ .ptr = lm.value.ptr, .size = lf_len }, true, &crlf) == PROVEN_OK);
+    proven_u8str_view_t cv = proven_u8str_as_view(&crlf);
+    P4_ASSERT(cv.size == nlines * 10u);
+    P4_ASSERT(rs_vdagent_normalize_line_endings(alloc, cv, false, &back_lf) == PROVEN_OK);
+    proven_u8str_view_t bv = proven_u8str_as_view(&back_lf);
+    P4_ASSERT(bv.size == lf_len && memcmp(bv.ptr, lm.value.ptr, lf_len) == 0);
+    proven_u8str_destroy(alloc, &back_lf);
+    proven_u8str_destroy(alloc, &crlf);
+    alloc.free_fn(alloc.ctx, lm.value.ptr);
+    return 0;
+}
+
 int test_p4_run_all(void) {
     if (test_settings_and_config_roundtrip() != 0) return 1;
     if (test_scaling_modes_and_mapping() != 0) return 1;
@@ -798,6 +893,7 @@ int test_p4_run_all(void) {
     if (test_p5_100x_connect_disconnect_soak() != 0) return 1;
     if (test_p5_multichannel_lifecycle_soak() != 0) return 1;
     if (test_d3d11_uv_rect() != 0) return 1;
+    if (test_batch3_vdagent_helpers() != 0) return 1;
     printf("rubraspice test_p4: all settings, scaling, vdagent, bandwidth, and 100x/250x soaks passed\n");
     return 0;
 }

@@ -15,6 +15,8 @@
 #include "win_audio.h"
 #include "rs_audio.h"
 
+#include <math.h>
+#include <stdalign.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -215,6 +217,71 @@ static void rs_opus_mft_close(rs_win_opus_mft_t *o) {
     o->out_channels = 0u;
 }
 
+static bool rs_opus_mft_select_output(
+    const rs_win_mf_audio_api_t *api,
+    IMFTransform *mft,
+    bool encoder,
+    uint32_t channels,
+    uint32_t freq,
+    bool *out_float,
+    uint32_t *out_ch) {
+    bool chosen_float = false;
+    uint32_t chosen_ch = channels;
+    bool out_ok = false;
+
+    if (encoder) {
+        IMFMediaType *omt = rs_mf_make_audio_mt(
+            api, &k_mf_audio_format_opus, channels, freq, 16u);
+        out_ok = (omt != nullptr && SUCCEEDED(IMFTransform_SetOutputType(mft, 0u, omt, 0u)));
+        if (omt != nullptr) IMFMediaType_Release(omt);
+        if (!out_ok) {
+            IMFMediaType *avail = nullptr;
+            for (DWORD idx = 0u; SUCCEEDED(IMFTransform_GetOutputAvailableType(mft, 0u, idx, &avail)); ++idx) {
+                GUID sub = { 0 };
+                if (SUCCEEDED(IMFMediaType_GetGUID(avail, &MF_MT_SUBTYPE, &sub)) &&
+                    memcmp(&sub, &k_mf_audio_format_opus, sizeof(GUID)) == 0) {
+                    out_ok = SUCCEEDED(IMFTransform_SetOutputType(mft, 0u, avail, 0u));
+                }
+                IMFMediaType_Release(avail);
+                avail = nullptr;
+                if (out_ok) break;
+            }
+        }
+    } else {
+        IMFMediaType *avail = nullptr;
+        for (DWORD pass = 0u; pass < 2u && !out_ok; ++pass) {
+            const GUID *want_sub = (pass == 0u) ? &MFAudioFormat_PCM : &MFAudioFormat_Float;
+            UINT32 want_bits = (pass == 0u) ? 16u : 32u;
+            for (DWORD idx = 0u; SUCCEEDED(IMFTransform_GetOutputAvailableType(mft, 0u, idx, &avail)); ++idx) {
+                GUID sub = { 0 };
+                UINT32 ch = 0u;
+                UINT32 sr = 0u;
+                UINT32 bits = 0u;
+                if (SUCCEEDED(IMFMediaType_GetGUID(avail, &MF_MT_SUBTYPE, &sub)) &&
+                    memcmp(&sub, want_sub, sizeof(GUID)) == 0 &&
+                    SUCCEEDED(IMFMediaType_GetUINT32(avail, &MF_MT_AUDIO_NUM_CHANNELS, &ch)) &&
+                    SUCCEEDED(IMFMediaType_GetUINT32(avail, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr)) &&
+                    SUCCEEDED(IMFMediaType_GetUINT32(avail, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)) &&
+                    ch >= 1u && ch <= RS_AUDIO_MAX_CHANNELS &&
+                    sr == freq && bits == want_bits &&
+                    SUCCEEDED(IMFTransform_SetOutputType(mft, 0u, avail, 0u))) {
+                    out_ok = true;
+                    chosen_float = (pass == 1u);
+                    chosen_ch = ch;
+                }
+                IMFMediaType_Release(avail);
+                avail = nullptr;
+                if (out_ok) break;
+            }
+        }
+    }
+    if (out_ok) {
+        if (out_float != nullptr) *out_float = chosen_float;
+        if (out_ch != nullptr) *out_ch = chosen_ch;
+    }
+    return out_ok;
+}
+
 static bool rs_opus_mft_open(
     rs_win_opus_mft_t *o,
     bool encoder,
@@ -292,44 +359,8 @@ static bool rs_opus_mft_open(
 
         bool out_ok = false;
         if (in_ok) {
-            if (encoder) {
-                IMFMediaType *omt = rs_mf_make_audio_mt(
-                    &o->api, &k_mf_audio_format_opus, channels, freq, 16u);
-                out_ok = (omt != nullptr && SUCCEEDED(IMFTransform_SetOutputType(mft, 0u, omt, 0u)));
-                if (omt != nullptr) IMFMediaType_Release(omt);
-                if (!out_ok) {
-                    IMFMediaType *avail = nullptr;
-                    for (DWORD idx = 0u; SUCCEEDED(IMFTransform_GetOutputAvailableType(mft, 0u, idx, &avail)); ++idx) {
-                        out_ok = SUCCEEDED(IMFTransform_SetOutputType(mft, 0u, avail, 0u));
-                        IMFMediaType_Release(avail);
-                        if (out_ok) break;
-                    }
-                }
-            } else {
-                IMFMediaType *avail = nullptr;
-                for (DWORD pass = 0u; pass < 2u && !out_ok; ++pass) {
-                    for (DWORD idx = 0u; SUCCEEDED(IMFTransform_GetOutputAvailableType(mft, 0u, idx, &avail)); ++idx) {
-                        GUID sub = { 0 };
-                        UINT32 ch = channels;
-                        UINT32 sr = freq;
-                        if (SUCCEEDED(IMFMediaType_GetGUID(avail, &MF_MT_SUBTYPE, &sub))) {
-                            (void)IMFMediaType_GetUINT32(avail, &MF_MT_AUDIO_NUM_CHANNELS, &ch);
-                            (void)IMFMediaType_GetUINT32(avail, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr);
-                            bool match_sub = (pass == 0u)
-                                ? (memcmp(&sub, &MFAudioFormat_PCM, sizeof(GUID)) == 0)
-                                : (memcmp(&sub, &MFAudioFormat_Float, sizeof(GUID)) == 0);
-                            if (match_sub && sr == freq &&
-                                SUCCEEDED(IMFTransform_SetOutputType(mft, 0u, avail, 0u))) {
-                                out_ok = true;
-                                chosen_float = (pass == 1u);
-                                chosen_ch = (ch > 0u) ? ch : channels;
-                            }
-                        }
-                        IMFMediaType_Release(avail);
-                        if (out_ok) break;
-                    }
-                }
-            }
+            out_ok = rs_opus_mft_select_output(
+                &o->api, mft, encoder, channels, freq, &chosen_float, &chosen_ch);
         }
 
         if (out_ok && SUCCEEDED(IMFTransform_ProcessMessage(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0))) {
@@ -354,14 +385,12 @@ static bool rs_opus_mft_open(
     return true;
 }
 
-static bool rs_opus_mft_transform(
+static bool rs_opus_mft_push(
     rs_win_opus_mft_t *o,
     const uint8_t *in_bytes,
     size_t in_len,
-    uint8_t *out_bytes,
-    size_t out_cap,
-    size_t *out_len) {
-    *out_len = 0u;
+    bool *out_not_accepting) {
+    if (out_not_accepting != nullptr) *out_not_accepting = false;
     if (o->mft == nullptr || in_bytes == nullptr || in_len == 0u || in_len > (size_t)UINT32_MAX) {
         return false;
     }
@@ -374,17 +403,32 @@ static bool rs_opus_mft_transform(
         return false;
     }
     BYTE *dst_p = nullptr;
-    bool in_ready = SUCCEEDED(IMFMediaBuffer_Lock(in_buf, &dst_p, nullptr, nullptr)) && dst_p != nullptr;
-    if (in_ready) {
+    HRESULT hr_in = E_FAIL;
+    if (SUCCEEDED(IMFMediaBuffer_Lock(in_buf, &dst_p, nullptr, nullptr)) && dst_p != nullptr) {
         memcpy(dst_p, in_bytes, in_len);
         (void)IMFMediaBuffer_Unlock(in_buf);
-        in_ready = SUCCEEDED(IMFMediaBuffer_SetCurrentLength(in_buf, (DWORD)in_len)) &&
-                   SUCCEEDED(IMFSample_AddBuffer(in_samp, in_buf)) &&
-                   SUCCEEDED(IMFTransform_ProcessInput(o->mft, 0u, in_samp, 0u));
+        if (SUCCEEDED(IMFMediaBuffer_SetCurrentLength(in_buf, (DWORD)in_len)) &&
+            SUCCEEDED(IMFSample_AddBuffer(in_samp, in_buf))) {
+            hr_in = IMFTransform_ProcessInput(o->mft, 0u, in_samp, 0u);
+        }
     }
     IMFMediaBuffer_Release(in_buf);
     IMFSample_Release(in_samp);
-    if (!in_ready) return false;
+    if (hr_in == MF_E_NOTACCEPTING && out_not_accepting != nullptr) {
+        *out_not_accepting = true;
+    }
+    return SUCCEEDED(hr_in);
+}
+
+static bool rs_opus_mft_pull(
+    rs_win_opus_mft_t *o,
+    bool encoder,
+    bool single_packet,
+    uint8_t *out_bytes,
+    size_t out_cap,
+    size_t *out_len) {
+    *out_len = 0u;
+    if (o->mft == nullptr || out_bytes == nullptr || out_cap == 0u) return false;
 
     size_t total = 0u;
     for (int round = 0; round < 8; ++round) {
@@ -407,13 +451,21 @@ static bool rs_opus_mft_transform(
         DWORD status = 0u;
         HRESULT hr = IMFTransform_ProcessOutput(o->mft, 0u, 1u, &odb, &status);
         if (odb.pEvents != nullptr) IMFCollection_Release(odb.pEvents);
-        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+        if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
             if (odb.pSample != nullptr && odb.pSample != out_samp) IMFSample_Release(odb.pSample);
             if (out_buf != nullptr) IMFMediaBuffer_Release(out_buf);
             if (out_samp != nullptr) IMFSample_Release(out_samp);
-            break;
+            bool nf = o->out_float;
+            uint32_t nch = o->out_channels;
+            if (!rs_opus_mft_select_output(
+                    &o->api, o->mft, encoder, o->channels, o->freq, &nf, &nch)) {
+                break;
+            }
+            o->out_float = nf;
+            o->out_channels = nch;
+            continue;
         }
-        if (FAILED(hr) || odb.pSample == nullptr) {
+        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(hr) || odb.pSample == nullptr) {
             if (odb.pSample != nullptr && odb.pSample != out_samp) IMFSample_Release(odb.pSample);
             if (out_buf != nullptr) IMFMediaBuffer_Release(out_buf);
             if (out_samp != nullptr) IMFSample_Release(out_samp);
@@ -436,6 +488,39 @@ static bool rs_opus_mft_transform(
         if (odb.pSample != out_samp) IMFSample_Release(odb.pSample);
         if (out_buf != nullptr) IMFMediaBuffer_Release(out_buf);
         if (out_samp != nullptr) IMFSample_Release(out_samp);
+        if (single_packet && total > 0u) break;
+    }
+    *out_len = total;
+    return total > 0u;
+}
+
+static bool rs_opus_mft_transform(
+    rs_win_opus_mft_t *o,
+    const uint8_t *in_bytes,
+    size_t in_len,
+    uint8_t *out_bytes,
+    size_t out_cap,
+    size_t *out_len) {
+    *out_len = 0u;
+    if (o->mft == nullptr || in_bytes == nullptr || in_len == 0u || in_len > (size_t)UINT32_MAX) {
+        return false;
+    }
+    bool not_accepting = false;
+    bool pushed = rs_opus_mft_push(o, in_bytes, in_len, &not_accepting);
+    size_t total = 0u;
+    if (!pushed && not_accepting) {
+        (void)rs_opus_mft_pull(o, false, false, out_bytes, out_cap, &total);
+        not_accepting = false;
+        pushed = rs_opus_mft_push(o, in_bytes, in_len, &not_accepting);
+    }
+    if (!pushed) {
+        *out_len = total;
+        return total > 0u;
+    }
+    if (total < out_cap) {
+        size_t more = 0u;
+        (void)rs_opus_mft_pull(o, false, false, out_bytes + total, out_cap - total, &more);
+        total += more;
     }
     *out_len = total;
     return total > 0u;
@@ -451,6 +536,107 @@ static void rs_inspect_wave_format(const WAVEFORMATEX *wf, bool *out_float, uint
         if (memcmp(&wfe->SubFormat, &k_subfmt_ieee_float, sizeof(GUID)) == 0) {
             *out_float = true;
         }
+    }
+}
+
+static bool rs_validate_mix_format(
+    const WAVEFORMATEX *mix,
+    uint32_t expected_freq,
+    bool *out_float,
+    uint32_t *out_ch) {
+    rs_inspect_wave_format(mix, out_float, out_ch);
+    if (!*out_float && mix->wFormatTag != WAVE_FORMAT_PCM &&
+        !(mix->wFormatTag == 0xFFFEu && mix->cbSize >= 22u &&
+          memcmp(&((const WAVEFORMATEXTENSIBLE *)mix)->SubFormat, &k_subfmt_pcm, sizeof(GUID)) == 0)) {
+        return false;
+    }
+    if (*out_ch < 1u || *out_ch > RS_AUDIO_MAX_VOL_CHANNELS) return false;
+    if (mix->nSamplesPerSec != expected_freq) return false;
+    if (*out_float ? (mix->wBitsPerSample != 32u) : (mix->wBitsPerSample != 16u)) return false;
+    return true;
+}
+
+static int16_t rs_aud_read_s16(const uint8_t *base, size_t idx) {
+    int16_t v = 0;
+    memcpy(&v, base + idx * sizeof(v), sizeof(v));
+    return v;
+}
+
+static void rs_aud_write_s16(uint8_t *base, size_t idx, int16_t v) {
+    memcpy(base + idx * sizeof(v), &v, sizeof(v));
+}
+
+static float rs_aud_read_f32(const uint8_t *base, size_t idx) {
+    float v = 0.0f;
+    memcpy(&v, base + idx * sizeof(v), sizeof(v));
+    return v;
+}
+
+static void rs_aud_write_f32(uint8_t *base, size_t idx, float v) {
+    memcpy(base + idx * sizeof(v), &v, sizeof(v));
+}
+
+static void rs_aud_s16_to_f32(
+    const uint8_t *src_bytes,
+    size_t frames,
+    uint32_t src_ch,
+    uint8_t *dst_bytes,
+    uint32_t dst_ch) {
+    if (src_ch == 0u || src_ch > RS_AUDIO_MAX_VOL_CHANNELS ||
+        dst_ch == 0u || dst_ch > RS_AUDIO_MAX_VOL_CHANNELS) {
+        return;
+    }
+    if (((uintptr_t)src_bytes & (alignof(int16_t) - 1u)) == 0u &&
+        ((uintptr_t)dst_bytes & (alignof(float) - 1u)) == 0u) {
+        (void)rs_audio_pcm_s16_to_f32(
+            (const int16_t *)(const void *)src_bytes, frames, src_ch,
+            (float *)(void *)dst_bytes, dst_ch);
+        return;
+    }
+    int16_t sbuf[256u * RS_AUDIO_MAX_VOL_CHANNELS];
+    float dbuf[256u * RS_AUDIO_MAX_VOL_CHANNELS];
+    size_t done = 0u;
+    while (done < frames) {
+        size_t n = frames - done;
+        if (n > 256u) n = 256u;
+        memcpy(sbuf, src_bytes + done * (size_t)src_ch * sizeof(int16_t),
+               n * (size_t)src_ch * sizeof(int16_t));
+        (void)rs_audio_pcm_s16_to_f32(sbuf, n, src_ch, dbuf, dst_ch);
+        memcpy(dst_bytes + done * (size_t)dst_ch * sizeof(float), dbuf,
+               n * (size_t)dst_ch * sizeof(float));
+        done += n;
+    }
+}
+
+static void rs_aud_f32_to_s16(
+    const uint8_t *src_bytes,
+    size_t frames,
+    uint32_t src_ch,
+    uint8_t *dst_bytes,
+    uint32_t dst_ch) {
+    if (src_ch == 0u || src_ch > RS_AUDIO_MAX_VOL_CHANNELS ||
+        dst_ch == 0u || dst_ch > RS_AUDIO_MAX_VOL_CHANNELS) {
+        return;
+    }
+    if (((uintptr_t)src_bytes & (alignof(float) - 1u)) == 0u &&
+        ((uintptr_t)dst_bytes & (alignof(int16_t) - 1u)) == 0u) {
+        (void)rs_audio_pcm_f32_to_s16(
+            (const float *)(const void *)src_bytes, frames, src_ch,
+            (int16_t *)(void *)dst_bytes, dst_ch);
+        return;
+    }
+    float sbuf[256u * RS_AUDIO_MAX_VOL_CHANNELS];
+    int16_t dbuf[256u * RS_AUDIO_MAX_VOL_CHANNELS];
+    size_t done = 0u;
+    while (done < frames) {
+        size_t n = frames - done;
+        if (n > 256u) n = 256u;
+        memcpy(sbuf, src_bytes + done * (size_t)src_ch * sizeof(float),
+               n * (size_t)src_ch * sizeof(float));
+        (void)rs_audio_pcm_f32_to_s16(sbuf, n, src_ch, dbuf, dst_ch);
+        memcpy(dst_bytes + done * (size_t)dst_ch * sizeof(int16_t), dbuf,
+               n * (size_t)dst_ch * sizeof(int16_t));
+        done += n;
     }
 }
 
@@ -478,6 +664,7 @@ typedef struct {
 void rs_win_audio_out_init(rs_win_audio_out_t *out, proven_allocator_t alloc) {
     if (out == nullptr) return;
     out->impl = nullptr;
+    if (!proven_alloc_is_valid(alloc)) return;
     proven_result_mem_mut_t m = alloc.alloc_fn(alloc.ctx, sizeof(rs_audio_out_impl_t), 8u);
     if (!proven_is_ok(m.err)) return;
     rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)m.value.ptr;
@@ -521,7 +708,11 @@ bool rs_win_audio_out_start(
     uint32_t channels,
     uint32_t frequency,
     uint16_t mode) {
-    if (out == nullptr || out->impl == nullptr || channels == 0u || frequency == 0u) return false;
+    if (out == nullptr || out->impl == nullptr ||
+        channels == 0u || channels > RS_AUDIO_MAX_CHANNELS ||
+        frequency < RS_AUDIO_MIN_FREQ || frequency > RS_AUDIO_MAX_FREQ) {
+        return false;
+    }
     rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)out->impl;
     im->mode = mode;
     if (im->active && im->channels == channels && im->frequency == frequency) {
@@ -562,10 +753,7 @@ bool rs_win_audio_out_start(
         WAVEFORMATEX *mix = nullptr;
         hr = IAudioClient_GetMixFormat(im->client, &mix);
         if (FAILED(hr) || mix == nullptr) goto fail;
-        rs_inspect_wave_format(mix, &use_float, &dev_ch);
-        if (!use_float && mix->wFormatTag != WAVE_FORMAT_PCM &&
-            !(mix->wFormatTag == 0xFFFEu && mix->cbSize >= 22u &&
-              memcmp(&((const WAVEFORMATEXTENSIBLE *)mix)->SubFormat, &k_subfmt_pcm, sizeof(GUID)) == 0)) {
+        if (!rs_validate_mix_format(mix, frequency, &use_float, &dev_ch)) {
             CoTaskMemFree(mix);
             goto fail;
         }
@@ -608,7 +796,7 @@ void rs_win_audio_out_set_mode(rs_win_audio_out_t *out, uint16_t mode) {
 }
 
 void rs_win_audio_out_set_volume(rs_win_audio_out_t *out, float level) {
-    if (out == nullptr || out->impl == nullptr) return;
+    if (out == nullptr || out->impl == nullptr || !isfinite(level)) return;
     rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)out->impl;
     if (level < 0.0f) level = 0.0f;
     if (level > 1.0f) level = 1.0f;
@@ -643,6 +831,9 @@ void rs_win_audio_out_write(
     uint16_t mode,
     proven_mem_view_t payload) {
     if (out == nullptr || out->impl == nullptr || payload.ptr == nullptr || payload.size == 0u) {
+        return;
+    }
+    if (mode != RS_SPICE_AUDIO_DATA_MODE_RAW && mode != RS_SPICE_AUDIO_DATA_MODE_OPUS) {
         return;
     }
     rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)out->impl;
@@ -695,13 +886,11 @@ void rs_win_audio_out_write(
             break;
         }
         if (im->use_float && !decoded_float) {
-            (void)rs_audio_pcm_s16_to_f32(
-                ((const int16_t *)(const void *)pcm_ptr) + off * src_ch,
-                to_write, src_ch, (float *)(void *)dst, im->dev_channels);
+            rs_aud_s16_to_f32(
+                pcm_ptr + off * frame_bytes, to_write, src_ch, dst, im->dev_channels);
         } else if (!im->use_float && decoded_float) {
-            (void)rs_audio_pcm_f32_to_s16(
-                ((const float *)(const void *)pcm_ptr) + off * src_ch,
-                to_write, src_ch, (int16_t *)(void *)dst, im->dev_channels);
+            rs_aud_f32_to_s16(
+                pcm_ptr + off * frame_bytes, to_write, src_ch, dst, im->dev_channels);
         } else if (src_ch == im->dev_channels) {
             memcpy(dst, pcm_ptr + off * frame_bytes, (size_t)to_write * frame_bytes);
         } else {
@@ -709,11 +898,13 @@ void rs_win_audio_out_write(
                 for (uint32_t c = 0u; c < im->dev_channels; ++c) {
                     uint32_t sc = (c < src_ch) ? c : 0u;
                     if (decoded_float) {
-                        ((float *)(void *)dst)[f * im->dev_channels + c] =
-                            ((const float *)(const void *)pcm_ptr)[(off + f) * src_ch + sc];
+                        rs_aud_write_f32(
+                            dst, f * im->dev_channels + c,
+                            rs_aud_read_f32(pcm_ptr, (off + f) * src_ch + sc));
                     } else {
-                        ((int16_t *)(void *)dst)[f * im->dev_channels + c] =
-                            ((const int16_t *)(const void *)pcm_ptr)[(off + f) * src_ch + sc];
+                        rs_aud_write_s16(
+                            dst, f * im->dev_channels + c,
+                            rs_aud_read_s16(pcm_ptr, (off + f) * src_ch + sc));
                     }
                 }
             }
@@ -745,6 +936,7 @@ typedef struct {
 void rs_win_audio_in_init(rs_win_audio_in_t *in, proven_allocator_t alloc) {
     if (in == nullptr) return;
     in->impl = nullptr;
+    if (!proven_alloc_is_valid(alloc)) return;
     proven_result_mem_mut_t m = alloc.alloc_fn(alloc.ctx, sizeof(rs_audio_in_impl_t), 8u);
     if (!proven_is_ok(m.err)) return;
     rs_audio_in_impl_t *im = (rs_audio_in_impl_t *)m.value.ptr;
@@ -788,7 +980,11 @@ bool rs_win_audio_in_start(
     bool try_opus,
     uint16_t *out_mode) {
     if (out_mode != nullptr) *out_mode = RS_SPICE_AUDIO_DATA_MODE_RAW;
-    if (in == nullptr || in->impl == nullptr || channels == 0u || frequency == 0u) return false;
+    if (in == nullptr || in->impl == nullptr ||
+        channels == 0u || channels > RS_AUDIO_MAX_CHANNELS ||
+        frequency < RS_AUDIO_MIN_FREQ || frequency > RS_AUDIO_MAX_FREQ) {
+        return false;
+    }
     rs_win_audio_in_stop(in);
     rs_audio_in_impl_t *im = (rs_audio_in_impl_t *)in->impl;
 
@@ -824,10 +1020,7 @@ bool rs_win_audio_in_start(
         WAVEFORMATEX *mix = nullptr;
         hr = IAudioClient_GetMixFormat(im->client, &mix);
         if (FAILED(hr) || mix == nullptr) goto fail;
-        rs_inspect_wave_format(mix, &use_float, &dev_ch);
-        if (!use_float && mix->wFormatTag != WAVE_FORMAT_PCM &&
-            !(mix->wFormatTag == 0xFFFEu && mix->cbSize >= 22u &&
-              memcmp(&((const WAVEFORMATEXTENSIBLE *)mix)->SubFormat, &k_subfmt_pcm, sizeof(GUID)) == 0)) {
+        if (!rs_validate_mix_format(mix, frequency, &use_float, &dev_ch)) {
             CoTaskMemFree(mix);
             goto fail;
         }
@@ -887,8 +1080,20 @@ bool rs_win_audio_in_read_packet(
         return false;
     }
 
+    if (im->mode == RS_SPICE_AUDIO_DATA_MODE_OPUS) {
+        size_t enc_len = 0u;
+        if (rs_opus_mft_pull(&im->opus_enc, true, true, out_buf, cap, &enc_len) && enc_len > 0u) {
+            *out_len = enc_len;
+            return true;
+        }
+    }
+
     UINT32 pkt_frames = 0u;
-    while (SUCCEEDED(IAudioCaptureClient_GetNextPacketSize(im->capture, &pkt_frames)) && pkt_frames > 0u) {
+    for (int cap_round = 0;
+         cap_round < 32 &&
+         SUCCEEDED(IAudioCaptureClient_GetNextPacketSize(im->capture, &pkt_frames)) &&
+         pkt_frames > 0u;
+         ++cap_round) {
         BYTE *data = nullptr;
         UINT32 got = 0u;
         DWORD flags = 0u;
@@ -902,16 +1107,16 @@ bool rs_win_audio_in_read_packet(
             if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0u || im->muted || data == nullptr) {
                 memset(dst, 0, take * (size_t)im->channels * sizeof(int16_t));
             } else if (im->use_float) {
-                (void)rs_audio_pcm_f32_to_s16(
-                    (const float *)(const void *)data, take, im->dev_channels, dst, im->channels);
+                rs_aud_f32_to_s16(
+                    data, take, im->dev_channels, (uint8_t *)dst, im->channels);
             } else if (im->dev_channels == im->channels) {
                 memcpy(dst, data, take * (size_t)im->channels * sizeof(int16_t));
             } else {
-                const int16_t *src = (const int16_t *)(const void *)data;
                 for (size_t f = 0u; f < take; ++f) {
                     for (uint32_t c = 0u; c < im->channels; ++c) {
                         uint32_t sc = (c < im->dev_channels) ? c : 0u;
-                        dst[f * (size_t)im->channels + c] = src[f * (size_t)im->dev_channels + sc];
+                        dst[f * (size_t)im->channels + c] =
+                            rs_aud_read_s16(data, f * (size_t)im->dev_channels + sc);
                     }
                 }
             }
@@ -926,11 +1131,14 @@ bool rs_win_audio_in_read_packet(
 
     size_t pcm_bytes = chunk_frames * (size_t)im->channels * sizeof(int16_t);
     bool produced = false;
+    bool consume = false;
     if (im->mode == RS_SPICE_AUDIO_DATA_MODE_OPUS) {
+        bool not_accepting = false;
+        if (rs_opus_mft_push(&im->opus_enc, (const uint8_t *)im->ring, pcm_bytes, &not_accepting)) {
+            consume = true;
+        }
         size_t enc_len = 0u;
-        if (rs_opus_mft_transform(
-                &im->opus_enc, (const uint8_t *)im->ring, pcm_bytes,
-                out_buf, cap, &enc_len)) {
+        if (rs_opus_mft_pull(&im->opus_enc, true, true, out_buf, cap, &enc_len) && enc_len > 0u) {
             *out_len = enc_len;
             produced = true;
         }
@@ -938,16 +1146,19 @@ bool rs_win_audio_in_read_packet(
         memcpy(out_buf, im->ring, pcm_bytes);
         *out_len = pcm_bytes;
         produced = true;
+        consume = true;
     }
 
-    size_t rem_frames = im->ring_frames - chunk_frames;
-    if (rem_frames > 0u) {
-        memmove(
-            im->ring,
-            im->ring + chunk_frames * (size_t)im->channels,
-            rem_frames * (size_t)im->channels * sizeof(int16_t));
+    if (consume) {
+        size_t rem_frames = im->ring_frames - chunk_frames;
+        if (rem_frames > 0u) {
+            memmove(
+                im->ring,
+                im->ring + chunk_frames * (size_t)im->channels,
+                rem_frames * (size_t)im->channels * sizeof(int16_t));
+        }
+        im->ring_frames = rem_frames;
     }
-    im->ring_frames = rem_frames;
     return produced;
 }
 

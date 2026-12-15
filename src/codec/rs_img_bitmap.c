@@ -12,13 +12,97 @@ static uint32_t rs_expand_5to8(uint32_t v) {
     return (v << 3) | (v >> 2);
 }
 
-proven_err_t rs_decode_bitmap(
+void rs_palette_cache_init(rs_palette_cache_t *c) {
+    if (c == nullptr) return;
+    memset(c, 0, sizeof(*c));
+}
+
+void rs_palette_cache_clear(proven_allocator_t alloc, rs_palette_cache_t *c) {
+    if (c == nullptr) return;
+    if (c->entries != nullptr && proven_alloc_is_valid(alloc)) {
+        alloc.free_fn(alloc.ctx, c->entries);
+    }
+    memset(c, 0, sizeof(*c));
+}
+
+void rs_palette_cache_remove(rs_palette_cache_t *c, uint64_t id) {
+    if (c == nullptr || c->entries == nullptr) return;
+    for (uint32_t i = 0u; i < c->cap; ++i) {
+        if (c->entries[i].used && c->entries[i].id == id) {
+            memset(&c->entries[i], 0, sizeof(c->entries[i]));
+            return;
+        }
+    }
+}
+
+const rs_palette_entry_t *rs_palette_cache_find(rs_palette_cache_t *c, uint64_t id) {
+    if (c == nullptr || c->entries == nullptr) return nullptr;
+    for (uint32_t i = 0u; i < c->cap; ++i) {
+        if (c->entries[i].used && c->entries[i].id == id) {
+            c->entries[i].seq = ++c->next_seq;
+            return &c->entries[i];
+        }
+    }
+    return nullptr;
+}
+
+void rs_palette_cache_put(
+    proven_allocator_t alloc,
+    rs_palette_cache_t *c,
+    uint64_t id,
+    const uint32_t *ents,
+    uint16_t num_ents) {
+    if (c == nullptr || ents == nullptr || num_ents > 256u || !proven_alloc_is_valid(alloc)) {
+        return;
+    }
+    if (c->entries == nullptr) {
+        size_t bytes = (size_t)RS_PALETTE_CACHE_SLOTS * sizeof(rs_palette_entry_t);
+        proven_result_mem_mut_t mem = alloc.alloc_fn(alloc.ctx, bytes, 16u);
+        if (!proven_is_ok(mem.err)) return;
+        memset(mem.value.ptr, 0, bytes);
+        c->entries = (rs_palette_entry_t *)mem.value.ptr;
+        c->cap = RS_PALETTE_CACHE_SLOTS;
+    }
+
+    uint32_t slot = c->cap;
+    uint32_t lru_slot = 0u;
+    uint64_t lru_seq = UINT64_MAX;
+    for (uint32_t i = 0u; i < c->cap; ++i) {
+        if (c->entries[i].used && c->entries[i].id == id) {
+            slot = i;
+            break;
+        }
+        if (!c->entries[i].used && slot == c->cap) {
+            slot = i;
+        }
+        if (c->entries[i].used && c->entries[i].seq < lru_seq) {
+            lru_seq = c->entries[i].seq;
+            lru_slot = i;
+        }
+    }
+    if (slot == c->cap) {
+        slot = lru_slot;
+    }
+    c->entries[slot].used = true;
+    c->entries[slot].id = id;
+    c->entries[slot].seq = ++c->next_seq;
+    c->entries[slot].num_ents = num_ents;
+    if (num_ents > 0u) {
+        memcpy(c->entries[slot].ents, ents, (size_t)num_ents * sizeof(uint32_t));
+    }
+}
+
+proven_err_t rs_decode_bitmap_ex(
+    proven_allocator_t alloc,
     proven_mem_view_t msg,
     size_t payload_off,
     uint32_t expected_w,
     uint32_t expected_h,
+    rs_palette_cache_t *pal_cache,
     uint8_t *out_bgra,
-    size_t out_size) {
+    size_t out_size,
+    bool *out_has_alpha) {
+    if (out_has_alpha != nullptr) *out_has_alpha = false;
     if (msg.ptr == nullptr || out_bgra == nullptr || expected_w == 0 || expected_h == 0) {
         return PROVEN_ERR_INVALID_ARG;
     }
@@ -58,7 +142,16 @@ proven_err_t rs_decode_bitmap(
     uint32_t palette_ents[256] = { 0 };
     uint16_t num_pal = 0;
     if ((flags & RS_SPICE_BITMAP_FLAG_PAL_FROM_CACHE) != 0u) {
-        return PROVEN_ERR_UNSUPPORTED;
+        if (pal_cache == nullptr) return PROVEN_ERR_UNSUPPORTED;
+        if (msg.size - pos < 8u) return PROVEN_ERR_INVALID_FORMAT;
+        uint64_t pal_id = rs_get_u64_le(msg.ptr + pos);
+        pos += 8u;
+        const rs_palette_entry_t *pe = rs_palette_cache_find(pal_cache, pal_id);
+        if (pe == nullptr) return PROVEN_ERR_NOT_FOUND;
+        num_pal = pe->num_ents;
+        if (num_pal > 0u) {
+            memcpy(palette_ents, pe->ents, (size_t)num_pal * sizeof(uint32_t));
+        }
     } else {
         if (msg.size - pos < 4u) return PROVEN_ERR_INVALID_FORMAT;
         uint32_t pal_off = rs_get_u32_le(msg.ptr + pos);
@@ -68,6 +161,7 @@ proven_err_t rs_decode_bitmap(
                 return PROVEN_ERR_INVALID_FORMAT;
             }
             const uint8_t *pp = msg.ptr + pal_off;
+            uint64_t pal_unique = rs_get_u64_le(pp + 0);
             num_pal = rs_get_u16_le(pp + 8);
             if (num_pal > 256u) {
                 return PROVEN_ERR_INVALID_FORMAT;
@@ -79,17 +173,14 @@ proven_err_t rs_decode_bitmap(
             for (uint16_t i = 0; i < num_pal; ++i) {
                 palette_ents[i] = rs_get_u32_le(pp + 10u + (size_t)i * 4u);
             }
+            if ((flags & RS_SPICE_BITMAP_FLAG_PAL_CACHE_ME) != 0u && pal_cache != nullptr) {
+                rs_palette_cache_put(alloc, pal_cache, pal_unique, palette_ents, num_pal);
+            }
         }
     }
 
-    if (msg.size - pos < 4u) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
-    uint32_t data_off = rs_get_u32_le(msg.ptr + pos);
-    pos += 4u;
-
-    /* Some SPICE marshallers emit data_off as offset into msg, or 0 when inline after header */
-    size_t src_off = (data_off != 0u) ? (size_t)data_off : pos;
+    /* SpiceBitmap pixel data is marshalled inline immediately after pal (no data_off field) */
+    size_t src_off = pos;
     size_t src_bytes = 0;
     if (PROVEN_CKD_MUL(&src_bytes, (size_t)stride, (size_t)bh)) {
         return PROVEN_ERR_OVERFLOW;
@@ -209,5 +300,20 @@ proven_err_t rs_decode_bitmap(
         }
     }
 
+    if (out_has_alpha != nullptr) {
+        *out_has_alpha = (fmt == RS_SPICE_BITMAP_FMT_RGBA || fmt == RS_SPICE_BITMAP_FMT_8BIT_A);
+    }
     return PROVEN_OK;
+}
+
+proven_err_t rs_decode_bitmap(
+    proven_mem_view_t msg,
+    size_t payload_off,
+    uint32_t expected_w,
+    uint32_t expected_h,
+    uint8_t *out_bgra,
+    size_t out_size) {
+    return rs_decode_bitmap_ex(
+        (proven_allocator_t){ 0 }, msg, payload_off, expected_w, expected_h,
+        nullptr, out_bgra, out_size, nullptr);
 }

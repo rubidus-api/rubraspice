@@ -336,9 +336,9 @@ void rs_spice_format_diag(
                              ascii, diag->peer_magic[0], diag->peer_magic[1], diag->peer_magic[2], diag->peer_magic[3]);
                 }
             } else if (diag->peer_major != RS_SPICE_VERSION_MAJOR ||
-                       diag->peer_minor != RS_SPICE_VERSION_MINOR) {
+                       diag->peer_minor < RS_SPICE_VERSION_MINOR) {
                 snprintf(detail, sizeof(detail),
-                         "SPICE protocol version mismatch (server version %u.%u, expected %u.%u)",
+                         "SPICE protocol version mismatch (server version %u.%u, expected %u.%u+)",
                          (unsigned)diag->peer_major, (unsigned)diag->peer_minor,
                          (unsigned)RS_SPICE_VERSION_MAJOR, (unsigned)RS_SPICE_VERSION_MINOR);
             } else {
@@ -400,7 +400,7 @@ void rs_spice_format_diag(
                          (unsigned)diag->peer_common_caps);
             } else {
                 snprintf(detail, sizeof(detail),
-                         "server does not support SPICE ticket auth (common_caps=0x%x)",
+                         "server does not support requested SPICE/SASL authentication (common_caps=0x%x)",
                          (unsigned)diag->peer_common_caps);
             }
         } else {

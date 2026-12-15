@@ -41,6 +41,15 @@ static proven_err_t test_usb_pkt_cb(
 }
 
 static int test_usb_hello_and_connect(void) {
+    ASSERT_TRUE(RS_USB_CAP_BULK_STREAMS == 0u);
+    ASSERT_TRUE(RS_USB_CAP_CONNECT_DEVICE_VERSION == 1u);
+    ASSERT_TRUE(RS_USB_CAP_FILTER == 2u);
+    ASSERT_TRUE(RS_USB_CAP_DEVICE_DISCONNECT_ACK == 3u);
+    ASSERT_TRUE(RS_USB_CAP_EP_INFO_MAX_PACKET_SIZE == 4u);
+    ASSERT_TRUE(RS_USB_CAP_64BITS_IDS == 5u);
+    ASSERT_TRUE(RS_USB_CAP_32BITS_BULK_LENGTH == 6u);
+    ASSERT_TRUE(RS_USB_CAP_BULK_RECEIVING == 7u);
+
     uint8_t hb[68];
     size_t hlen = 0u;
     uint32_t caps = (1u << RS_USB_CAP_CONNECT_DEVICE_VERSION) | (1u << RS_USB_CAP_32BITS_BULK_LENGTH);
@@ -92,10 +101,27 @@ static int test_usb_config_desc_parse(void) {
                 ifaces.interface_class[0] == 0x08u &&
                 ifaces.interface_subclass[0] == 0x06u &&
                 ifaces.interface_protocol[0] == 0x50u);
-    ASSERT_TRUE(eps.type[0] == RS_USB_EP_TYPE_CONTROL);
+    ASSERT_TRUE(eps.type[0] == RS_USB_EP_TYPE_CONTROL && eps.max_packet_size[0] == 64u);
+    ASSERT_TRUE(eps.type[16] == RS_USB_EP_TYPE_CONTROL && eps.max_packet_size[16] == 64u);
     ASSERT_TRUE(eps.type[2] == RS_USB_EP_TYPE_BULK && eps.max_packet_size[2] == 512u);
     ASSERT_TRUE(eps.type[16u + 1u] == RS_USB_EP_TYPE_BULK && eps.max_packet_size[16u + 1u] == 512u);
     ASSERT_TRUE(eps.type[5] == RS_USB_EP_TYPE_INVALID);
+
+    /* HS high-bandwidth ISO endpoint (0x1400 = 1024 * 3 = 3072) + trailing garbage rejection */
+    static const uint8_t k_hb_cfg[] = {
+        9u, 2u, 25u, 0u, 1u, 1u, 0u, 0x80u, 50u,
+        9u, 4u, 0u, 0u, 1u, 0x0eu, 0x02u, 0x00u, 0u,
+        7u, 5u, 0x83u, 0x01u, 0x00u, 0x14u, 1u,
+    };
+    ASSERT_TRUE(proven_is_ok(rs_usb_parse_config_desc(
+        (proven_mem_view_t){ .ptr = k_hb_cfg, .size = sizeof(k_hb_cfg) }, &ifaces, &eps)));
+    ASSERT_TRUE(eps.max_packet_size[16u + 3u] == 3072u);
+
+    uint8_t bad_tail[sizeof(k_cfg) + 1u];
+    memcpy(bad_tail, k_cfg, sizeof(k_cfg));
+    bad_tail[sizeof(k_cfg)] = 0x55u;
+    ASSERT_TRUE(rs_usb_parse_config_desc(
+        (proven_mem_view_t){ .ptr = bad_tail, .size = sizeof(bad_tail) }, &ifaces, &eps) == PROVEN_ERR_INVALID_FORMAT);
 
     uint8_t ibuf[132], ebuf[160];
     size_t ilen = 0u, elen = 0u;
@@ -158,6 +184,9 @@ static int test_usb_packets_and_stream_parser(void) {
         (proven_mem_view_t){ .ptr = bh_raw, .size = bhlen },
         (proven_mem_view_t){ .ptr = nullptr, .size = 0u },
         wire64, sizeof(wire64), &w64len)));
+    ASSERT_TRUE(rs_get_u32_le(wire64 + 0u) == RS_USB_REDIR_BULK_PACKET);
+    ASSERT_TRUE(rs_get_u32_le(wire64 + 4u) == 10u);
+    ASSERT_TRUE(rs_get_u64_le(wire64 + 8u) == 0x100000042ULL);
 
     rs_usb_parser_t p64;
     rs_usb_parser_init(&p64, proven_heap_allocator(), true);
@@ -186,6 +215,18 @@ static int test_usb_packets_and_stream_parser(void) {
         &pbad, (proven_mem_view_t){ .ptr = bad_hdr, .size = sizeof(bad_hdr) },
         test_usb_pkt_cb, &cap)));
     rs_usb_parser_destroy(&pbad);
+
+    /* Zero/null allocator resets parser safely and does not crash on subsequent feed */
+    rs_usb_parser_t pnull;
+    rs_usb_parser_init(&pnull, (proven_allocator_t){ 0 }, false);
+    ASSERT_TRUE(rs_usb_parser_feed(
+        &pnull, (proven_mem_view_t){ .ptr = wire, .size = wlen },
+        test_usb_pkt_cb, &cap) == PROVEN_ERR_INVALID_ARG);
+    ASSERT_TRUE(pnull.hdr_have == 0u);
+    ASSERT_TRUE(rs_usb_parser_feed(
+        &pnull, (proven_mem_view_t){ .ptr = wire, .size = wlen },
+        test_usb_pkt_cb, &cap) == PROVEN_ERR_INVALID_ARG);
+    rs_usb_parser_destroy(&pnull);
     return 0;
 }
 

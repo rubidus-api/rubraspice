@@ -1,6 +1,6 @@
 # RubraSpice 매뉴얼 (한국어)
 
-온라인 HTML 판: [rubidus-api.github.io/rubraspice/ko/manual/](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF 판](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.0-ko.pdf)
+온라인 HTML 판: [rubidus-api.github.io/rubraspice/ko/manual/](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF 판](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.1-ko.pdf)
 
 ## 제1부 — 안내
 

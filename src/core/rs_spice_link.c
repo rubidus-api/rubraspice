@@ -6,6 +6,26 @@
 
 #include <string.h>
 
+static bool rs_u8view_has_nul(proven_u8str_view_t v) {
+    return (v.size > 0u && v.ptr != nullptr && memchr(v.ptr, 0, v.size) != nullptr);
+}
+
+static size_t rs_spice_default_max_msg_bytes(uint8_t channel_type) {
+    switch (channel_type) {
+    case RS_SPICE_CH_DISPLAY:
+    case RS_SPICE_CH_WEBDAV:
+        return RS_SPICE_DEFAULT_MAX_MSG_BYTES;
+    case RS_SPICE_CH_MAIN:
+    case RS_SPICE_CH_CURSOR:
+    case RS_SPICE_CH_PLAYBACK:
+    case RS_SPICE_CH_RECORD:
+    case RS_SPICE_CH_USBREDIR:
+        return (4u * 1024u * 1024u);
+    default:
+        return (1u * 1024u * 1024u);
+    }
+}
+
 proven_err_t rs_spice_link_encode_mess(
     uint32_t connection_id,
     uint8_t channel_type,
@@ -75,7 +95,7 @@ proven_err_t rs_spice_link_decode_reply(
     if (magic != RS_SPICE_MAGIC) {
         return PROVEN_ERR_INVALID_FORMAT;
     }
-    if (major != RS_SPICE_VERSION_MAJOR || minor != RS_SPICE_VERSION_MINOR) {
+    if (major != RS_SPICE_VERSION_MAJOR || minor < RS_SPICE_VERSION_MINOR) {
         return PROVEN_ERR_UNSUPPORTED;
     }
     if (size < RS_SPICE_LINK_REPLY_MIN_BODY || size > RS_SPICE_MAX_LINK_SIZE) {
@@ -140,6 +160,12 @@ static proven_err_t rs_spice_channel_handshake_internal(
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
+    const bool require_sasl = (opts->auth_mode == RS_SPICE_AUTH_SASL || opts->username.size > 0u);
+    if ((opts->auth_mode == RS_SPICE_AUTH_SASL && opts->sasl_provider == nullptr) ||
+        (opts->username.size > 0u && (opts->auth_mode == RS_SPICE_AUTH_SPICE || opts->sasl_provider == nullptr))) {
+        rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
+        return PROVEN_ERR_INVALID_ARG;
+    }
     const bool sasl_enabled = (opts->sasl_provider != nullptr && opts->auth_mode != RS_SPICE_AUTH_SPICE);
     const size_t max_pw_len = sasl_enabled ? RS_SASL_MAX_PASSWORD_LEN : RS_SPICE_MAX_PASSWORD_LEN;
     if (opts->password.size > max_pw_len || opts->username.size > RS_SASL_MAX_USERNAME_LEN) {
@@ -148,7 +174,10 @@ static proven_err_t rs_spice_channel_handshake_internal(
     }
     if ((opts->password.size > 0 && opts->password.ptr == nullptr) ||
         (opts->username.size > 0 && opts->username.ptr == nullptr) ||
-        (opts->host.size > 0 && opts->host.ptr == nullptr)) {
+        (opts->host.size > 0 && opts->host.ptr == nullptr) ||
+        rs_u8view_has_nul(opts->password) ||
+        rs_u8view_has_nul(opts->username) ||
+        rs_u8view_has_nul(opts->host)) {
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }
@@ -169,13 +198,13 @@ static proven_err_t rs_spice_channel_handshake_internal(
     out->channel_id = opts->channel_id;
     out->max_msg_bytes = opts->max_msg_bytes > 0
         ? opts->max_msg_bytes
-        : RS_SPICE_DEFAULT_MAX_MSG_BYTES;
+        : rs_spice_default_max_msg_bytes(opts->channel_type);
     memset(out->auth_mech, 0, sizeof(out->auth_mech));
     out->auth_ssf = 0u;
 
     uint32_t req_common_caps = (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION)
                              | (1u << RS_SPICE_COMMON_CAP_MINI_HEADER);
-    if (opts->auth_mode != RS_SPICE_AUTH_SASL) {
+    if (!require_sasl) {
         req_common_caps |= (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE);
     }
     if (sasl_enabled) {
@@ -229,7 +258,7 @@ static proven_err_t rs_spice_channel_handshake_internal(
         rs_diag_fail(diag, RS_SPICE_STAGE_LINK_HEADER, PROVEN_ERR_PROTOCOL, RS_SPICE_LINK_ERR_INVALID_MAGIC);
         return PROVEN_ERR_PROTOCOL;
     }
-    if (major != RS_SPICE_VERSION_MAJOR || minor != RS_SPICE_VERSION_MINOR) {
+    if (major != RS_SPICE_VERSION_MAJOR || minor < RS_SPICE_VERSION_MINOR) {
         rs_diag_fail(diag, RS_SPICE_STAGE_LINK_HEADER, PROVEN_ERR_UNSUPPORTED, RS_SPICE_LINK_ERR_VERSION_MISMATCH);
         return PROVEN_ERR_UNSUPPORTED;
     }
@@ -270,10 +299,9 @@ static proven_err_t rs_spice_channel_handshake_internal(
         bool srv_spice = (reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE)) != 0u;
         bool srv_sasl = (reply.common_caps & (1u << RS_SPICE_COMMON_CAP_AUTH_SASL)) != 0u;
 
-        if (sasl_enabled && srv_sasl &&
-            (opts->auth_mode == RS_SPICE_AUTH_SASL || !srv_spice || opts->username.size > 0u)) {
+        if (sasl_enabled && srv_sasl && (require_sasl || !srv_spice)) {
             use_sasl = true;
-        } else if (srv_spice && opts->auth_mode != RS_SPICE_AUTH_SASL) {
+        } else if (srv_spice && !require_sasl) {
             use_sasl = false;
         } else {
             if (diag != nullptr) {
@@ -292,7 +320,7 @@ static proven_err_t rs_spice_channel_handshake_internal(
             rs_diag_fail(diag, RS_SPICE_STAGE_AUTH_MECH, err, RS_SPICE_LINK_ERR_OK);
             return err;
         }
-    } else if (opts->auth_mode == RS_SPICE_AUTH_SASL) {
+    } else if (require_sasl) {
         if (diag != nullptr) {
             diag->peer_common_caps = reply.common_caps;
         }
@@ -465,12 +493,19 @@ proven_err_t rs_spice_channel_connect(
     const size_t max_pw_len = sasl_enabled ? RS_SASL_MAX_PASSWORD_LEN : RS_SPICE_MAX_PASSWORD_LEN;
     if (!proven_alloc_is_valid(alloc) || opts == nullptr || out == nullptr ||
         opts->host.size == 0 || opts->host.ptr == nullptr || opts->port == 0 ||
+        (opts->auth_mode == RS_SPICE_AUTH_SASL && opts->sasl_provider == nullptr) ||
+        (opts->username.size > 0u &&
+         (opts->auth_mode == RS_SPICE_AUTH_SPICE || opts->sasl_provider == nullptr)) ||
         opts->password.size > max_pw_len ||
         opts->username.size > RS_SASL_MAX_USERNAME_LEN ||
         (opts->password.size > 0 && opts->password.ptr == nullptr) ||
         (opts->username.size > 0 && opts->username.ptr == nullptr) ||
         (opts->ca_pem.size > 0 && opts->ca_pem.ptr == nullptr) ||
-        (opts->tls_hostname.size > 0 && opts->tls_hostname.ptr == nullptr)) {
+        (opts->tls_hostname.size > 0 && opts->tls_hostname.ptr == nullptr) ||
+        rs_u8view_has_nul(opts->host) ||
+        rs_u8view_has_nul(opts->password) ||
+        rs_u8view_has_nul(opts->username) ||
+        rs_u8view_has_nul(opts->tls_hostname)) {
         rs_diag_fail(diag, RS_SPICE_STAGE_VALIDATE_ARGS, PROVEN_ERR_INVALID_ARG, RS_SPICE_LINK_ERR_ERROR);
         return PROVEN_ERR_INVALID_ARG;
     }

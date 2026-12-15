@@ -77,6 +77,7 @@ typedef struct {
     bool     pending_add;
     bool     bound;
     uint32_t reader_id;
+    uint64_t pending_seq;
     char     name[RS_SCARD_READER_CAP];
     bool     card_present;
     uint8_t  atr[RS_SCARD_ATR_MAX_BYTES];
@@ -85,6 +86,7 @@ typedef struct {
 
 typedef struct {
     rs_scard_reader_t readers[RS_SCARD_MAX_READERS];
+    uint64_t          next_seq;
 } rs_scard_state_t;
 
 void rs_scard_state_init(rs_scard_state_t *st);

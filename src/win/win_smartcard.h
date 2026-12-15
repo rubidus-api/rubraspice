@@ -17,7 +17,7 @@ typedef struct rs_win_scard_ctx rs_win_scard_ctx_t;
 bool rs_win_scard_create(rs_win_scard_ctx_t **out_ctx);
 void rs_win_scard_destroy(rs_win_scard_ctx_t *ctx);
 
-void rs_win_scard_sync_readers(
+[[nodiscard]] proven_err_t rs_win_scard_sync_readers(
     rs_win_scard_ctx_t *ctx,
     rs_spice_channel_t *ch,
     uint32_t *out_reader_count);

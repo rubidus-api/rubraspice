@@ -172,7 +172,11 @@ proven_err_t rs_rsa1024_parse_spki(
     proven_mem_view_t spki_seq = { 0 };
     proven_err_t err = proven_der_expect(&top, PROVEN_DER_SEQUENCE, &spki_seq);
     if (!proven_is_ok(err)) return err;
-    if (top.size != 0) return PROVEN_ERR_INVALID_FORMAT;
+    for (size_t i = 0u; i < top.size; ++i) {
+        if (top.ptr[i] != 0u) {
+            return PROVEN_ERR_INVALID_FORMAT;
+        }
+    }
 
     proven_mem_view_t alg_seq = { 0 };
     err = proven_der_expect(&spki_seq, PROVEN_DER_SEQUENCE, &alg_seq);

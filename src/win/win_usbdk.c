@@ -3,10 +3,14 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <knownfolders.h>
 
 #include "win_usbdk.h"
 #include "rs_usbredir.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,9 +82,9 @@ typedef enum {
 
 enum {
     RS_USBDK_TYPE_CONTROL   = 0u,
-    RS_USBDK_TYPE_ISO       = 1u,
-    RS_USBDK_TYPE_BULK      = 2u,
-    RS_USBDK_TYPE_INTERRUPT = 3u,
+    RS_USBDK_TYPE_BULK      = 1u,
+    RS_USBDK_TYPE_INTERRUPT = 2u,
+    RS_USBDK_TYPE_ISO       = 3u,
 };
 
 typedef BOOL (*pfn_usbdk_get_devs_t)(rs_usbdk_dev_info_t **, PULONG);
@@ -93,10 +97,10 @@ typedef rs_usbdk_xfer_status_t (*pfn_usbdk_pipe_op_t)(HANDLE, rs_usbdk_xfer_req_
 typedef BOOL (*pfn_usbdk_abort_pipe_t)(HANDLE, ULONG64);
 typedef BOOL (*pfn_usbdk_set_alt_t)(HANDLE, ULONG64, ULONG64);
 typedef BOOL (*pfn_usbdk_reset_dev_t)(HANDLE);
+typedef HANDLE (*pfn_usbdk_get_sys_h_t)(HANDLE);
 
 typedef struct {
-    bool                     inited;
-    bool                     loaded;
+    _Atomic bool             loaded;
     HMODULE                  dll;
     pfn_usbdk_get_devs_t     GetDevicesList;
     pfn_usbdk_rel_devs_t     ReleaseDevicesList;
@@ -109,19 +113,17 @@ typedef struct {
     pfn_usbdk_abort_pipe_t   AbortPipe;
     pfn_usbdk_set_alt_t      SetAltsetting;
     pfn_usbdk_reset_dev_t    ResetDevice;
+    pfn_usbdk_get_sys_h_t    GetRedirectorSystemHandle;
 } rs_usbdk_api_t;
 
 static rs_usbdk_api_t g_usbdk = { 0 };
 static SRWLOCK g_usbdk_lock = SRWLOCK_INIT;
 
 static bool rs_ensure_usbdk(void) {
-    AcquireSRWLockShared(&g_usbdk_lock);
-    bool already = g_usbdk.loaded;
-    ReleaseSRWLockShared(&g_usbdk_lock);
-    if (already) return true;
+    if (atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire)) return true;
 
     AcquireSRWLockExclusive(&g_usbdk_lock);
-    if (g_usbdk.loaded) {
+    if (atomic_load_explicit(&g_usbdk.loaded, memory_order_relaxed)) {
         ReleaseSRWLockExclusive(&g_usbdk_lock);
         return true;
     }
@@ -129,20 +131,20 @@ static bool rs_ensure_usbdk(void) {
     /* Never use bare LoadLibraryW (avoids CWD/Downloads DLL hijack). */
     HMODULE dll = LoadLibraryExW(L"UsbDkHelper.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (dll == nullptr) {
-        wchar_t pf[260];
-        DWORD pf_len = GetEnvironmentVariableW(L"ProgramFiles", pf, (DWORD)(sizeof(pf) / sizeof(pf[0])));
-        if (pf_len > 0u && pf_len < (DWORD)(sizeof(pf) / sizeof(pf[0])) &&
-            wcsstr(pf, L"..") == nullptr) {
+        PWSTR pf_path = nullptr;
+        HRESULT hr_kf = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0u, nullptr, &pf_path);
+        if (SUCCEEDED(hr_kf) && pf_path != nullptr && pf_path[0] != L'\0') {
             wchar_t full_path[512];
             int n = _snwprintf(
                 full_path, sizeof(full_path) / sizeof(full_path[0]),
-                L"%ls\\UsbDk Runtime Library\\UsbDkHelper.dll", pf);
+                L"%ls\\UsbDk Runtime Library\\UsbDkHelper.dll", pf_path);
             if (n > 0 && (size_t)n < (sizeof(full_path) / sizeof(full_path[0]))) {
                 dll = LoadLibraryExW(
                     full_path, nullptr,
                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
             }
         }
+        if (pf_path != nullptr) CoTaskMemFree(pf_path);
     }
     if (dll == nullptr) {
         ReleaseSRWLockExclusive(&g_usbdk_lock);
@@ -160,9 +162,11 @@ static bool rs_ensure_usbdk(void) {
     union { FARPROC fp; pfn_usbdk_abort_pipe_t fn; } f9 = { .fp = GetProcAddress(dll, "UsbDk_AbortPipe") };
     union { FARPROC fp; pfn_usbdk_set_alt_t fn; } f10 = { .fp = GetProcAddress(dll, "UsbDk_SetAltsetting") };
     union { FARPROC fp; pfn_usbdk_reset_dev_t fn; } f11 = { .fp = GetProcAddress(dll, "UsbDk_ResetDevice") };
+    union { FARPROC fp; pfn_usbdk_get_sys_h_t fn; } f12 = { .fp = GetProcAddress(dll, "UsbDk_GetRedirectorSystemHandle") };
 
     if (f1.fn == nullptr || f2.fn == nullptr || f3.fn == nullptr || f4.fn == nullptr ||
-        f5.fn == nullptr || f6.fn == nullptr || f7.fn == nullptr || f8.fn == nullptr) {
+        f5.fn == nullptr || f6.fn == nullptr || f7.fn == nullptr || f8.fn == nullptr ||
+        f12.fn == nullptr) {
         FreeLibrary(dll);
         ReleaseSRWLockExclusive(&g_usbdk_lock);
         return false;
@@ -179,14 +183,28 @@ static bool rs_ensure_usbdk(void) {
     g_usbdk.AbortPipe = f9.fn;
     g_usbdk.SetAltsetting = f10.fn;
     g_usbdk.ResetDevice = f11.fn;
-    g_usbdk.loaded = true;
+    g_usbdk.GetRedirectorSystemHandle = f12.fn;
+    atomic_store_explicit(&g_usbdk.loaded, true, memory_order_release);
     ReleaseSRWLockExclusive(&g_usbdk_lock);
     return true;
 }
 
 struct rs_win_usbdk_handle {
     HANDLE dev_h;
+    HANDLE sys_h;
 };
+
+static uint8_t rs_map_usbd_status(uint32_t st) {
+    if ((st & 0x80000000u) == 0u) return RS_USB_REDIR_SUCCESS;
+    switch (st) {
+    case 0xC0000004u: return RS_USB_REDIR_STALL;     /* USBD_STATUS_STALL_PID */
+    case 0xC000000Cu: /* USBD_STATUS_BUFFER_OVERRUN */
+    case 0xC0000012u: return RS_USB_REDIR_BABBLE;    /* USBD_STATUS_BABBLE_DETECTED */
+    case 0xC0010000u: return RS_USB_REDIR_CANCELLED; /* USBD_STATUS_CANCELED */
+    case 0xC0000005u: return RS_USB_REDIR_TIMEOUT;   /* USBD_STATUS_DEV_NOT_RESPONDING */
+    default:          return RS_USB_REDIR_IOERROR;
+    }
+}
 
 static uint8_t rs_map_usbdk_speed(ULONG64 sp) {
     switch (sp) {
@@ -251,9 +269,14 @@ rs_win_usbdk_handle_t *rs_win_usbdk_open(
         uint8_t *cdesc = nullptr;
         ULONG clen = 0u;
         if (g_usbdk.GetConfigurationDescriptor(&creq, &cdesc, &clen) && cdesc != nullptr) {
-            size_t cp = ((size_t)clen > cfg_cap) ? cfg_cap : (size_t)clen;
-            memcpy(out_cfg_desc, cdesc, cp);
-            if (out_cfg_len != nullptr) *out_cfg_len = cp;
+            if ((size_t)clen > cfg_cap) {
+                g_usbdk.ReleaseConfigurationDescriptor(cdesc);
+                return nullptr;
+            }
+            if (clen > 0u) {
+                memcpy(out_cfg_desc, cdesc, (size_t)clen);
+            }
+            if (out_cfg_len != nullptr) *out_cfg_len = (size_t)clen;
             g_usbdk.ReleaseConfigurationDescriptor(cdesc);
         }
     }
@@ -262,19 +285,26 @@ rs_win_usbdk_handle_t *rs_win_usbdk_open(
     if (dh == nullptr || dh == INVALID_HANDLE_VALUE) {
         return nullptr;
     }
+    HANDLE sh = g_usbdk.GetRedirectorSystemHandle(dh);
+    if (sh == nullptr || sh == INVALID_HANDLE_VALUE) {
+        (void)g_usbdk.StopRedirect(dh);
+        return nullptr;
+    }
 
     rs_win_usbdk_handle_t *h = (rs_win_usbdk_handle_t *)calloc(1u, sizeof(*h));
     if (h == nullptr) {
-        g_usbdk.StopRedirect(dh);
+        (void)g_usbdk.StopRedirect(dh);
         return nullptr;
     }
     h->dev_h = dh;
+    h->sys_h = sh;
     return h;
 }
 
 void rs_win_usbdk_close(rs_win_usbdk_handle_t *h) {
     if (h == nullptr) return;
-    if (g_usbdk.loaded && h->dev_h != nullptr && h->dev_h != INVALID_HANDLE_VALUE) {
+    if (atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire) &&
+        h->dev_h != nullptr && h->dev_h != INVALID_HANDLE_VALUE) {
         (void)g_usbdk.StopRedirect(h->dev_h);
     }
     free(h);
@@ -286,7 +316,10 @@ static uint8_t rs_run_sync_pipe(
     rs_usbdk_xfer_req_t *req,
     uint32_t *out_bytes) {
     if (out_bytes != nullptr) *out_bytes = 0u;
-    if (h == nullptr || !g_usbdk.loaded) return RS_USB_REDIR_INVAL;
+    if (h == nullptr || !atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire) ||
+        h->sys_h == nullptr || h->sys_h == INVALID_HANDLE_VALUE) {
+        return RS_USB_REDIR_INVAL;
+    }
 
     OVERLAPPED ov = { 0 };
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -298,20 +331,34 @@ static uint8_t rs_run_sync_pipe(
 
     uint8_t redir_st = RS_USB_REDIR_IOERROR;
     if (st == RS_USBDK_XFER_SUCCESS) {
-        if (out_bytes != nullptr) *out_bytes = (uint32_t)req->Result.GenResult.BytesTransferred;
-        redir_st = RS_USB_REDIR_SUCCESS;
+        redir_st = rs_map_usbd_status((uint32_t)req->Result.GenResult.UsbdStatus);
+        if (redir_st == RS_USB_REDIR_SUCCESS && out_bytes != nullptr) {
+            *out_bytes = (uint32_t)req->Result.GenResult.BytesTransferred;
+        }
     } else if (st == RS_USBDK_XFER_ASYNC) {
         DWORD wr = WaitForSingleObject(ov.hEvent, 5000u);
         DWORD xfer = 0u;
-        if (wr == WAIT_OBJECT_0 && GetOverlappedResult(h->dev_h, &ov, &xfer, FALSE)) {
-            uint64_t bt = req->Result.GenResult.BytesTransferred;
-            if (bt == 0u && xfer > 0u) bt = xfer;
-            if (out_bytes != nullptr) *out_bytes = (uint32_t)bt;
-            redir_st = RS_USB_REDIR_SUCCESS;
+        if (wr == WAIT_OBJECT_0) {
+            if (GetOverlappedResult(h->sys_h, &ov, &xfer, FALSE)) {
+                redir_st = rs_map_usbd_status((uint32_t)req->Result.GenResult.UsbdStatus);
+                if (redir_st == RS_USB_REDIR_SUCCESS && out_bytes != nullptr) {
+                    uint64_t bt = req->Result.GenResult.BytesTransferred;
+                    if (bt == 0u && xfer > 0u) bt = xfer;
+                    *out_bytes = (uint32_t)bt;
+                }
+            } else if (req->Result.GenResult.UsbdStatus != 0u) {
+                uint8_t mapped = rs_map_usbd_status((uint32_t)req->Result.GenResult.UsbdStatus);
+                redir_st = (mapped == RS_USB_REDIR_SUCCESS) ? RS_USB_REDIR_IOERROR : mapped;
+            } else {
+                redir_st = RS_USB_REDIR_IOERROR;
+            }
         } else {
-            CancelIoEx(h->dev_h, &ov);
-            (void)GetOverlappedResult(h->dev_h, &ov, &xfer, TRUE);
-            redir_st = (wr == WAIT_TIMEOUT) ? RS_USB_REDIR_TIMEOUT : RS_USB_REDIR_STALL;
+            if (g_usbdk.AbortPipe != nullptr) {
+                (void)g_usbdk.AbortPipe(h->dev_h, req->EndpointAddress);
+            }
+            (void)CancelIoEx(h->sys_h, &ov);
+            (void)GetOverlappedResult(h->sys_h, &ov, &xfer, TRUE);
+            redir_st = (wr == WAIT_TIMEOUT) ? RS_USB_REDIR_TIMEOUT : RS_USB_REDIR_IOERROR;
         }
     }
     CloseHandle(ov.hEvent);
@@ -329,7 +376,9 @@ uint8_t rs_win_usbdk_control(
     uint16_t len,
     uint16_t *out_xfer_len) {
     if (out_xfer_len != nullptr) *out_xfer_len = 0u;
-    if (h == nullptr || !g_usbdk.loaded) return RS_USB_REDIR_INVAL;
+    if (h == nullptr || !atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire)) {
+        return RS_USB_REDIR_INVAL;
+    }
 
     size_t total = 8u + (size_t)len;
     uint8_t *ctrl_buf = (uint8_t *)calloc(1u, total);
@@ -376,7 +425,9 @@ uint8_t rs_win_usbdk_pipe_xfer(
     uint32_t len,
     uint32_t *out_xfer_len) {
     if (out_xfer_len != nullptr) *out_xfer_len = 0u;
-    if (h == nullptr || !g_usbdk.loaded) return RS_USB_REDIR_INVAL;
+    if (h == nullptr || !atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire)) {
+        return RS_USB_REDIR_INVAL;
+    }
     if (len > 0u && buf == nullptr) return RS_USB_REDIR_INVAL;
 
     uint8_t dummy = 0u;
@@ -392,17 +443,26 @@ uint8_t rs_win_usbdk_pipe_xfer(
 }
 
 bool rs_win_usbdk_set_alt(rs_win_usbdk_handle_t *h, uint8_t iface, uint8_t alt) {
-    if (h == nullptr || !g_usbdk.loaded || g_usbdk.SetAltsetting == nullptr) return false;
+    if (h == nullptr || !atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire) ||
+        g_usbdk.SetAltsetting == nullptr) {
+        return false;
+    }
     return g_usbdk.SetAltsetting(h->dev_h, iface, alt) != FALSE;
 }
 
 bool rs_win_usbdk_reset(rs_win_usbdk_handle_t *h) {
-    if (h == nullptr || !g_usbdk.loaded || g_usbdk.ResetDevice == nullptr) return false;
+    if (h == nullptr || !atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire) ||
+        g_usbdk.ResetDevice == nullptr) {
+        return false;
+    }
     return g_usbdk.ResetDevice(h->dev_h) != FALSE;
 }
 
 void rs_win_usbdk_abort_pipe(rs_win_usbdk_handle_t *h, uint8_t ep) {
-    if (h == nullptr || !g_usbdk.loaded || g_usbdk.AbortPipe == nullptr) return;
+    if (h == nullptr || !atomic_load_explicit(&g_usbdk.loaded, memory_order_acquire) ||
+        g_usbdk.AbortPipe == nullptr) {
+        return;
+    }
     (void)g_usbdk.AbortPipe(h->dev_h, ep);
 }
 

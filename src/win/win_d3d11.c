@@ -309,7 +309,9 @@ rs_win_d3d11_t *rs_win_d3d11_create(
     proven_allocator_t alloc,
     char *out_desc,
     size_t desc_cap) {
-    if (target_hwnd == nullptr || !rs_ensure_d3d_api()) return nullptr;
+    if (target_hwnd == nullptr || !proven_alloc_is_valid(alloc) || !rs_ensure_d3d_api()) {
+        return nullptr;
+    }
 
     proven_result_mem_mut_t mem = alloc.alloc_fn(alloc.ctx, sizeof(rs_win_d3d11_t), 16u);
     if (!proven_is_ok(mem.err)) return nullptr;
@@ -394,8 +396,11 @@ rs_win_d3d11_t *rs_win_d3d11_create(
     (void)IDXGIFactory_MakeWindowAssociation(
         factory, target_hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
 
-    RECT cr;
-    GetClientRect(target_hwnd, &cr);
+    RECT cr = { 0 };
+    if (!GetClientRect(target_hwnd, &cr)) {
+        cr.right = 1;
+        cr.bottom = 1;
+    }
     int w = cr.right - cr.left;
     int h = cr.bottom - cr.top;
     if (w < 1) w = 1;
@@ -525,8 +530,12 @@ bool rs_win_d3d11_present_bgra(
     D3D11_MAPPED_SUBRESOURCE mapped = { 0 };
     HRESULT hr = ID3D11DeviceContext_Map(
         d->ctx, (ID3D11Resource *)d->tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped);
-    if (FAILED(hr) || mapped.pData == nullptr) {
+    if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) d->lost = true;
+        return false;
+    }
+    if (mapped.pData == nullptr || (size_t)mapped.RowPitch < row_bytes) {
+        ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->tex, 0u);
         return false;
     }
     uint8_t *dst_rows = (uint8_t *)mapped.pData;
@@ -540,7 +549,14 @@ bool rs_win_d3d11_present_bgra(
     D3D11_MAPPED_SUBRESOURCE cbm = { 0 };
     hr = ID3D11DeviceContext_Map(
         d->ctx, (ID3D11Resource *)d->cb, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &cbm);
-    if (FAILED(hr) || cbm.pData == nullptr) return false;
+    if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) d->lost = true;
+        return false;
+    }
+    if (cbm.pData == nullptr) {
+        ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->cb, 0u);
+        return false;
+    }
     float uv4[4] = { uv.u0, uv.v0, uv.u_span, uv.v_span };
     memcpy(cbm.pData, uv4, sizeof(uv4));
     ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->cb, 0u);
@@ -673,7 +689,7 @@ static bool rs_nv12_ensure_targets(rs_win_d3d11_nv12_conv_t *c, uint32_t w, uint
 }
 
 rs_win_d3d11_nv12_conv_t *rs_win_d3d11_nv12_create(proven_allocator_t alloc) {
-    if (!rs_ensure_d3d_api()) return nullptr;
+    if (!proven_alloc_is_valid(alloc) || !rs_ensure_d3d_api()) return nullptr;
 
     proven_result_mem_mut_t mem = alloc.alloc_fn(alloc.ctx, sizeof(rs_win_d3d11_nv12_conv_t), 16u);
     if (!proven_is_ok(mem.err)) return nullptr;
@@ -772,8 +788,14 @@ bool rs_win_d3d11_nv12_to_bgra(
     const uint8_t *y_plane = nv12;
     const uint8_t *uv_plane = nv12 + y_plane_bytes;
     D3D11_MAPPED_SUBRESOURCE ym = { 0 };
-    if (FAILED(ID3D11DeviceContext_Map(c->ctx, (ID3D11Resource *)c->y_tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &ym)) ||
-        ym.pData == nullptr) {
+    HRESULT hr = ID3D11DeviceContext_Map(
+        c->ctx, (ID3D11Resource *)c->y_tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &ym);
+    if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) c->lost = true;
+        return false;
+    }
+    if (ym.pData == nullptr || (size_t)ym.RowPitch < (size_t)width) {
+        ID3D11DeviceContext_Unmap(c->ctx, (ID3D11Resource *)c->y_tex, 0u);
         return false;
     }
     for (uint32_t y = 0u; y < height; ++y) {
@@ -784,16 +806,23 @@ bool rs_win_d3d11_nv12_to_bgra(
 
     uint32_t uvw = (width + 1u) / 2u;
     uint32_t uvh = (height + 1u) / 2u;
+    size_t uv_row_bytes = (size_t)uvw * 2u;
     D3D11_MAPPED_SUBRESOURCE uvm = { 0 };
-    if (FAILED(ID3D11DeviceContext_Map(c->ctx, (ID3D11Resource *)c->uv_tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &uvm)) ||
-        uvm.pData == nullptr) {
+    hr = ID3D11DeviceContext_Map(
+        c->ctx, (ID3D11Resource *)c->uv_tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &uvm);
+    if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) c->lost = true;
         return false;
     }
-    size_t uv_copy = (size_t)uvw * 2u;
+    if (uvm.pData == nullptr || (size_t)uvm.RowPitch < uv_row_bytes) {
+        ID3D11DeviceContext_Unmap(c->ctx, (ID3D11Resource *)c->uv_tex, 0u);
+        return false;
+    }
+    size_t uv_copy = uv_row_bytes;
     if (uv_copy > (size_t)stride) uv_copy = (size_t)stride;
     for (uint32_t y = 0u; y < uvh; ++y) {
         uint8_t *dst_row = (uint8_t *)uvm.pData + (size_t)y * (size_t)uvm.RowPitch;
-        if (uv_copy < (size_t)uvw * 2u) memset(dst_row, 128, (size_t)uvw * 2u);
+        if (uv_copy < uv_row_bytes) memset(dst_row, 128, uv_row_bytes);
         memcpy(dst_row, uv_plane + (size_t)y * (size_t)stride, uv_copy);
     }
     ID3D11DeviceContext_Unmap(c->ctx, (ID3D11Resource *)c->uv_tex, 0u);
@@ -817,13 +846,17 @@ bool rs_win_d3d11_nv12_to_bgra(
         c->ctx, (ID3D11Resource *)c->stg_tex, (ID3D11Resource *)c->rt_tex);
 
     D3D11_MAPPED_SUBRESOURCE sm = { 0 };
-    HRESULT hr = ID3D11DeviceContext_Map(
+    hr = ID3D11DeviceContext_Map(
         c->ctx, (ID3D11Resource *)c->stg_tex, 0u, D3D11_MAP_READ, 0u, &sm);
-    if (FAILED(hr) || sm.pData == nullptr) {
+    if (FAILED(hr)) {
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) c->lost = true;
         return false;
     }
     size_t bgra_row = (size_t)width * 4u;
+    if (sm.pData == nullptr || (size_t)sm.RowPitch < bgra_row) {
+        ID3D11DeviceContext_Unmap(c->ctx, (ID3D11Resource *)c->stg_tex, 0u);
+        return false;
+    }
     for (uint32_t y = 0u; y < height; ++y) {
         memcpy(out_bgra + (size_t)y * bgra_row,
                (const uint8_t *)sm.pData + (size_t)y * (size_t)sm.RowPitch,

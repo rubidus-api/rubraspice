@@ -190,6 +190,12 @@ typedef struct {
 void rs_spice_channel_close(rs_spice_channel_t *ch);
 
 /**
+ * @brief Half/full-close the underlying socket descriptor to unblock pending I/O before thread join.
+ *        Does not mutate `*ch` or close the descriptor (`rs_spice_channel_close` still runs after join).
+ */
+void rs_spice_channel_shutdown_io(const rs_spice_channel_t *ch);
+
+/**
  * @brief Read one SPICE message (mini or full header) and enforce `max_msg_bytes` before allocating.
  *
  * Caller must free `out_body->ptr` with `alloc.free_fn(alloc.ctx, out_body->ptr)`
@@ -248,6 +254,18 @@ typedef proven_err_t (*rs_spice_submsg_cb_t)(
     proven_mem_view_t body,
     proven_net_deadline_t until,
     bool *out_handled);
+
+/**
+ * @brief Dispatch one received SPICE message (unwrapping depth-1 RS_SPICE_MSG_LIST)
+ *        while running rs_spice_channel_handle_common() on every sub-message.
+ */
+[[nodiscard]] proven_err_t rs_spice_channel_dispatch_msg(
+    rs_spice_channel_t *ch,
+    const rs_spice_msg_hdr_t *hdr,
+    proven_mem_view_t body,
+    proven_net_deadline_t common_until,
+    rs_spice_submsg_cb_t cb,
+    void *ctx);
 
 /**
  * @brief Parse SPICE_MSG_MAIN_INIT (32 bytes).

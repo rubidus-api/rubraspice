@@ -109,12 +109,41 @@ void rs_viewer_send_ctrl_alt_del(rs_viewer_win_t *vw) {
     rs_win_session_enqueue_input(vw->sess, &cad);
 }
 
+static void rs_viewer_set_raw_mouse(rs_viewer_win_t *vw, bool enable) {
+    if (vw == nullptr) return;
+    if (enable) {
+        if (!vw->raw_mouse_registered && vw->hwnd != nullptr) {
+            RAWINPUTDEVICE rid = {
+                .usUsagePage = 0x01u,
+                .usUsage = 0x02u,
+                .dwFlags = 0u,
+                .hwndTarget = vw->hwnd,
+            };
+            if (RegisterRawInputDevices(&rid, 1u, sizeof(rid))) {
+                vw->raw_mouse_registered = true;
+            }
+        }
+    } else if (vw->raw_mouse_registered) {
+        RAWINPUTDEVICE rid = {
+            .usUsagePage = 0x01u,
+            .usUsage = 0x02u,
+            .dwFlags = RIDEV_REMOVE,
+            .hwndTarget = nullptr,
+        };
+        (void)RegisterRawInputDevices(&rid, 1u, sizeof(rid));
+        vw->raw_mouse_registered = false;
+    }
+}
+
 void rs_viewer_release_capture(rs_viewer_win_t *vw) {
     if (vw == nullptr) return;
+    rs_viewer_set_raw_mouse(vw, false);
     if (vw->captured) {
         vw->captured = false;
         ClipCursor(nullptr);
-        ReleaseCapture();
+        if (GetCapture() == vw->hwnd) {
+            ReleaseCapture();
+        }
         if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
     }
     rs_viewer_sync_kbd_hook(vw);
@@ -137,6 +166,7 @@ void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable) {
         vw->captured = true;
         vw->have_last_pt = false;
         ClipCursor(&sr);
+        rs_viewer_set_raw_mouse(vw, true);
         SetFocus(vw->hwnd);
     } else if (vw->captured) {
         rs_viewer_release_capture(vw);
@@ -189,7 +219,7 @@ void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
             };
             rs_win_session_enqueue_input(vw->sess, &cmd);
         }
-    } else if (vw->captured) {
+    } else if (vw->captured && !vw->raw_mouse_registered) {
         if (vw->have_last_pt) {
             int dx = cx - vw->last_pt.x;
             int dy = cy - vw->last_pt.y;
@@ -204,6 +234,29 @@ void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
         }
         vw->last_pt = (POINT){ cx, cy };
         vw->have_last_pt = true;
+    }
+}
+
+void rs_viewer_handle_raw_input(rs_viewer_win_t *vw, LPARAM lp) {
+    if (vw == nullptr || vw->sess == nullptr || vw->disconnecting ||
+        !vw->captured || rs_win_session_is_abs_mouse(vw->sess)) {
+        return;
+    }
+    RAWINPUT raw;
+    UINT sz = sizeof(raw);
+    if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &raw, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+        raw.header.dwType == RIM_TYPEMOUSE &&
+        (raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0u) {
+        int dx = (int)raw.data.mouse.lLastX;
+        int dy = (int)raw.data.mouse.lLastY;
+        if (dx != 0 || dy != 0) {
+            rs_win_input_cmd_t cmd = {
+                .kind = RS_INP_CMD_MOUSE_MOTION,
+                .dx = dx,
+                .dy = dy,
+            };
+            rs_win_session_enqueue_input(vw->sess, &cmd);
+        }
     }
 }
 

@@ -92,8 +92,12 @@ static void rs_sanitize_dir_buf(char *buf, size_t cap) {
     for (size_t i = 0u; buf[i] != '\0'; ++i) {
         unsigned char ch = (unsigned char)buf[i];
         if (ch >= 0x20u && ch != 0x7fu) {
+            if (w == 0u && ch == ' ') continue;
             buf[w++] = (char)ch;
         }
+    }
+    while (w > 0u && buf[w - 1u] == ' ') {
+        --w;
     }
     buf[w] = '\0';
 }
@@ -301,14 +305,16 @@ static proven_err_t rs_apply_setting_kv(
         s->force_resolution = rs_parse_bool_view(val, s->force_resolution);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("forced_width")) != 0) {
         proven_u32 u = 0u;
-        if (proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
-            s->forced_width = u;
+        if (!proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
+            return PROVEN_ERR_INVALID_FORMAT;
         }
+        s->forced_width = u;
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("forced_height")) != 0) {
         proven_u32 u = 0u;
-        if (proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
-            s->forced_height = u;
+        if (!proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
+            return PROVEN_ERR_INVALID_FORMAT;
         }
+        s->forced_height = u;
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("hidpi_sync")) != 0) {
         s->hidpi_sync = rs_hidpi_sync_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("renderer")) != 0) {
@@ -343,6 +349,11 @@ proven_err_t rs_config_parse(
     if (text.size > 0u && text.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
     if (text.size > 0u && memchr(text.ptr, '\0', text.size) != nullptr) {
         return PROVEN_ERR_INVALID_FORMAT;
+    }
+
+    if (text.size >= 3u &&
+        text.ptr[0] == 0xefu && text.ptr[1] == 0xbbu && text.ptr[2] == 0xbfu) {
+        text = proven_u8str_view_slice(text, 3u, text.size - 3u);
     }
 
     rs_profile_list_t tmp_profiles;
@@ -398,6 +409,9 @@ proven_err_t rs_config_parse(
         }
         proven_u8str_view_t key = proven_u8str_view_trim(
             proven_u8str_view_slice(line, 0u, eq_idx));
+        if (key.size == 0u) {
+            return PROVEN_ERR_INVALID_FORMAT;
+        }
         proven_u8str_view_t val = proven_u8str_view_trim(
             proven_u8str_view_slice(line, eq_idx + 1u, line.size - (eq_idx + 1u)));
 
@@ -405,24 +419,24 @@ proven_err_t rs_config_parse(
             proven_err_t err = rs_apply_setting_kv(&tmp_settings, key, val);
             if (!proven_is_ok(err)) return err;
         } else {
-            if (proven_u8str_view_eq(key, PROVEN_LIT("host")) != 0) {
+            if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("host")) != 0) {
                 if (!proven_is_ok(rs_copy_section_cstr(cur.host, sizeof(cur.host), val))) {
                     return PROVEN_ERR_INVALID_FORMAT;
                 }
-            } else if (proven_u8str_view_eq(key, PROVEN_LIT("port")) != 0) {
+            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("port")) != 0) {
                 proven_u32 port_u32 = 0u;
                 if (!proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &port_u32)) ||
                     port_u32 == 0u || port_u32 > 65535u) {
                     return PROVEN_ERR_INVALID_FORMAT;
                 }
                 cur.port = (uint16_t)port_u32;
-            } else if (proven_u8str_view_eq(key, PROVEN_LIT("tls")) != 0) {
+            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("tls")) != 0) {
                 bool tls_v = true;
                 if (!rs_parse_bool_strict(val, &tls_v)) {
                     return PROVEN_ERR_INVALID_FORMAT;
                 }
                 cur.use_tls = tls_v;
-            } else if (proven_u8str_view_eq(key, PROVEN_LIT("ca_path")) != 0) {
+            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("ca_path")) != 0) {
                 if (!proven_is_ok(rs_copy_section_cstr(cur.ca_path, sizeof(cur.ca_path), val))) {
                     return PROVEN_ERR_INVALID_FORMAT;
                 }

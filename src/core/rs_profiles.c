@@ -56,7 +56,8 @@ proven_err_t rs_profile_validate(const rs_profile_t *p) {
     if (p->port == 0u) {
         return PROVEN_ERR_INVALID_ARG;
     }
-    if (clen >= sizeof(p->ca_path) || rs_has_ctrl_char(p->ca_path)) {
+    if (clen >= sizeof(p->ca_path) || rs_has_ctrl_char(p->ca_path) ||
+        (clen > 0u && (p->ca_path[0] == ' ' || p->ca_path[clen - 1u] == ' '))) {
         return PROVEN_ERR_INVALID_ARG;
     }
     return PROVEN_OK;

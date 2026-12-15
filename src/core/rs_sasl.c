@@ -7,20 +7,6 @@
 #include <stdio.h>
 #include <string.h>
 
-static uint32_t rs_sasl_get_u32_be(const uint8_t *p) {
-    return ((uint32_t)p[0] << 24)
-        | ((uint32_t)p[1] << 16)
-        | ((uint32_t)p[2] << 8)
-        | (uint32_t)p[3];
-}
-
-static void rs_sasl_put_u32_be(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)((v >> 24) & 0xffu);
-    p[1] = (uint8_t)((v >> 16) & 0xffu);
-    p[2] = (uint8_t)((v >> 8) & 0xffu);
-    p[3] = (uint8_t)(v & 0xffu);
-}
-
 static bool rs_sasl_is_trim_ws(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0';
 }
@@ -311,6 +297,11 @@ typedef struct {
 
     uint8_t           *ct_buf;
     size_t             ct_cap;
+
+    uint8_t            hdr_buf[4];
+    size_t             hdr_got;
+    uint32_t           ct_need;
+    size_t             ct_got;
 } rs_sasl_wrap_t;
 
 static proven_net_deadline_t rs_sasl_frame_finish_deadline(proven_net_deadline_t caller_until) {
@@ -362,6 +353,7 @@ static proven_result_size_t rs_sasl_wrap_read(
         return (proven_result_size_t){ .err = PROVEN_ERR_INVALID_ARG };
     }
 
+    unsigned empty_frames = 0u;
     for (;;) {
         if (w->pt_off < w->pt_len) {
             size_t avail = w->pt_len - w->pt_off;
@@ -375,43 +367,70 @@ static proven_result_size_t rs_sasl_wrap_read(
             return (proven_result_size_t){ .err = PROVEN_OK, .value = copy };
         }
 
-        uint8_t hdr[4];
-        proven_result_size_t r0 = proven_transport_read(
-            w->inner, (proven_mem_mut_t){ .ptr = hdr, .size = sizeof(hdr) }, until);
-        if (!proven_is_ok(r0.err)) {
-            return (proven_result_size_t){ .err = r0.err, .value = 0u };
+        while (w->hdr_got < sizeof(w->hdr_buf)) {
+            proven_net_deadline_t dl = (w->hdr_got == 0u)
+                ? until
+                : rs_sasl_frame_finish_deadline(until);
+            proven_result_size_t r = proven_transport_read(
+                w->inner,
+                (proven_mem_mut_t){
+                    .ptr = w->hdr_buf + w->hdr_got,
+                    .size = sizeof(w->hdr_buf) - w->hdr_got,
+                },
+                dl);
+            if (!proven_is_ok(r.err)) {
+                return (proven_result_size_t){ .err = r.err, .value = 0u };
+            }
+            if (r.value == 0u) {
+                return (proven_result_size_t){ .err = PROVEN_ERR_EOF, .value = 0u };
+            }
+            w->hdr_got += r.value;
         }
-        if (r0.value == 0u) {
-            return (proven_result_size_t){ .err = PROVEN_ERR_EOF, .value = 0u };
+
+        if (w->ct_need == 0u) {
+            uint32_t frame_len = rs_get_u32_be(w->hdr_buf);
+            if (frame_len == 0u) {
+                w->hdr_got = 0u;
+                return (proven_result_size_t){ .err = PROVEN_ERR_PROTOCOL, .value = 0u };
+            }
+            if (frame_len > RS_SASL_MAX_SSF_FRAME) {
+                w->hdr_got = 0u;
+                return (proven_result_size_t){ .err = PROVEN_ERR_OVERFLOW, .value = 0u };
+            }
+
+            proven_err_t err = rs_sasl_ensure_buf(w->alloc, &w->ct_buf, &w->ct_cap, frame_len);
+            if (!proven_is_ok(err)) {
+                return (proven_result_size_t){ .err = err, .value = 0u };
+            }
+            w->ct_need = frame_len;
+            w->ct_got = 0u;
         }
 
         proven_net_deadline_t io_dl = rs_sasl_frame_finish_deadline(until);
-        if (r0.value < sizeof(hdr)) {
-            proven_err_t herr = rs_read_exact(w->inner, hdr + r0.value, sizeof(hdr) - r0.value, io_dl);
-            if (!proven_is_ok(herr)) {
-                return (proven_result_size_t){ .err = herr, .value = 0u };
+        while (w->ct_got < (size_t)w->ct_need) {
+            proven_result_size_t r = proven_transport_read(
+                w->inner,
+                (proven_mem_mut_t){
+                    .ptr = w->ct_buf + w->ct_got,
+                    .size = (size_t)w->ct_need - w->ct_got,
+                },
+                io_dl);
+            if (!proven_is_ok(r.err)) {
+                return (proven_result_size_t){ .err = r.err, .value = 0u };
             }
+            if (r.value == 0u) {
+                return (proven_result_size_t){ .err = PROVEN_ERR_EOF, .value = 0u };
+            }
+            w->ct_got += r.value;
         }
 
-        uint32_t frame_len = rs_sasl_get_u32_be(hdr);
-        if (frame_len == 0u) {
-            return (proven_result_size_t){ .err = PROVEN_ERR_PROTOCOL, .value = 0u };
-        }
-        if (frame_len > RS_SASL_MAX_SSF_FRAME) {
-            return (proven_result_size_t){ .err = PROVEN_ERR_OVERFLOW, .value = 0u };
-        }
-
-        proven_err_t err = rs_sasl_ensure_buf(w->alloc, &w->ct_buf, &w->ct_cap, frame_len);
-        if (!proven_is_ok(err)) {
-            return (proven_result_size_t){ .err = err, .value = 0u };
-        }
-        err = rs_read_exact(w->inner, w->ct_buf, frame_len, io_dl);
-        if (!proven_is_ok(err)) {
-            return (proven_result_size_t){ .err = err, .value = 0u };
-        }
+        uint32_t frame_len = w->ct_need;
+        w->hdr_got = 0u;
+        w->ct_need = 0u;
+        w->ct_got = 0u;
 
         proven_mem_view_t pt_view = { 0 };
-        err = w->client.decode_fn(
+        proven_err_t err = w->client.decode_fn(
             w->client.ctx,
             (proven_mem_view_t){ .ptr = w->ct_buf, .size = frame_len },
             &pt_view);
@@ -422,6 +441,9 @@ static proven_result_size_t rs_sasl_wrap_read(
 
         if (pt_view.size == 0u) {
             rs_sasl_client_free_buf(&w->client, pt_view);
+            if (++empty_frames > 4u) {
+                return (proven_result_size_t){ .err = PROVEN_ERR_PROTOCOL, .value = 0u };
+            }
             continue;
         }
         if (pt_view.ptr == nullptr) {
@@ -429,7 +451,6 @@ static proven_result_size_t rs_sasl_wrap_read(
         }
 
         size_t copy = (pt_view.size < dest.size) ? pt_view.size : dest.size;
-        memcpy(dest.ptr, pt_view.ptr, copy);
         size_t rem = pt_view.size - copy;
         if (rem > 0u) {
             err = rs_sasl_ensure_buf(w->alloc, &w->pt_buf, &w->pt_cap, rem);
@@ -441,6 +462,7 @@ static proven_result_size_t rs_sasl_wrap_read(
             w->pt_off = 0u;
             w->pt_len = rem;
         }
+        memcpy(dest.ptr, pt_view.ptr, copy);
         rs_sasl_client_free_buf(&w->client, pt_view);
         return (proven_result_size_t){ .err = PROVEN_OK, .value = copy };
     }
@@ -474,7 +496,7 @@ static proven_result_size_t rs_sasl_wrap_write(
     }
 
     uint8_t len_hdr[4];
-    rs_sasl_put_u32_be(len_hdr, (uint32_t)wrapped.size);
+    rs_put_u32_be(len_hdr, (uint32_t)wrapped.size);
     err = rs_write_all(w->inner, len_hdr, sizeof(len_hdr), until);
     if (proven_is_ok(err)) {
         err = rs_write_all(w->inner, wrapped.ptr, wrapped.size, until);
@@ -525,14 +547,13 @@ proven_err_t rs_sasl_transport_wrap(
     uint32_t max_send_buf,
     proven_transport_t *out_transport) {
     if (!proven_alloc_is_valid(alloc) || !proven_transport_is_valid(inner) ||
-        client.encode_fn == nullptr || client.decode_fn == nullptr || out_transport == nullptr) {
+        client.encode_fn == nullptr || client.decode_fn == nullptr ||
+        max_send_buf == 0u || out_transport == nullptr) {
         rs_sasl_client_destroy(&client);
         return PROVEN_ERR_INVALID_ARG;
     }
 
-    uint32_t capped = max_send_buf;
-    if (capped == 0u || capped > 32768u) capped = 32768u;
-    if (capped < 256u) capped = 256u;
+    uint32_t capped = (max_send_buf > 32768u) ? 32768u : max_send_buf;
 
     proven_result_mem_mut_t m = alloc.alloc_fn(alloc.ctx, sizeof(rs_sasl_wrap_t), 16u);
     if (!proven_is_ok(m.err)) {
@@ -820,13 +841,18 @@ proven_err_t rs_sasl_handshake(
         rs_sasl_client_destroy(&client);
         return PROVEN_ERR_PERMISSION;
     }
+    if (!client_done) {
+        if (out_stage != nullptr) *out_stage = RS_SASL_STAGE_STEP;
+        rs_sasl_client_destroy(&client);
+        return PROVEN_ERR_PROTOCOL;
+    }
 
     /* 6. Install RFC 4422 SSF transport wrapper if SSF > 0 */
     uint32_t ssf = (client.get_ssf_fn != nullptr) ? client.get_ssf_fn(client.ctx) : 0u;
     out_res->ssf = ssf;
     if (ssf > 0u) {
         if (out_stage != nullptr) *out_stage = RS_SASL_STAGE_LAYER;
-        uint32_t max_buf = (client.get_max_buf_fn != nullptr) ? client.get_max_buf_fn(client.ctx) : 0u;
+        uint32_t max_buf = (client.get_max_buf_fn != nullptr) ? client.get_max_buf_fn(client.ctx) : 32768u;
         err = rs_sasl_transport_wrap(alloc, t, owns_inner, client, max_buf, &out_res->wrapped_transport);
         if (!proven_is_ok(err)) {
             return err;

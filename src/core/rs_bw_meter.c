@@ -9,6 +9,16 @@ void rs_bw_meter_init(rs_bw_meter_t *m) {
     memset(m, 0, sizeof(*m));
 }
 
+static uint64_t rs_bw_rate_saturating(uint64_t delta, uint64_t dt_ms) {
+    if (dt_ms == 0u) return UINT64_MAX;
+    if (delta <= UINT64_MAX / 1000u) {
+        return (delta * 1000u) / dt_ms;
+    }
+    uint64_t q = delta / dt_ms;
+    if (q > UINT64_MAX / 1000u) return UINT64_MAX;
+    return q * 1000u;
+}
+
 void rs_bw_meter_sample(
     rs_bw_meter_t *m,
     uint64_t now_ms,
@@ -33,8 +43,8 @@ void rs_bw_meter_sample(
         if (dt_ms >= 200u) {
             uint64_t drx = (total_rx >= m->last_rx) ? (total_rx - m->last_rx) : 0u;
             uint64_t dtx = (total_tx >= m->last_tx) ? (total_tx - m->last_tx) : 0u;
-            m->rx_bps = (drx <= UINT64_MAX / 1000u) ? ((drx * 1000u) / dt_ms) : ((drx / dt_ms) * 1000u);
-            m->tx_bps = (dtx <= UINT64_MAX / 1000u) ? ((dtx * 1000u) / dt_ms) : ((dtx / dt_ms) * 1000u);
+            m->rx_bps = rs_bw_rate_saturating(drx, dt_ms);
+            m->tx_bps = rs_bw_rate_saturating(dtx, dt_ms);
             m->last_ms = now_ms;
             m->last_rx = total_rx;
             m->last_tx = total_tx;

@@ -185,6 +185,7 @@ void rs_win_session_send_monitors_config_multi(
     const rs_vdagent_mon_cfg_t *mons,
     size_t count);
 void rs_win_session_set_host_clipboard_utf8(rs_win_session_t *sess, const char *utf8, size_t len);
+void rs_win_session_clear_host_clipboard(rs_win_session_t *sess);
 bool rs_win_session_take_guest_clipboard_utf8(rs_win_session_t *sess, char **out_utf8, size_t *out_len);
 void rs_win_session_free_buf(rs_win_session_t *sess, void *ptr);
 

@@ -85,6 +85,13 @@ static proven_err_t rs_scard_send_wire(rs_spice_channel_t *ch, const uint8_t *bu
         proven_net_deadline_in(3000u));
 }
 
+static bool rs_scard_is_ctx_dead(LONG rc) {
+    DWORD d = (DWORD)rc;
+    return d == 0x8010001Du || /* SCARD_E_NO_SERVICE */
+           d == 0x8010001Eu || /* SCARD_E_SERVICE_STOPPED */
+           d == 0x80100003u;   /* SCARD_E_INVALID_HANDLE */
+}
+
 static void rs_close_slot_card(rs_win_scard_ctx_t *ctx, size_t slot) {
     if (ctx->card_open[slot]) {
         if (ctx->Disconnect != nullptr) {
@@ -94,6 +101,17 @@ static void rs_close_slot_card(rs_win_scard_ctx_t *ctx, size_t slot) {
         ctx->cards[slot] = 0u;
         ctx->protos[slot] = 0u;
     }
+}
+
+static void rs_scard_reset_context(rs_win_scard_ctx_t *ctx) {
+    for (size_t i = 0u; i < RS_SCARD_MAX_READERS; ++i) {
+        rs_close_slot_card(ctx, i);
+    }
+    if (ctx->has_hctx && ctx->ReleaseContext != nullptr) {
+        (void)ctx->ReleaseContext(ctx->hctx);
+    }
+    ctx->has_hctx = false;
+    ctx->hctx = 0u;
 }
 
 static void rs_try_connect_card(rs_win_scard_ctx_t *ctx, size_t slot) {
@@ -176,16 +194,16 @@ void rs_win_scard_destroy(rs_win_scard_ctx_t *ctx) {
     free(ctx);
 }
 
-void rs_win_scard_sync_readers(
+proven_err_t rs_win_scard_sync_readers(
     rs_win_scard_ctx_t *ctx,
     rs_spice_channel_t *ch,
     uint32_t *out_reader_count) {
-    if (ctx == nullptr || ch == nullptr) return;
+    if (ctx == nullptr || ch == nullptr) return PROVEN_ERR_INVALID_ARG;
 
     if (!ctx->has_hctx) {
         if (ctx->EstablishContext(RS_PCSC_SCOPE_USER, nullptr, nullptr, &ctx->hctx) != RS_PCSC_S_SUCCESS) {
             if (out_reader_count != nullptr) *out_reader_count = 0u;
-            return;
+            return PROVEN_OK;
         }
         ctx->has_hctx = true;
     }
@@ -193,6 +211,12 @@ void rs_win_scard_sync_readers(
     char *multi_sz = nullptr;
     DWORD cch = RS_PCSC_AUTOALLOCATE;
     LONG rc = ctx->ListReadersA(ctx->hctx, nullptr, (char *)(void *)&multi_sz, &cch);
+    if (rs_scard_is_ctx_dead(rc)) {
+        if (multi_sz != nullptr) (void)ctx->FreeMemory(ctx->hctx, multi_sz);
+        rs_scard_reset_context(ctx);
+        if (out_reader_count != nullptr) *out_reader_count = 0u;
+        return PROVEN_OK;
+    }
 
     const char *present_names[RS_SCARD_MAX_READERS] = { 0 };
     size_t present_n = 0u;
@@ -204,12 +228,16 @@ void rs_win_scard_sync_readers(
         }
     }
 
+    proven_err_t tx_err = PROVEN_OK;
+
     /* 1. Remove readers that disappeared */
-    for (size_t i = 0u; i < RS_SCARD_MAX_READERS; ++i) {
+    for (size_t i = 0u; i < RS_SCARD_MAX_READERS && proven_is_ok(tx_err); ++i) {
         if (!ctx->core.readers[i].in_use) continue;
         bool still_there = false;
         for (size_t j = 0u; j < present_n; ++j) {
-            if (strcmp(ctx->core.readers[i].name, present_names[j]) == 0) {
+            char norm[RS_SCARD_READER_CAP];
+            snprintf(norm, sizeof(norm), "%s", present_names[j]);
+            if (strcmp(ctx->core.readers[i].name, norm) == 0) {
                 still_there = true;
                 break;
             }
@@ -221,7 +249,7 @@ void rs_win_scard_sync_readers(
                 size_t mlen = 0u;
                 if (proven_is_ok(rs_vsc_encode_reader_remove(
                         ctx->core.readers[i].reader_id, msg, sizeof(msg), &mlen))) {
-                    (void)rs_scard_send_wire(ch, msg, mlen);
+                    tx_err = rs_scard_send_wire(ch, msg, mlen);
                 }
             }
             rs_scard_remove_slot(&ctx->core, i);
@@ -229,15 +257,17 @@ void rs_win_scard_sync_readers(
     }
 
     /* 2. Add newly discovered readers */
-    for (size_t j = 0u; j < present_n; ++j) {
+    for (size_t j = 0u; j < present_n && proven_is_ok(tx_err); ++j) {
         if (rs_scard_find_by_name(&ctx->core, present_names[j]) < 0) {
             size_t slot = 0u;
             if (proven_is_ok(rs_scard_register_pending(&ctx->core, present_names[j], &slot))) {
                 uint8_t msg[RS_VSC_HDR_BYTES + RS_SCARD_READER_CAP];
                 size_t mlen = 0u;
                 if (proven_is_ok(rs_vsc_encode_reader_add(present_names[j], msg, sizeof(msg), &mlen))) {
-                    (void)rs_scard_send_wire(ch, msg, mlen);
-                    rs_win_log_appendf_utf8("INFO", "[Smartcard] Reader added: %s", present_names[j]);
+                    tx_err = rs_scard_send_wire(ch, msg, mlen);
+                    if (proven_is_ok(tx_err)) {
+                        rs_win_log_appendf_utf8("INFO", "[Smartcard] Reader added: %s", present_names[j]);
+                    }
                 }
             }
         }
@@ -246,6 +276,9 @@ void rs_win_scard_sync_readers(
     if (multi_sz != nullptr) {
         (void)ctx->FreeMemory(ctx->hctx, multi_sz);
         multi_sz = nullptr;
+    }
+    if (!proven_is_ok(tx_err)) {
+        return tx_err;
     }
 
     /* 3. Poll card ATR state on active slots */
@@ -261,35 +294,43 @@ void rs_win_scard_sync_readers(
         ++scnt;
     }
 
-    if (scnt > 0u && ctx->GetStatusChangeA(ctx->hctx, 0u, states, scnt) == RS_PCSC_S_SUCCESS) {
-        for (DWORD k = 0u; k < scnt; ++k) {
-            size_t slot = state_slots[k];
-            bool now_present = ((states[k].dwEventState & RS_PCSC_STATE_PRESENT) != 0u);
-            bool was_present = ctx->core.readers[slot].card_present;
-            if (now_present && (!was_present || states[k].cbAtr != ctx->core.readers[slot].atr_len ||
-                (states[k].cbAtr > 0u && memcmp(states[k].rgbAtr, ctx->core.readers[slot].atr, states[k].cbAtr) != 0))) {
-                size_t alen = (states[k].cbAtr <= 36u) ? (size_t)states[k].cbAtr : 36u;
-                rs_scard_set_card(&ctx->core, slot, true, states[k].rgbAtr, alen);
-                rs_try_connect_card(ctx, slot);
-                if (ctx->core.readers[slot].bound && alen > 0u) {
-                    uint8_t msg[RS_VSC_HDR_BYTES + RS_SCARD_ATR_MAX_BYTES];
-                    size_t mlen = 0u;
-                    if (proven_is_ok(rs_vsc_encode_atr(
-                            ctx->core.readers[slot].reader_id,
-                            (proven_mem_view_t){ .ptr = ctx->core.readers[slot].atr, .size = alen },
-                            msg, sizeof(msg), &mlen))) {
-                        (void)rs_scard_send_wire(ch, msg, mlen);
+    if (scnt > 0u) {
+        LONG gs_rc = ctx->GetStatusChangeA(ctx->hctx, 0u, states, scnt);
+        if (rs_scard_is_ctx_dead(gs_rc)) {
+            rs_scard_reset_context(ctx);
+            if (out_reader_count != nullptr) *out_reader_count = 0u;
+            return PROVEN_OK;
+        }
+        if (gs_rc == RS_PCSC_S_SUCCESS) {
+            for (DWORD k = 0u; k < scnt && proven_is_ok(tx_err); ++k) {
+                size_t slot = state_slots[k];
+                bool now_present = ((states[k].dwEventState & RS_PCSC_STATE_PRESENT) != 0u);
+                bool was_present = ctx->core.readers[slot].card_present;
+                if (now_present && (!was_present || states[k].cbAtr != ctx->core.readers[slot].atr_len ||
+                    (states[k].cbAtr > 0u && memcmp(states[k].rgbAtr, ctx->core.readers[slot].atr, states[k].cbAtr) != 0))) {
+                    size_t alen = (states[k].cbAtr <= 36u) ? (size_t)states[k].cbAtr : 36u;
+                    rs_scard_set_card(&ctx->core, slot, true, states[k].rgbAtr, alen);
+                    rs_try_connect_card(ctx, slot);
+                    if (ctx->core.readers[slot].bound && alen > 0u) {
+                        uint8_t msg[RS_VSC_HDR_BYTES + RS_SCARD_ATR_MAX_BYTES];
+                        size_t mlen = 0u;
+                        if (proven_is_ok(rs_vsc_encode_atr(
+                                ctx->core.readers[slot].reader_id,
+                                (proven_mem_view_t){ .ptr = ctx->core.readers[slot].atr, .size = alen },
+                                msg, sizeof(msg), &mlen))) {
+                            tx_err = rs_scard_send_wire(ch, msg, mlen);
+                        }
                     }
-                }
-            } else if (!now_present && was_present) {
-                rs_close_slot_card(ctx, slot);
-                rs_scard_set_card(&ctx->core, slot, false, nullptr, 0u);
-                if (ctx->core.readers[slot].bound) {
-                    uint8_t msg[RS_VSC_HDR_BYTES];
-                    size_t mlen = 0u;
-                    if (proven_is_ok(rs_vsc_encode_card_remove(
-                            ctx->core.readers[slot].reader_id, msg, sizeof(msg), &mlen))) {
-                        (void)rs_scard_send_wire(ch, msg, mlen);
+                } else if (!now_present && was_present) {
+                    rs_close_slot_card(ctx, slot);
+                    rs_scard_set_card(&ctx->core, slot, false, nullptr, 0u);
+                    if (ctx->core.readers[slot].bound) {
+                        uint8_t msg[RS_VSC_HDR_BYTES];
+                        size_t mlen = 0u;
+                        if (proven_is_ok(rs_vsc_encode_card_remove(
+                                ctx->core.readers[slot].reader_id, msg, sizeof(msg), &mlen))) {
+                            tx_err = rs_scard_send_wire(ch, msg, mlen);
+                        }
                     }
                 }
             }
@@ -303,6 +344,7 @@ void rs_win_scard_sync_readers(
         }
         *out_reader_count = cnt;
     }
+    return tx_err;
 }
 
 proven_err_t rs_win_scard_handle_msg(
@@ -318,19 +360,29 @@ proven_err_t rs_win_scard_handle_msg(
     switch (type) {
     case RS_VSC_INIT: {
         /* Echo VSC_INIT caps ack back if server sent Init */
-        uint8_t out[RS_VSC_HDR_BYTES + 12u];
-        size_t olen = 0u;
-        if (proven_is_ok(rs_vsc_encode(
-                RS_VSC_INIT, RS_VSC_UNDEFINED_READER_ID, payload, out, sizeof(out), &olen))) {
-            (void)rs_scard_send_wire(ch, out, olen);
+        uint8_t stack_out[RS_VSC_HDR_BYTES + 256u];
+        uint8_t *out = stack_out;
+        size_t cap = sizeof(stack_out);
+        if (payload.size > 256u) {
+            cap = RS_VSC_HDR_BYTES + payload.size;
+            out = (uint8_t *)malloc(cap);
+            if (out == nullptr) return PROVEN_ERR_NOMEM;
         }
-        break;
+        size_t olen = 0u;
+        proven_err_t werr = rs_vsc_encode(
+            RS_VSC_INIT, RS_VSC_UNDEFINED_READER_ID, payload, out, cap, &olen);
+        if (proven_is_ok(werr)) {
+            werr = rs_scard_send_wire(ch, out, olen);
+        }
+        if (out != stack_out) free(out);
+        return werr;
     }
     case RS_VSC_ERROR: {
         uint32_t code = (payload.size >= 4u) ? rs_get_u32_le(payload.ptr) : RS_VSC_ERR_GENERAL;
-        size_t bound_slot = 0u;
+        size_t bound_slot = SIZE_MAX;
         if (proven_is_ok(rs_scard_on_vsc_error(&ctx->core, rid, code, &bound_slot))) {
-            if (ctx->core.readers[bound_slot].bound &&
+            if (bound_slot < RS_SCARD_MAX_READERS &&
+                ctx->core.readers[bound_slot].bound &&
                 ctx->core.readers[bound_slot].card_present &&
                 ctx->core.readers[bound_slot].atr_len > 0u) {
                 uint8_t msg[RS_VSC_HDR_BYTES + RS_SCARD_ATR_MAX_BYTES];
@@ -342,7 +394,7 @@ proven_err_t rs_win_scard_handle_msg(
                             .size = ctx->core.readers[bound_slot].atr_len
                         },
                         msg, sizeof(msg), &mlen))) {
-                    (void)rs_scard_send_wire(ch, msg, mlen);
+                    return rs_scard_send_wire(ch, msg, mlen);
                 }
             }
         }
@@ -378,6 +430,24 @@ proven_err_t rs_win_scard_handle_msg(
             ctx->cards[slot], &pci,
             payload.ptr, (DWORD)payload.size,
             nullptr, rsp_buf + RS_VSC_HDR_BYTES, &rlen);
+        if ((DWORD)rc == 0x80100068u) { /* SCARD_W_RESET_CARD */
+            rs_close_slot_card(ctx, (size_t)slot);
+            rs_try_connect_card(ctx, (size_t)slot);
+            if (ctx->card_open[slot]) {
+                pci.dwProtocol = (ctx->protos[slot] == RS_PCSC_PROTO_T1)
+                    ? RS_PCSC_PROTO_T1 : RS_PCSC_PROTO_T0;
+                rlen = RS_VSC_MAX_PAYLOAD;
+                rc = ctx->Transmit(
+                    ctx->cards[slot], &pci,
+                    payload.ptr, (DWORD)payload.size,
+                    nullptr, rsp_buf + RS_VSC_HDR_BYTES, &rlen);
+            }
+        }
+        if ((DWORD)rc == 0x80100069u) { /* SCARD_W_REMOVED_CARD */
+            rs_close_slot_card(ctx, (size_t)slot);
+        } else if (rs_scard_is_ctx_dead(rc)) {
+            rs_scard_reset_context(ctx);
+        }
         proven_err_t werr = PROVEN_OK;
         if (rc == RS_PCSC_S_SUCCESS) {
             size_t mlen = 0u;

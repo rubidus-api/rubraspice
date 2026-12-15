@@ -55,15 +55,11 @@ proven_err_t rs_usb_parser_feed(
             pos += take;
             if (p->hdr_have < hdr_bytes) break;
 
-            if (p->use_64bit_ids) {
-                p->cur_id = rs_get_u64_le(p->hdr + 0u);
-                p->cur_type = rs_get_u32_le(p->hdr + 8u);
-                p->expected_len = rs_get_u32_le(p->hdr + 12u);
-            } else {
-                p->cur_type = rs_get_u32_le(p->hdr + 0u);
-                p->expected_len = rs_get_u32_le(p->hdr + 4u);
-                p->cur_id = (uint64_t)rs_get_u32_le(p->hdr + 8u);
-            }
+            p->cur_type = rs_get_u32_le(p->hdr + 0u);
+            p->expected_len = rs_get_u32_le(p->hdr + 4u);
+            p->cur_id = p->use_64bit_ids
+                ? rs_get_u64_le(p->hdr + 8u)
+                : (uint64_t)rs_get_u32_le(p->hdr + 8u);
             p->payload_have = 0u;
 
             if (p->expected_len > RS_USB_MAX_PKT_BYTES) {
@@ -79,7 +75,10 @@ proven_err_t rs_usb_parser_feed(
                 continue;
             }
             if ((size_t)p->expected_len > p->payload_cap) {
-                if (p->alloc.alloc_fn == nullptr) return PROVEN_ERR_INVALID_ARG;
+                if (p->alloc.alloc_fn == nullptr) {
+                    rs_usb_parser_reset(p);
+                    return PROVEN_ERR_INVALID_ARG;
+                }
                 size_t new_cap = (size_t)p->expected_len;
                 if (new_cap < 4096u) new_cap = 4096u;
                 proven_result_mem_mut_t mem = p->alloc.alloc_fn(p->alloc.ctx, new_cap, 16u);
@@ -137,13 +136,11 @@ proven_err_t rs_usb_encode_packet(
     size_t total = hdr_bytes + body_len;
     if (cap < total) return PROVEN_ERR_OUT_OF_BOUNDS;
 
+    rs_put_u32_le(out + 0u, type);
+    rs_put_u32_le(out + 4u, (uint32_t)body_len);
     if (use_64bit_ids) {
-        rs_put_u64_le(out + 0u, id);
-        rs_put_u32_le(out + 8u, type);
-        rs_put_u32_le(out + 12u, (uint32_t)body_len);
+        rs_put_u64_le(out + 8u, id);
     } else {
-        rs_put_u32_le(out + 0u, type);
-        rs_put_u32_le(out + 4u, (uint32_t)body_len);
         rs_put_u32_le(out + 8u, (uint32_t)id);
     }
     if (type_hdr.size > 0u) memcpy(out + hdr_bytes, type_hdr.ptr, type_hdr.size);
@@ -227,6 +224,8 @@ proven_err_t rs_usb_parse_config_desc(
     rs_usb_ep_info_init(out_eps);
     out_eps->type[0] = RS_USB_EP_TYPE_CONTROL;
     out_eps->max_packet_size[0] = 64u;
+    out_eps->type[16] = RS_USB_EP_TYPE_CONTROL;
+    out_eps->max_packet_size[16] = 64u;
 
     if (cfg_desc.size == 0u || cfg_desc.ptr == nullptr) return PROVEN_ERR_INVALID_FORMAT;
 
@@ -260,11 +259,16 @@ proven_err_t rs_usb_parse_config_desc(
                 out_eps->interval[slot] = cfg_desc.ptr[pos + 6u];
                 out_eps->interface_num[slot] = cur_iface;
                 uint16_t raw_mps = rs_get_u16_le(cfg_desc.ptr + pos + 4u);
-                out_eps->max_packet_size[slot] = (uint16_t)(raw_mps & 0x07ffu);
+                uint32_t mps_base = (uint32_t)(raw_mps & 0x07ffu);
+                uint32_t mult = 1u + (uint32_t)((raw_mps >> 11) & 0x03u);
+                uint32_t eff = mps_base * mult;
+                if (eff > 65535u) eff = 65535u;
+                out_eps->max_packet_size[slot] = (uint16_t)eff;
             }
         }
         pos += blen;
     }
+    if (pos != cfg_desc.size) return PROVEN_ERR_INVALID_FORMAT;
     return PROVEN_OK;
 }
 

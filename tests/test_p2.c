@@ -143,7 +143,7 @@ static int test_draw_copy_bitmap_cache_and_clip(void) {
     msg[20] = RS_SPICE_CLIP_RECTS;
     uint32_t clip_off = 61u;
     uint32_t img_off = 61u + 20u; /* 1 rect = 4 + 16 = 20 bytes */
-    uint32_t pix_off = img_off + 18u + 14u + 4u + 4u; /* img_desc(18)+bmp(14)+pal(4)+data_off(4) = 40 */
+    uint32_t pix_off = img_off + 18u + 14u + 4u; /* img_desc(18)+bmp(14)+pal_off(4); pixels inline */
     rs_put_u32_le(msg + 21, clip_off);
     rs_put_u32_le(msg + 25, img_off);
     put_rect(msg + 29, 0, 0, 2, 2);
@@ -160,7 +160,7 @@ static int test_draw_copy_bitmap_cache_and_clip(void) {
     rs_put_u32_le(msg + img_off + 10, 2u);
     rs_put_u32_le(msg + img_off + 14, 2u);
 
-    /* SpiceBitmap: 24BIT, bottom-up (flags=0), 2x2, stride=8 (padded), pal=0, data_off=pix_off */
+    /* SpiceBitmap: 24BIT, bottom-up (flags=0), 2x2, stride=8 (padded), pal=0, inline pixels */
     size_t boff = img_off + 18u;
     msg[boff + 0] = RS_SPICE_BITMAP_FMT_24BIT;
     msg[boff + 1] = 0u; /* bottom-up */
@@ -168,7 +168,6 @@ static int test_draw_copy_bitmap_cache_and_clip(void) {
     rs_put_u32_le(msg + boff + 6, 2u);
     rs_put_u32_le(msg + boff + 10, 8u);
     rs_put_u32_le(msg + boff + 14, 0u);
-    rs_put_u32_le(msg + boff + 18, pix_off);
 
     /* Bottom row (dst y=1): pixel (0,1)=blue, pixel (1,1)=green (0x00, 0xff, 0x00) */
     msg[pix_off + 0] = 0xffu; msg[pix_off + 1] = 0x00u; msg[pix_off + 2] = 0x00u;
@@ -212,6 +211,63 @@ static int test_draw_copy_bitmap_cache_and_clip(void) {
     P2_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
         (proven_mem_view_t){ .ptr = msg2, .size = 57u + 18u }) == PROVEN_ERR_NOT_FOUND);
+
+    /* Regression: exact 97-byte DISPLAY_DRAW_COPY with 1x1 32-bit inline BITMAP (no data_off) */
+    uint8_t msg_97[97];
+    memset(msg_97, 0, sizeof(msg_97));
+    rs_put_u32_le(msg_97 + 0, 0u);
+    put_rect(msg_97 + 4, 0, 0, 1, 1);
+    msg_97[20] = RS_SPICE_CLIP_NONE;
+    rs_put_u32_le(msg_97 + 21, 57u);
+    put_rect(msg_97 + 25, 0, 0, 1, 1);
+    rs_put_u16_le(msg_97 + 41, RS_SPICE_ROPD_OP_PUT);
+    rs_put_u64_le(msg_97 + 57, 101u);
+    msg_97[57 + 8] = RS_SPICE_IMAGE_TYPE_BITMAP;
+    rs_put_u32_le(msg_97 + 57 + 10, 1u);
+    rs_put_u32_le(msg_97 + 57 + 14, 1u);
+    msg_97[75 + 0] = RS_SPICE_BITMAP_FMT_32BIT;
+    msg_97[75 + 1] = RS_SPICE_BITMAP_FLAG_TOP_DOWN;
+    rs_put_u32_le(msg_97 + 75 + 2, 1u);
+    rs_put_u32_le(msg_97 + 75 + 6, 1u);
+    rs_put_u32_le(msg_97 + 75 + 10, 4u);
+    rs_put_u32_le(msg_97 + 75 + 14, 0u); /* pal_off = 0 */
+    rs_put_u32_le(msg_97 + 93, 0x00112233u); /* inline pixel */
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = msg_97, .size = sizeof(msg_97) }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 0u) == 0xff112233u);
+
+    /* Regression: 2x1 8BIT inline BITMAP with SpicePalette placed after inline pixels */
+    uint8_t msg_pal[117];
+    memset(msg_pal, 0, sizeof(msg_pal));
+    rs_put_u32_le(msg_pal + 0, 0u);
+    put_rect(msg_pal + 4, 0, 1, 1, 3);
+    msg_pal[20] = RS_SPICE_CLIP_NONE;
+    rs_put_u32_le(msg_pal + 21, 57u);
+    put_rect(msg_pal + 25, 0, 0, 1, 2);
+    rs_put_u16_le(msg_pal + 41, RS_SPICE_ROPD_OP_PUT);
+    rs_put_u64_le(msg_pal + 57, 102u);
+    msg_pal[57 + 8] = RS_SPICE_IMAGE_TYPE_BITMAP;
+    rs_put_u32_le(msg_pal + 57 + 10, 2u);
+    rs_put_u32_le(msg_pal + 57 + 14, 1u);
+    msg_pal[75 + 0] = RS_SPICE_BITMAP_FMT_8BIT;
+    msg_pal[75 + 1] = RS_SPICE_BITMAP_FLAG_TOP_DOWN;
+    rs_put_u32_le(msg_pal + 75 + 2, 2u);
+    rs_put_u32_le(msg_pal + 75 + 6, 1u);
+    rs_put_u32_le(msg_pal + 75 + 10, 2u);
+    rs_put_u32_le(msg_pal + 75 + 14, 95u); /* pal_off after 2 inline pixels */
+    msg_pal[93] = 1u;
+    msg_pal[94] = 2u;
+    rs_put_u64_le(msg_pal + 95 + 0, 0x1234u); /* palette.unique */
+    rs_put_u16_le(msg_pal + 95 + 8, 3u);      /* palette.num_ents */
+    rs_put_u32_le(msg_pal + 95 + 10, 0x00000000u);
+    rs_put_u32_le(msg_pal + 95 + 14, 0x00aabbccu);
+    rs_put_u32_le(msg_pal + 95 + 18, 0x00112233u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = msg_pal, .size = sizeof(msg_pal) }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 4u) == 0xffaabbccu);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 8u) == 0xff112233u);
 
     rs_display_destroy(&st);
     return 0;
@@ -303,13 +359,14 @@ static int test_lz_lz4_and_quic_bounds(void) {
         alloc.free_fn(alloc.ctx, big);
     }
 
-    /* Synthetic LZ4 2x1 top-down (8 bytes uncompressed: 2 literal pixels via 1 block) */
-    uint8_t lz4_payload[1 + 4 + 1 + 8] = {
-        1u, /* top_down */
-        0u, 0u, 0u, 9u, /* block_size = 9 BE */
-        0x80u, /* 8 literal bytes, no match */
-        0x01u, 0x02u, 0x03u, 0xffu,
-        0x04u, 0x05u, 0x06u, 0xffu,
+    /* Synthetic SPICE v2 LZ4 2x1 top-down (top_down(1) + FMT_32BIT(1) + blk_sz(4 BE) + block) */
+    uint8_t lz4_payload[1 + 1 + 4 + 1 + 8] = {
+        1u,                        /* top_down */
+        RS_SPICE_BITMAP_FMT_32BIT, /* format */
+        0u, 0u, 0u, 9u,            /* block_size = 9 BE */
+        0x80u,                     /* 8 literal bytes, no match */
+        0x01u, 0x02u, 0x03u, 0x12u,
+        0x04u, 0x05u, 0x06u, 0x34u,
     };
     uint8_t out_lz4[8] = { 0 };
     P2_ASSERT(rs_decode_lz4(
@@ -319,22 +376,22 @@ static int test_lz_lz4_and_quic_bounds(void) {
     P2_ASSERT(rs_get_u32_le(out_lz4 + 0) == 0xff030201u);
     P2_ASSERT(rs_get_u32_le(out_lz4 + 4) == 0xff060504u);
 
-    /* Malformed QUIC header and all-zero QUIC bitstream rejected cleanly (no UB shift) */
+    /* Malformed QUIC header and truncated QUIC stream rejected cleanly */
     uint8_t bad_quic[24] = { 'B', 'A', 'D', '!' };
     P2_ASSERT(rs_decode_quic(
         alloc,
         (proven_mem_view_t){ .ptr = bad_quic, .size = sizeof(bad_quic) },
         2u, 1u, out_lz4, sizeof(out_lz4)) == PROVEN_ERR_INVALID_FORMAT);
 
-    uint8_t zero_quic[32] = { 0 };
-    rs_put_u32_le(zero_quic + 0, 0x43495551u); /* "QUIC" */
-    rs_put_u32_le(zero_quic + 4, 0u);
-    rs_put_u32_le(zero_quic + 8, 4u);          /* RGB32 */
-    rs_put_u32_le(zero_quic + 12, 2u);
-    rs_put_u32_le(zero_quic + 16, 1u);
+    uint8_t trunc_quic[20] = { 0 };
+    rs_put_u32_le(trunc_quic + 0, 0x43495551u); /* "QUIC" */
+    rs_put_u32_le(trunc_quic + 4, 0u);
+    rs_put_u32_le(trunc_quic + 8, 4u);          /* RGB32 */
+    rs_put_u32_le(trunc_quic + 12, 2u);
+    rs_put_u32_le(trunc_quic + 16, 1u);
     P2_ASSERT(rs_decode_quic(
         alloc,
-        (proven_mem_view_t){ .ptr = zero_quic, .size = sizeof(zero_quic) },
+        (proven_mem_view_t){ .ptr = trunc_quic, .size = sizeof(trunc_quic) },
         2u, 1u, out_lz4, sizeof(out_lz4)) == PROVEN_ERR_INVALID_FORMAT);
 
     return 0;
@@ -411,7 +468,7 @@ static int test_display_mode_msg_list_transparent_and_lz_rgba(void) {
     P2_ASSERT(prim != nullptr && rs_get_u32_le(prim->pixels) == 0xff102030u);
 
     /* 4. DRAW_TRANSPARENT: 2x1 bitmap [0x00ff00ff (colorkey), 0x00abcdef (opaque)] */
-    uint8_t tmsg[20 + 1 + 28 + 18 + 22 + 8];
+    uint8_t tmsg[20 + 1 + 28 + 18 + 18 + 8];
     memset(tmsg, 0, sizeof(tmsg));
     rs_put_u32_le(tmsg + 0, 0u);
     put_rect(tmsg + 4, 0, 0, 1, 2);
@@ -430,7 +487,7 @@ static int test_display_mode_msg_list_transparent_and_lz_rgba(void) {
     rs_put_u32_le(tmsg + tbmp + 2u, 2u);
     rs_put_u32_le(tmsg + tbmp + 6u, 1u);
     rs_put_u32_le(tmsg + tbmp + 10u, 8u);
-    uint32_t tpix = tbmp + 22u;
+    uint32_t tpix = tbmp + 18u;
     rs_put_u32_le(tmsg + tpix + 0u, 0x00ff00ffu); /* skipped -> stays 0xff102030 */
     rs_put_u32_le(tmsg + tpix + 4u, 0x00abcdefu); /* copied -> becomes 0xffabcdef */
     P2_ASSERT(rs_display_handle_msg(
@@ -470,11 +527,1059 @@ static int test_display_mode_msg_list_transparent_and_lz_rgba(void) {
     return 0;
 }
 
+static proven_err_t p2_mock_video_gradient(
+    void *ctx,
+    uint32_t stream_id,
+    uint32_t codec_type,
+    proven_mem_view_t frame_bytes,
+    uint32_t width,
+    uint32_t height,
+    uint8_t *out_bgra,
+    size_t out_size) {
+    (void)ctx;
+    (void)stream_id;
+    if (codec_type != RS_SPICE_VIDEO_CODEC_H264 || frame_bytes.size < 1u) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+    if (out_size < (size_t)width * (size_t)height * 4u) {
+        return PROVEN_ERR_OUT_OF_BOUNDS;
+    }
+    for (uint32_t y = 0u; y < height; ++y) {
+        for (uint32_t x = 0u; x < width; ++x) {
+            uint8_t *px = out_bgra + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+            px[0] = (uint8_t)(x + 1u);
+            px[1] = (uint8_t)(y + 1u);
+            px[2] = 0x55u;
+            px[3] = 0xffu;
+        }
+    }
+    return PROVEN_OK;
+}
+
+static int test_stream_v2_create_clip_and_crop(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    rs_display_state_t st;
+    rs_display_init(&st, alloc, 1024u * 1024u);
+    st.decode_video_fn = p2_mock_video_gradient;
+
+    uint8_t sc[20];
+    rs_put_u32_le(sc + 0, 0u);
+    rs_put_u32_le(sc + 4, 4u);
+    rs_put_u32_le(sc + 8, 4u);
+    rs_put_u32_le(sc + 12, RS_SPICE_SURFACE_FMT_32_xRGB);
+    rs_put_u32_le(sc + 16, RS_SPICE_SURFACE_FLAG_PRIMARY);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+        (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) }) == PROVEN_OK);
+
+    /* SPICE v2 51-byte STREAM_CREATE (stream 4x4, src 2x2 -> dest [0,0,4,4), CLIP_NONE) */
+    uint8_t stc[51];
+    memset(stc, 0, sizeof(stc));
+    rs_put_u32_le(stc + 0, 0u);
+    rs_put_u32_le(stc + 4, 7u); /* id */
+    stc[8] = 1u;                 /* flags = TOP_DOWN */
+    stc[9] = RS_SPICE_VIDEO_CODEC_H264;
+    rs_put_u32_le(stc + 18, 4u); /* stream_w */
+    rs_put_u32_le(stc + 22, 4u); /* stream_h */
+    rs_put_u32_le(stc + 26, 2u); /* src_w (macroblock crop check) */
+    rs_put_u32_le(stc + 30, 2u); /* src_h */
+    put_rect(stc + 34, 0, 0, 4, 4);
+    stc[50] = RS_SPICE_CLIP_NONE;
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
+        (proven_mem_view_t){ .ptr = stc, .size = sizeof(stc) }) == PROVEN_OK);
+
+    /* STREAM_CLIP: restrict id=7 to clip rect [1,1,3,3) */
+    uint8_t sclip[29];
+    memset(sclip, 0, sizeof(sclip));
+    rs_put_u32_le(sclip + 0, 7u);
+    sclip[4] = RS_SPICE_CLIP_RECTS;
+    rs_put_u32_le(sclip + 5, 9u);
+    rs_put_u32_le(sclip + 9, 1u);
+    put_rect(sclip + 13, 1, 1, 3, 3);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_STREAM_CLIP,
+        (proven_mem_view_t){ .ptr = sclip, .size = sizeof(sclip) }) == PROVEN_OK);
+
+    /* STREAM_DATA (12-byte hdr + 1-byte dummy frame) */
+    uint8_t sdata[13] = { 0 };
+    rs_put_u32_le(sdata + 0, 7u);
+    rs_put_u32_le(sdata + 8, 1u);
+    sdata[12] = 0x01u;
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_STREAM_DATA,
+        (proven_mem_view_t){ .ptr = sdata, .size = sizeof(sdata) }) == PROVEN_OK);
+    P2_ASSERT(st.stats.stream_frames == 1u);
+
+    const rs_surface_t *prim = rs_display_primary(&st);
+    P2_ASSERT(prim != nullptr);
+    /* (0,0) outside clip [1,1,3,3) must stay 0; (2,2) inside clip uses cropped src (1,1) -> R=0x55,G=2,B=2 */
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 0u) == 0u);
+    uint32_t c22 = rs_get_u32_le(prim->pixels + (2u * 4u + 2u) * 4u);
+    P2_ASSERT((c22 & 0xffu) == 2u && ((c22 >> 8) & 0xffu) == 2u && ((c22 >> 16) & 0xffu) == 0x55u);
+
+    rs_display_destroy(&st);
+    return 0;
+}
+
+static int test_codec_v2_lz_glz_lz4_and_alpha(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+
+    /* C-04: Multi-block LZ4 with cross-block match, 16BIT / 24BIT / RGBA, and bottom-up flip */
+    /* 4x2 FMT_16BIT (16 bytes raw = 8 bytes blk0 + 8 bytes blk1 copied from blk0 at offset=8) */
+    uint8_t lz4_multi16[] = {
+        0u,                        /* top_down = 0 */
+        RS_SPICE_BITMAP_FMT_16BIT, /* format */
+        0u, 0u, 0u, 9u,            /* block 0 size */
+        0x80u,                     /* 8 literal bytes (4 pixels: red, green, blue, white) */
+        0x00u, 0x7cu,              /* x1r5g5b5 LE: r=31, g=0, b=0 */
+        0xe0u, 0x03u,              /* g=31 */
+        0x1fu, 0x00u,              /* b=31 */
+        0xffu, 0x7fu,              /* white */
+        0u, 0u, 0u, 4u,            /* block 1 size */
+        0x04u,                     /* 0 literals, match len = 4 + 4 = 8 bytes */
+        0x08u, 0x00u,              /* offset = 8 (crosses back into block 0) */
+        0x00u,                     /* final token: 0 literals -> end of block */
+    };
+    /* Wait: final byte 0x00 emits 0 literals + stops because ip == src_len (blk_sz=4)! */
+    uint8_t out_16[4u * 2u * 4u] = { 0 };
+    P2_ASSERT(rs_decode_lz4(
+        alloc,
+        (proven_mem_view_t){ .ptr = lz4_multi16, .size = sizeof(lz4_multi16) },
+        4u, 2u, out_16, sizeof(out_16)) == PROVEN_OK);
+    /* top_down = 0 so row 1 decoded from blk1 becomes top row 0 */
+    P2_ASSERT(rs_get_u32_le(out_16 + 0) == 0xffff0000u);
+    P2_ASSERT(rs_get_u32_le(out_16 + 4) == 0xff00ff00u);
+    P2_ASSERT(rs_get_u32_le(out_16 + 8) == 0xff0000ffu);
+    P2_ASSERT(rs_get_u32_le(out_16 + 12) == 0xffffffffu);
+    P2_ASSERT(rs_get_u32_le(out_16 + 16) == 0xffff0000u);
+
+    /* C-04: FMT_24BIT and FMT_RGBA */
+    uint8_t lz4_24[] = {
+        1u, RS_SPICE_BITMAP_FMT_24BIT,
+        0u, 0u, 0u, 7u,
+        0x60u, 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u,
+    };
+    uint8_t out_24[8] = { 0 };
+    P2_ASSERT(rs_decode_lz4(
+        alloc, (proven_mem_view_t){ .ptr = lz4_24, .size = sizeof(lz4_24) },
+        2u, 1u, out_24, sizeof(out_24)) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(out_24 + 0) == 0xff332211u);
+    P2_ASSERT(rs_get_u32_le(out_24 + 4) == 0xff665544u);
+
+    uint8_t lz4_rgba[] = {
+        1u, RS_SPICE_BITMAP_FMT_RGBA,
+        0u, 0u, 0u, 9u,
+        0x80u, 0x10u, 0x20u, 0x30u, 0x40u, 0x50u, 0x60u, 0x70u, 0x80u,
+    };
+    uint8_t out_rgba_lz4[8] = { 0 };
+    P2_ASSERT(rs_decode_lz4(
+        alloc, (proven_mem_view_t){ .ptr = lz4_rgba, .size = sizeof(lz4_rgba) },
+        2u, 1u, out_rgba_lz4, sizeof(out_rgba_lz4)) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(out_rgba_lz4 + 0) == 0x40302010u);
+    P2_ASSERT(rs_get_u32_le(out_rgba_lz4 + 4) == 0x80706050u);
+
+    uint8_t lz4_bad_fmt[] = { 1u, RS_SPICE_BITMAP_FMT_8BIT, 0u, 0u, 0u, 1u, 0x00u };
+    P2_ASSERT(rs_decode_lz4(
+        alloc, (proven_mem_view_t){ .ptr = lz4_bad_fmt, .size = sizeof(lz4_bad_fmt) },
+        1u, 1u, out_rgba_lz4, 4u) == PROVEN_ERR_UNSUPPORTED);
+
+    /* C-05: rs_decode_lz_alpha requires 28-byte "  ZL" header */
+    uint8_t raw_alpha_no_hdr[5] = { 3u, 0x10u, 0x20u, 0x30u, 0x40u };
+    uint8_t alpha_dst[16] = { 0 };
+    P2_ASSERT(rs_decode_lz_alpha(
+        (proven_mem_view_t){ .ptr = raw_alpha_no_hdr, .size = sizeof(raw_alpha_no_hdr) },
+        2u, 2u, true, alpha_dst, sizeof(alpha_dst)) == PROVEN_ERR_INVALID_FORMAT);
+
+    uint8_t valid_alpha[28u + 5u] = { 0 };
+    rs_put_u32_le(valid_alpha + 0, 0x4c5a2020u);
+    put_u32_be(valid_alpha + 4, 0x00010001u);
+    put_u32_be(valid_alpha + 8, 10u); /* XXXA */
+    put_u32_be(valid_alpha + 12, 2u);
+    put_u32_be(valid_alpha + 16, 2u);
+    put_u32_be(valid_alpha + 20, 8u);
+    put_u32_be(valid_alpha + 24, 1u); /* top_down */
+    memcpy(valid_alpha + 28, raw_alpha_no_hdr, sizeof(raw_alpha_no_hdr));
+    P2_ASSERT(rs_decode_lz_alpha(
+        (proven_mem_view_t){ .ptr = valid_alpha, .size = sizeof(valid_alpha) },
+        2u, 2u, true, alpha_dst, sizeof(alpha_dst)) == PROVEN_OK);
+    P2_ASSERT(alpha_dst[3] == 0x10u && alpha_dst[7] == 0x20u &&
+              alpha_dst[11] == 0x30u && alpha_dst[15] == 0x40u);
+    /* top_down flag mismatch rejected */
+    P2_ASSERT(rs_decode_lz_alpha(
+        (proven_mem_view_t){ .ptr = valid_alpha, .size = sizeof(valid_alpha) },
+        2u, 2u, false, alpha_dst, sizeof(alpha_dst)) == PROVEN_ERR_INVALID_FORMAT);
+
+    /* H-12: LZ_RGB16 uses big-endian 16-bit x1r5g5b5 pixels + M-07 GLZ copy alpha=0xff */
+    uint8_t lz16[4u + 28u + 5u] = { 0 };
+    rs_put_u32_le(lz16 + 0, 28u + 5u);
+    rs_put_u32_le(lz16 + 4, 0x4c5a2020u);
+    put_u32_be(lz16 + 8, 0x00010001u);
+    put_u32_be(lz16 + 12, 6u); /* RS_LZ_TYPE_RGB16 */
+    put_u32_be(lz16 + 16, 2u);
+    put_u32_be(lz16 + 20, 1u);
+    put_u32_be(lz16 + 24, 4u);
+    put_u32_be(lz16 + 28, 1u);
+    lz16[32] = 1u; /* 2 literal pixels */
+    lz16[33] = 0x7cu; lz16[34] = 0x00u; /* BE 0x7c00 -> pure red (r=31) */
+    lz16[35] = 0x00u; lz16[36] = 0x1fu; /* BE 0x001f -> pure blue (b=31) */
+    uint8_t out_lz16[8] = { 0 };
+    P2_ASSERT(rs_decode_lz(
+        alloc, RS_SPICE_IMAGE_TYPE_LZ_RGB, 10u,
+        (proven_mem_view_t){ .ptr = lz16, .size = sizeof(lz16) }, 0u,
+        2u, 1u, nullptr, out_lz16, sizeof(out_lz16)) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(out_lz16 + 0) == 0xffff0000u);
+    P2_ASSERT(rs_get_u32_le(out_lz16 + 4) == 0xff0000ffu);
+
+    /* M-07: Insert RGBA image id=1 into GLZ dict with alpha=0x40, then decode RGB32 id=2 copying from id=1 */
+    rs_glz_dict_t dict;
+    rs_glz_dict_init(&dict, 1024u * 1024u);
+    uint8_t glz1[4u + 33u + 1u + 3u + 1u + 1u] = { 0 };
+    rs_put_u32_le(glz1 + 0, 33u + 6u);
+    rs_put_u32_le(glz1 + 4, 0x4c5a2020u);
+    put_u32_be(glz1 + 8, 0x00010001u);
+    glz1[12] = (uint8_t)((1u << 4) | 9u); /* top_down=1 | LZ_TYPE_RGBA(9) */
+    put_u32_be(glz1 + 13, 1u);
+    put_u32_be(glz1 + 17, 1u);
+    put_u32_be(glz1 + 21, 4u);
+    glz1[25 + 7] = 1u; /* glz_id = 1 BE */
+    glz1[37] = 0u; /* 1 literal RGB px */
+    glz1[38] = 0x11u; glz1[39] = 0x22u; glz1[40] = 0x33u;
+    glz1[41] = 0u; /* 1 literal A8 px */
+    glz1[42] = 0x40u;
+    uint8_t glz_out[4] = { 0 };
+    P2_ASSERT(rs_decode_lz(
+        alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 1u,
+        (proven_mem_view_t){ .ptr = glz1, .size = sizeof(glz1) }, 0u,
+        1u, 1u, &dict, glz_out, sizeof(glz_out)) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(glz_out) == 0x40332211u);
+
+    uint8_t glz2[4u + 33u + 3u] = { 0 };
+    rs_put_u32_le(glz2 + 0, 33u + 3u);
+    rs_put_u32_le(glz2 + 4, 0x4c5a2020u);
+    put_u32_be(glz2 + 8, 0x00010001u);
+    glz2[12] = (uint8_t)((1u << 4) | 8u); /* top_down=1 | LZ_TYPE_RGB32(8) */
+    put_u32_be(glz2 + 13, 1u);
+    put_u32_be(glz2 + 17, 1u);
+    put_u32_be(glz2 + 21, 4u);
+    glz2[25 + 7] = 2u; /* glz_id = 2 BE */
+    glz2[36] = 1u;     /* win_head_dist = 1 */
+    glz2[37] = (uint8_t)(1u << 5); /* len=1, pixel_flag=0, pixel_ofs_lo=0 */
+    glz2[38] = 0u;                 /* pixel_ofs = 0 */
+    glz2[39] = 1u;                 /* image_dist = 1 -> id=1 */
+    P2_ASSERT(rs_decode_lz(
+        alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 2u,
+        (proven_mem_view_t){ .ptr = glz2, .size = sizeof(glz2) }, 0u,
+        1u, 1u, &dict, glz_out, sizeof(glz_out)) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(glz_out) == 0xff332211u);
+    rs_glz_dict_reset(alloc, &dict);
+
+    /* M-06: ZLIB_GLZ_RGB rejects glz_size > max_glz (1x1 -> max_glz = 4100) */
+    uint8_t zglz_ov[16] = { 0 };
+    rs_put_u32_le(zglz_ov + 0, 8192u);
+    rs_put_u32_le(zglz_ov + 4, 2u);
+    P2_ASSERT(rs_decode_lz(
+        alloc, RS_SPICE_IMAGE_TYPE_ZLIB_GLZ_RGB, 3u,
+        (proven_mem_view_t){ .ptr = zglz_ov, .size = sizeof(zglz_ov) }, 0u,
+        1u, 1u, nullptr, glz_out, sizeof(glz_out)) == PROVEN_ERR_INVALID_FORMAT);
+
+    /* M-05: LZ_PLT rejects overflowing expected_w without signed int32_t overflow */
+    uint8_t lz_plt_ov[5u + 4u + 28u] = { 0 };
+    uint32_t bad_w = ((uint32_t)INT32_MAX / 4u) + 1u;
+    rs_put_u32_le(lz_plt_ov + 1, 28u);
+    rs_put_u32_le(lz_plt_ov + 9, 0x4c5a2020u);
+    put_u32_be(lz_plt_ov + 13, 0x00010001u);
+    put_u32_be(lz_plt_ov + 17, 5u); /* PLT8 */
+    put_u32_be(lz_plt_ov + 21, bad_w);
+    put_u32_be(lz_plt_ov + 25, 1u);
+    put_u32_be(lz_plt_ov + 29, bad_w);
+    put_u32_be(lz_plt_ov + 33, 1u);
+    P2_ASSERT(rs_decode_lz(
+        alloc, RS_SPICE_IMAGE_TYPE_LZ_PLT, 4u,
+        (proven_mem_view_t){ .ptr = lz_plt_ov, .size = sizeof(lz_plt_ov) }, 0u,
+        bad_w, 1u, nullptr, glz_out, sizeof(glz_out)) == PROVEN_ERR_OVERFLOW);
+
+    return 0;
+}
+
+/* ---- Clean MIT SPICE QUIC test encoder helper for round-trip verification ---- */
+typedef struct {
+    uint8_t *buf;
+    size_t   cap;
+    size_t   byte_pos;
+    uint32_t io_word;
+    uint32_t io_avail;
+} p2_qenc_bs_t;
+
+static void p2_qenc_write_word(p2_qenc_bs_t *bs) {
+    if (bs->byte_pos + 4u <= bs->cap) {
+        rs_put_u32_le(bs->buf + bs->byte_pos, bs->io_word);
+    }
+    bs->byte_pos += 4u;
+}
+
+static void p2_qenc_put(p2_qenc_bs_t *bs, uint32_t word, uint32_t len) {
+    int delta = (int)bs->io_avail - (int)len;
+    if (delta >= 0) {
+        bs->io_avail = (uint32_t)delta;
+        bs->io_word |= word << bs->io_avail;
+        return;
+    }
+    uint32_t shift = (uint32_t)(-delta);
+    bs->io_word |= word >> shift;
+    p2_qenc_write_word(bs);
+    bs->io_avail = 32u - shift;
+    bs->io_word = word << bs->io_avail;
+}
+
+static void p2_qenc_put32(p2_qenc_bs_t *bs, uint32_t word) {
+    p2_qenc_put(bs, word >> 16, 16u);
+    p2_qenc_put(bs, word & 0xffffu, 16u);
+}
+
+static void p2_qenc_flush(p2_qenc_bs_t *bs) {
+    if (bs->io_avail > 0u && bs->io_avail != 32u) {
+        p2_qenc_put(bs, 0u, bs->io_avail);
+    }
+    p2_qenc_put32(bs, 0u);
+    p2_qenc_put(bs, 0u, 1u);
+}
+
+static const uint32_t k_p2_tabrand[256] = {
+    0x02c57542u, 0x35427717u, 0x2f5a2153u, 0x9244f155u, 0x7bd26d07u, 0x354c6052u, 0x57329b28u, 0x2993868eu,
+    0x6cd8808cu, 0x147b46e0u, 0x99db66afu, 0xe32b4cacu, 0x1b671264u, 0x9d433486u, 0x62a4c192u, 0x06089a4bu,
+    0x9e3dce44u, 0xdaabee13u, 0x222425eau, 0xa46f331du, 0xcd589250u, 0x8bb81d7fu, 0xc8b736b9u, 0x35948d33u,
+    0xd7ac7fd0u, 0x5fbe2803u, 0x2cfbc105u, 0x013dbc4eu, 0x7a37820fu, 0x39f88e9eu, 0xedd58794u, 0xc5076689u,
+    0xfcada5a4u, 0x64c2f46du, 0xb3ba3243u, 0x8974b4f9u, 0x5a05aebdu, 0x20afcd00u, 0x39e2b008u, 0x88a18a45u,
+    0x600bde29u, 0xf3971aceu, 0xf37b0a6bu, 0x7041495bu, 0x70b707abu, 0x06beffbbu, 0x4206051fu, 0xe13c4ee3u,
+    0xc1a78327u, 0x91aa067cu, 0x8295f72au, 0x732917a6u, 0x1d871b4du, 0x4048f136u, 0xf1840e7eu, 0x6a6048c1u,
+    0x696cb71au, 0x7ff501c3u, 0x0fc6310bu, 0x57e0f83du, 0x8cc26e74u, 0x11a525a2u, 0x946934c7u, 0x7cd888f0u,
+    0x8f9d8604u, 0x4f86e73bu, 0x04520316u, 0xdeeea20cu, 0xf1def496u, 0x67687288u, 0xf540c5b2u, 0x22401484u,
+    0x3478658au, 0xc2385746u, 0x01979c2cu, 0x5dad73c8u, 0x0321f58bu, 0xf0fedbeeu, 0x92826ddfu, 0x284bec73u,
+    0x5b1a1975u, 0x03df1e11u, 0x20963e01u, 0xa17cf12bu, 0x740d776eu, 0xa7a6bf3cu, 0x01b5cce4u, 0x1118aa76u,
+    0xfc6fac0au, 0xce927e9bu, 0x00bf2567u, 0x806f216cu, 0xbca69056u, 0x795bd3e9u, 0xc9dc4557u, 0x8929b6c2u,
+    0x789d52ecu, 0x3f3fbf40u, 0xb9197368u, 0xa38c15b5u, 0xc3b44fa8u, 0xca8333b0u, 0xb7e8d590u, 0xbe807febu,
+    0xbf5f8360u, 0xd99e2f5cu, 0x372928e1u, 0x7c757c4cu, 0x0db5b154u, 0xc01ede02u, 0x1fc86e78u, 0x1f3985beu,
+    0xb4805c77u, 0x00c880fau, 0x974c1b12u, 0x35ab0214u, 0xb2dc840du, 0x5b00ae37u, 0xd313b026u, 0xb260969du,
+    0x7f4c8879u, 0x1734c4d3u, 0x49068631u, 0xb9f6a021u, 0x6b863e6fu, 0xcee5debfu, 0x29f8c9fbu, 0x53dd6880u,
+    0x72b61223u, 0x1f67a9fdu, 0x0a0f6993u, 0x13e59119u, 0x11cca12eu, 0xfe6b6766u, 0x16b6effcu, 0x97918fc4u,
+    0xc2b8a563u, 0x94f2f741u, 0x0bfa8c9au, 0xd1537ae8u, 0xc1da349cu, 0x873c60cau, 0x95005b85u, 0x9b5c080eu,
+    0xbc8abbd9u, 0xe1eab1d2u, 0x6dac9070u, 0x4ea9ebf1u, 0xe0cf30d4u, 0x1ef5bd7bu, 0xd161043eu, 0x5d2fa2e2u,
+    0xff5d3caeu, 0x86ed9f87u, 0x2aa1daa1u, 0xbd731a34u, 0x9e8f4b22u, 0xb1c2c67au, 0xc21758c9u, 0xa182215du,
+    0xccb01948u, 0x8d168df7u, 0x04238cfeu, 0x368c3dbcu, 0x0aeadca5u, 0xbad21c24u, 0x0a71fee5u, 0x9fc5d872u,
+    0x54c152c6u, 0xfc329483u, 0x6783384au, 0xeddb3e1cu, 0x65f90e30u, 0x884ad098u, 0xce81675au, 0x4b372f7du,
+    0x68bf9a39u, 0x43445f1eu, 0x40f8d8cbu, 0x90d5acb6u, 0x4cd07282u, 0x349eeb06u, 0x0c9d5332u, 0x520b24efu,
+    0x80020447u, 0x67976491u, 0x2f931ca3u, 0xfe9b0535u, 0xfcd30220u, 0x61a9e6ccu, 0xa487d8d7u, 0x3f7c5dd1u,
+    0x7d0127c5u, 0x48f51d15u, 0x60dea871u, 0xc9a91cb7u, 0x58b53bb3u, 0x9d5e0b2du, 0x624a78b4u, 0x30dbee1bu,
+    0x9bdf22e7u, 0x1df5c299u, 0x2d5643a7u, 0xf4dd35ffu, 0x03ca8fd6u, 0x53b47ed8u, 0x6f2c19aau, 0xfeb0c1f4u,
+    0x49e54438u, 0x2f2577e6u, 0xbf876969u, 0x72440ea9u, 0xfa0bafb8u, 0x74f5b3a0u, 0x7dd357cdu, 0x89ce1358u,
+    0x6ef2cddau, 0x1e7767f3u, 0xa6be9fdbu, 0x4f5f88f8u, 0xba994a3au, 0x08ca6b65u, 0xe0893818u, 0x9e00a16au,
+    0xf42bfc8fu, 0x9972eedcu, 0x749c8b51u, 0x32c05f5eu, 0xd706805fu, 0x6bfbb7cfu, 0xd9210a10u, 0x31a1db97u,
+    0x923a9559u, 0x37a7a1f6u, 0x059f8861u, 0xca493e62u, 0x65157e81u, 0x8f6467ddu, 0xab85ff9fu, 0x9331aff2u,
+    0x8616b9f5u, 0xedbd5695u, 0xee7e29b1u, 0x313ac44fu, 0xb903112fu, 0x432ef649u, 0xdc0a36c0u, 0x61cf2bbau,
+    0x81474925u, 0xa8b6c7adu, 0xee5931deu, 0xb2f8158du, 0x59fb7409u, 0x2e3dfaedu, 0x9af25a3fu, 0xe1fed4d5u,
+};
+static const uint16_t k_p2_besttrig[11] = {
+    110u, 550u, 900u, 800u, 550u, 400u, 350u, 250u, 140u, 160u, 140u,
+};
+static const uint8_t k_p2_j[32] = {
+    0u, 0u, 0u, 0u, 1u, 1u, 1u, 1u, 2u, 2u, 2u, 2u, 3u, 3u, 3u, 3u,
+    4u, 4u, 5u, 5u, 6u, 6u, 7u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u,
+};
+
+typedef struct {
+    uint32_t pcounters[8];
+    uint32_t bestcode;
+} p2_qenc_bkt_t;
+
+typedef struct {
+    uint32_t waitcnt, seed, trigger, wmidx, wmileft;
+    uint32_t melcstate, melclen, melcorder;
+} p2_qenc_st_t;
+
+typedef struct {
+    uint32_t bpc, levels, mask;
+    uint32_t n_gr[8], not_gr_cwlen[8];
+    uint32_t gcode[256][8], glen[256][8];
+    uint8_t  xlat_u2l[256], bmap[256];
+} p2_qenc_fam_t;
+
+static void p2_qenc_fam_init(p2_qenc_fam_t *f, uint32_t bpc) {
+    memset(f, 0, sizeof(*f));
+    f->bpc = bpc;
+    f->levels = 1u << bpc;
+    f->mask = f->levels - 1u;
+    for (uint32_t l = 0u; l < bpc; ++l) {
+        uint32_t alt = 26u - bpc;
+        uint32_t max_alt = (1u << (bpc - l)) - 1u;
+        if (alt > max_alt) alt = max_alt;
+        f->n_gr[l] = alt << l;
+        uint32_t rem = f->levels - f->n_gr[l];
+        uint32_t sbits = 0u;
+        if (rem > 1u) {
+            uint32_t v = rem - 1u;
+            while (v > 0u) { ++sbits; v >>= 1; }
+        }
+        f->not_gr_cwlen[l] = alt + sbits;
+        for (uint32_t b = 0u; b < f->levels; ++b) {
+            if (b < f->n_gr[l]) {
+                f->gcode[b][l] = (1u << l) | (b & ((1u << l) - 1u));
+                f->glen[b][l] = (b >> l) + l + 1u;
+            } else {
+                f->gcode[b][l] = b - f->n_gr[l];
+                f->glen[b][l] = f->not_gr_cwlen[l];
+            }
+        }
+    }
+    uint32_t half = f->mask >> 1;
+    for (uint32_t s = 0u; s <= f->mask; ++s) {
+        f->xlat_u2l[s] = (uint8_t)((s <= half) ? (s << 1) : (((f->mask - s) << 1) + 1u));
+    }
+    uint32_t bn = 0u, bs = 1u, rc = 2u, bend = 0u;
+    do {
+        uint32_t bstart = (bn > 0u) ? (bend + 1u) : 0u;
+        if (--rc == 0u) { rc = 1u; bs *= 2u; }
+        bend = bstart + bs - 1u;
+        if (bend + bs >= f->levels) bend = f->levels - 1u;
+        for (uint32_t i = bstart; i <= bend; ++i) f->bmap[i] = (uint8_t)bn;
+        ++bn;
+    } while (bend < f->levels - 1u);
+}
+
+static void p2_qenc_st_init(p2_qenc_st_t *st) {
+    st->waitcnt = 0u;
+    st->seed = 0xffu;
+    st->wmidx = 0u;
+    st->wmileft = 2048u;
+    st->trigger = k_p2_besttrig[0];
+    st->melcstate = 0u;
+    st->melclen = k_p2_j[0];
+    st->melcorder = 1u << st->melclen;
+}
+
+static void p2_qenc_update(
+    const p2_qenc_fam_t *f, const p2_qenc_st_t *st, p2_qenc_bkt_t *bk, uint8_t sym) {
+    uint32_t best = f->bpc - 1u;
+    bk->pcounters[best] += f->glen[sym][best];
+    uint32_t best_len = bk->pcounters[best];
+    for (uint32_t l = f->bpc - 1u; l > 0u;) {
+        --l;
+        bk->pcounters[l] += f->glen[sym][l];
+        if (bk->pcounters[l] < best_len) {
+            best_len = bk->pcounters[l];
+            best = l;
+        }
+    }
+    bk->bestcode = best;
+    if (best_len > st->trigger) {
+        for (uint32_t l = 0u; l < f->bpc; ++l) bk->pcounters[l] >>= 1;
+    }
+}
+
+static void p2_qenc_run(p2_qenc_bs_t *bs, p2_qenc_st_t *st, uint32_t runlen) {
+    uint32_t hits = 0u;
+    while (runlen >= st->melcorder) {
+        ++hits;
+        runlen -= st->melcorder;
+        if (st->melcstate < 31u) {
+            st->melclen = k_p2_j[++st->melcstate];
+            st->melcorder = 1u << st->melclen;
+        }
+    }
+    for (uint32_t q = hits / 16u; q > 0u; --q) p2_qenc_put(bs, 0xffffu, 16u);
+    if ((hits & 15u) != 0u) p2_qenc_put(bs, (1u << (hits & 15u)) - 1u, hits & 15u);
+    p2_qenc_put(bs, runlen, st->melclen + 1u);
+    if (st->melcstate > 0u) {
+        st->melclen = k_p2_j[--st->melcstate];
+        st->melcorder = 1u << st->melclen;
+    }
+}
+
+static uint32_t p2_qenc_sample(const uint8_t *px, uint32_t off, uint32_t bpc) {
+    return (bpc == 5u) ? ((uint32_t)px[off] >> 3) : (uint32_t)px[off];
+}
+
+static size_t p2_qenc_encode(
+    uint32_t qtype,
+    uint32_t width,
+    uint32_t height,
+    const uint8_t *bgra,
+    uint8_t *corr_buf,
+    uint8_t *out_blob,
+    size_t out_cap) {
+    uint32_t bpc = (qtype == 2u) ? 5u : 8u;
+    uint32_t nch = (qtype == 1u) ? 1u : ((qtype == 5u) ? 4u : 3u);
+    const uint32_t ch_off[4] = { (qtype == 1u) ? 0u : 2u, 1u, 0u, 3u };
+    p2_qenc_fam_t fam;
+    p2_qenc_fam_init(&fam, bpc);
+
+    p2_qenc_bkt_t bkts[4][8];
+    uint8_t *corr[4];
+    p2_qenc_st_t rgb_st, ch_st[4];
+    p2_qenc_st_init(&rgb_st);
+    for (uint32_t c = 0u; c < nch; ++c) {
+        memset(bkts[c], 0, sizeof(bkts[c]));
+        for (uint32_t b = 0u; b < 8u; ++b) bkts[c][b].bestcode = bpc - 1u;
+        p2_qenc_st_init(&ch_st[c]);
+        corr[c] = corr_buf + c * ((size_t)width + 1u) + 1u;
+    }
+
+    p2_qenc_bs_t bs = { .buf = out_blob, .cap = out_cap, .io_avail = 32u };
+    p2_qenc_put32(&bs, 0x43495551u);
+    p2_qenc_put32(&bs, 0u);
+    p2_qenc_put32(&bs, qtype);
+    p2_qenc_put32(&bs, width);
+    p2_qenc_put32(&bs, height);
+
+    size_t row_stride = (size_t)width * 4u;
+    for (uint32_t y = 0u; y < height; ++y) {
+        const uint8_t *cur = bgra + (size_t)y * row_stride;
+        const uint8_t *prev = (y > 0u) ? (cur - row_stride) : nullptr;
+        uint32_t pass_cnt = (qtype == 5u) ? 2u : 1u;
+        for (uint32_t pass = 0u; pass < pass_cnt; ++pass) {
+            uint32_t cs = (pass == 0u) ? 0u : 3u;
+            uint32_t cc = (pass == 0u) ? ((qtype == 1u) ? 1u : 3u) : 1u;
+            p2_qenc_st_t *st = (qtype == 1u || pass == 1u) ? &ch_st[cs] : &rgb_st;
+            bool is_rgb = (qtype != 1u && pass == 0u);
+
+            for (uint32_t k = 0u; k < cc; ++k) {
+                corr[cs + k][-1] = (y == 0u) ? 0u : corr[cs + k][0];
+            }
+
+            uint32_t pos = 0u, rem = width;
+            while (pos < width) {
+                uint32_t seg_w = rem;
+                bool adv_wm = (st->wmidx < 6u && st->wmileft <= rem);
+                if (adv_wm) seg_w = st->wmileft;
+                uint32_t end = pos + seg_w;
+                if (seg_w > 0u) {
+                    uint32_t wmask = (1u << st->wmidx) - 1u;
+                    uint32_t i = pos;
+                    uint32_t run_index = 0u;
+                    int stopidx = 0;
+
+                    if (i == 0u) {
+                        for (uint32_t k = 0u; k < cc; ++k) {
+                            uint32_t v = p2_qenc_sample(cur, ch_off[cs + k], bpc);
+                            uint32_t pr = (y == 0u) ? 0u : p2_qenc_sample(prev, ch_off[cs + k], bpc);
+                            uint8_t sym = fam.xlat_u2l[(v - pr) & fam.mask];
+                            corr[cs + k][0] = sym;
+                            uint32_t l = bkts[cs + k][fam.bmap[corr[cs + k][-1] & fam.mask]].bestcode;
+                            p2_qenc_put(&bs, fam.gcode[sym][l], fam.glen[sym][l]);
+                        }
+                        if (st->waitcnt > 0u) {
+                            --st->waitcnt;
+                        } else {
+                            st->waitcnt = k_p2_tabrand[(++st->seed) & 0xffu] & wmask;
+                            for (uint32_t k = 0u; k < cc; ++k) {
+                                p2_qenc_update(
+                                    &fam, st,
+                                    &bkts[cs + k][fam.bmap[corr[cs + k][-1] & fam.mask]],
+                                    corr[cs + k][0]);
+                            }
+                        }
+                        stopidx = (int)(++i) + (int)st->waitcnt;
+                    } else {
+                        stopidx = (int)i + (int)st->waitcnt;
+                    }
+
+                    for (;;) {
+                        bool did_rle = false;
+                        while (stopidx < (int)end) {
+                            for (; (int)i <= stopidx; ++i) {
+                                if (y > 0u && i > 2u && run_index != i) {
+                                    bool peq = is_rgb
+                                        ? (prev[(i - 1u) * 4u] == prev[i * 4u] &&
+                                           prev[(i - 1u) * 4u + 1u] == prev[i * 4u + 1u] &&
+                                           prev[(i - 1u) * 4u + 2u] == prev[i * 4u + 2u])
+                                        : (prev[(i - 1u) * 4u + ch_off[cs]] == prev[i * 4u + ch_off[cs]]);
+                                    bool ceq = is_rgb
+                                        ? (cur[(i - 1u) * 4u] == cur[(i - 2u) * 4u] &&
+                                           cur[(i - 1u) * 4u + 1u] == cur[(i - 2u) * 4u + 1u] &&
+                                           cur[(i - 1u) * 4u + 2u] == cur[(i - 2u) * 4u + 2u])
+                                        : (cur[(i - 1u) * 4u + ch_off[cs]] == cur[(i - 2u) * 4u + ch_off[cs]]);
+                                    if (peq && ceq) { did_rle = true; break; }
+                                }
+                                for (uint32_t k = 0u; k < cc; ++k) {
+                                    uint32_t off = ch_off[cs + k];
+                                    uint32_t v = p2_qenc_sample(cur + i * 4u, off, bpc);
+                                    uint32_t a = p2_qenc_sample(cur + (i - 1u) * 4u, off, bpc);
+                                    uint32_t pr = (y == 0u) ? a : ((a + p2_qenc_sample(prev + i * 4u, off, bpc)) >> 1);
+                                    uint8_t sym = fam.xlat_u2l[(v - pr) & fam.mask];
+                                    corr[cs + k][i] = sym;
+                                    uint32_t l = bkts[cs + k][fam.bmap[corr[cs + k][i - 1u] & fam.mask]].bestcode;
+                                    p2_qenc_put(&bs, fam.gcode[sym][l], fam.glen[sym][l]);
+                                }
+                            }
+                            if (did_rle) break;
+                            for (uint32_t k = 0u; k < cc; ++k) {
+                                p2_qenc_update(
+                                    &fam, st,
+                                    &bkts[cs + k][fam.bmap[corr[cs + k][stopidx - 1] & fam.mask]],
+                                    corr[cs + k][stopidx]);
+                            }
+                            stopidx = (int)i + (int)(k_p2_tabrand[(++st->seed) & 0xffu] & wmask);
+                        }
+                        if (!did_rle) {
+                            for (; i < end; ++i) {
+                                if (y > 0u && i > 2u && run_index != i) {
+                                    bool peq = is_rgb
+                                        ? (prev[(i - 1u) * 4u] == prev[i * 4u] &&
+                                           prev[(i - 1u) * 4u + 1u] == prev[i * 4u + 1u] &&
+                                           prev[(i - 1u) * 4u + 2u] == prev[i * 4u + 2u])
+                                        : (prev[(i - 1u) * 4u + ch_off[cs]] == prev[i * 4u + ch_off[cs]]);
+                                    bool ceq = is_rgb
+                                        ? (cur[(i - 1u) * 4u] == cur[(i - 2u) * 4u] &&
+                                           cur[(i - 1u) * 4u + 1u] == cur[(i - 2u) * 4u + 1u] &&
+                                           cur[(i - 1u) * 4u + 2u] == cur[(i - 2u) * 4u + 2u])
+                                        : (cur[(i - 1u) * 4u + ch_off[cs]] == cur[(i - 2u) * 4u + ch_off[cs]]);
+                                    if (peq && ceq) { did_rle = true; break; }
+                                }
+                                for (uint32_t k = 0u; k < cc; ++k) {
+                                    uint32_t off = ch_off[cs + k];
+                                    uint32_t v = p2_qenc_sample(cur + i * 4u, off, bpc);
+                                    uint32_t a = p2_qenc_sample(cur + (i - 1u) * 4u, off, bpc);
+                                    uint32_t pr = (y == 0u) ? a : ((a + p2_qenc_sample(prev + i * 4u, off, bpc)) >> 1);
+                                    uint8_t sym = fam.xlat_u2l[(v - pr) & fam.mask];
+                                    corr[cs + k][i] = sym;
+                                    uint32_t l = bkts[cs + k][fam.bmap[corr[cs + k][i - 1u] & fam.mask]].bestcode;
+                                    p2_qenc_put(&bs, fam.gcode[sym][l], fam.glen[sym][l]);
+                                }
+                            }
+                        }
+                        if (!did_rle) {
+                            st->waitcnt = (uint32_t)(stopidx - (int)end);
+                            break;
+                        }
+                        run_index = i;
+                        st->waitcnt = (uint32_t)(stopidx - (int)i);
+                        uint32_t run_len = 0u;
+                        while (i < end) {
+                            bool seq = is_rgb
+                                ? (cur[i * 4u] == cur[(i - 1u) * 4u] &&
+                                   cur[i * 4u + 1u] == cur[(i - 1u) * 4u + 1u] &&
+                                   cur[i * 4u + 2u] == cur[(i - 1u) * 4u + 2u])
+                                : (cur[i * 4u + ch_off[cs]] == cur[(i - 1u) * 4u + ch_off[cs]]);
+                            if (!seq) break;
+                            ++run_len;
+                            ++i;
+                        }
+                        p2_qenc_run(&bs, st, run_len);
+                        if (i == end) break;
+                        stopidx = (int)i + (int)st->waitcnt;
+                    }
+                }
+                pos = end;
+                rem -= seg_w;
+                if (adv_wm) {
+                    ++st->wmidx;
+                    st->trigger = k_p2_besttrig[st->wmidx];
+                    st->wmileft = 2048u;
+                } else if (st->wmidx < 6u) {
+                    st->wmileft -= seg_w;
+                }
+            }
+        }
+    }
+
+    p2_qenc_flush(&bs);
+    return bs.byte_pos;
+}
+
+static int test_quic_v2_roundtrip_all_formats(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    uint8_t blob[16384];
+    uint8_t src[2100u * 2u * 4u];
+    uint8_t dst[2100u * 2u * 4u];
+    uint8_t corr[4u * 2101u];
+
+    /* 1. GRAY 6x4 with RLE runs and non-zero pixels */
+    for (uint32_t y = 0u; y < 4u; ++y) {
+        for (uint32_t x = 0u; x < 6u; ++x) {
+            uint8_t g = (x >= 1u && x <= 4u && y >= 1u && y <= 2u) ? 0x42u : (uint8_t)(y * 17u + x * 9u);
+            uint8_t *p = src + (y * 6u + x) * 4u;
+            p[0] = g; p[1] = g; p[2] = g; p[3] = 0xffu;
+        }
+    }
+    size_t blen = p2_qenc_encode(1u, 6u, 4u, src, corr, blob, sizeof(blob));
+    memset(dst, 0, 6u * 4u * 4u);
+    P2_ASSERT(rs_decode_quic(alloc, (proven_mem_view_t){ .ptr = blob, .size = blen }, 6u, 4u, dst, 6u * 4u * 4u) == PROVEN_OK);
+    P2_ASSERT(memcmp(src, dst, 6u * 4u * 4u) == 0);
+
+    /* 2. RGB16 (5bpc): encode 5-bit quantized samples, verify exact 5->8 expansion */
+    for (uint32_t y = 0u; y < 3u; ++y) {
+        for (uint32_t x = 0u; x < 5u; ++x) {
+            uint32_t r5 = (x * 7u + y * 3u) & 0x1fu;
+            uint32_t g5 = (x * 5u + y * 11u) & 0x1fu;
+            uint32_t b5 = (x * 3u + y * 13u) & 0x1fu;
+            uint8_t *p = src + (y * 5u + x) * 4u;
+            p[0] = (uint8_t)((b5 << 3) | (b5 >> 2));
+            p[1] = (uint8_t)((g5 << 3) | (g5 >> 2));
+            p[2] = (uint8_t)((r5 << 3) | (r5 >> 2));
+            p[3] = 0xffu;
+        }
+    }
+    blen = p2_qenc_encode(2u, 5u, 3u, src, corr, blob, sizeof(blob));
+    memset(dst, 0, 5u * 3u * 4u);
+    P2_ASSERT(rs_decode_quic(alloc, (proven_mem_view_t){ .ptr = blob, .size = blen }, 5u, 3u, dst, 5u * 3u * 4u) == PROVEN_OK);
+    P2_ASSERT(memcmp(src, dst, 5u * 3u * 4u) == 0);
+
+    /* 3. RGB24 (type=3) & RGB32 (type=4, ignoring input alpha -> output 0xff) */
+    for (uint32_t y = 0u; y < 3u; ++y) {
+        for (uint32_t x = 0u; x < 4u; ++x) {
+            uint8_t *p = src + (y * 4u + x) * 4u;
+            p[0] = (uint8_t)(0x10u + x * 31u);
+            p[1] = (uint8_t)(0x80u - y * 29u);
+            p[2] = (uint8_t)(0x05u + x * 13u + y * 7u);
+            p[3] = 0xffu;
+        }
+    }
+    blen = p2_qenc_encode(3u, 4u, 3u, src, corr, blob, sizeof(blob));
+    P2_ASSERT(rs_decode_quic(alloc, (proven_mem_view_t){ .ptr = blob, .size = blen }, 4u, 3u, dst, 4u * 3u * 4u) == PROVEN_OK);
+    P2_ASSERT(memcmp(src, dst, 4u * 3u * 4u) == 0);
+
+    blen = p2_qenc_encode(4u, 4u, 3u, src, corr, blob, sizeof(blob));
+    P2_ASSERT(rs_decode_quic(alloc, (proven_mem_view_t){ .ptr = blob, .size = blen }, 4u, 3u, dst, 4u * 3u * 4u) == PROVEN_OK);
+    P2_ASSERT(memcmp(src, dst, 4u * 3u * 4u) == 0);
+
+    /* 4. RGBA (type=5) row-interleaved RGB + Alpha with flat RLE runs in both planes */
+    for (uint32_t y = 0u; y < 4u; ++y) {
+        for (uint32_t x = 0u; x < 6u; ++x) {
+            uint8_t *p = src + (y * 6u + x) * 4u;
+            bool flat = (x >= 1u && x <= 4u && y >= 1u && y <= 2u);
+            p[0] = flat ? 0x33u : (uint8_t)(0x20u + x * 19u + y * 5u);
+            p[1] = flat ? 0x77u : (uint8_t)(0x50u + x * 7u + y * 23u);
+            p[2] = flat ? 0xbbu : (uint8_t)(0xe0u - x * 11u);
+            p[3] = flat ? 0x99u : (uint8_t)(0x40u + x * 21u + y * 13u);
+        }
+    }
+    blen = p2_qenc_encode(5u, 6u, 4u, src, corr, blob, sizeof(blob));
+    memset(dst, 0, 6u * 4u * 4u);
+    P2_ASSERT(rs_decode_quic(alloc, (proven_mem_view_t){ .ptr = blob, .size = blen }, 6u, 4u, dst, 6u * 4u * 4u) == PROVEN_OK);
+    P2_ASSERT(memcmp(src, dst, 6u * 4u * 4u) == 0);
+
+    /* 5. Wide GRAY 2100x2 crossing wmileft=2048 segment boundary with RLE in segment 2 */
+    for (uint32_t y = 0u; y < 2u; ++y) {
+        for (uint32_t x = 0u; x < 2100u; ++x) {
+            uint8_t g = (x >= 2050u && x < 2090u) ? 0x7au : (uint8_t)((x * 37u + y * 53u) & 0xffu);
+            uint8_t *p = src + (y * 2100u + x) * 4u;
+            p[0] = g; p[1] = g; p[2] = g; p[3] = 0xffu;
+        }
+    }
+    blen = p2_qenc_encode(1u, 2100u, 2u, src, corr, blob, sizeof(blob));
+    memset(dst, 0, 2100u * 2u * 4u);
+    P2_ASSERT(rs_decode_quic(alloc, (proven_mem_view_t){ .ptr = blob, .size = blen }, 2100u, 2u, dst, 2100u * 2u * 4u) == PROVEN_OK);
+    P2_ASSERT(memcmp(src, dst, 2100u * 2u * 4u) == 0);
+
+    return 0;
+}
+
+static int test_display_batch1b_draw_qmask_cache_and_limits(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    rs_display_state_t st;
+    rs_display_init(&st, alloc, 4u * 1024u * 1024u);
+
+    /* H-09: Dynamic surface table > 16 (create 24 surfaces) */
+    for (uint32_t sid = 0u; sid < 24u; ++sid) {
+        uint8_t sc[20];
+        rs_put_u32_le(sc + 0, sid);
+        rs_put_u32_le(sc + 4, 8u);
+        rs_put_u32_le(sc + 8, 8u);
+        rs_put_u32_le(sc + 12, (sid == 1u) ? RS_SPICE_SURFACE_FMT_32_ARGB : RS_SPICE_SURFACE_FMT_32_xRGB);
+        rs_put_u32_le(sc + 16, (sid == 0u) ? RS_SPICE_SURFACE_FLAG_PRIMARY : 0u);
+        P2_ASSERT(rs_display_handle_msg(
+            &st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+            (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) }) == PROVEN_OK);
+    }
+    P2_ASSERT(rs_display_find_surface(&st, 23u) != nullptr);
+
+    /* L-04: MONITORS_CONFIG sets dirty_rect to primary; non-primary head surface sets dirty_valid */
+    rs_display_clear_dirty(&st);
+    uint8_t mc[4u + 28u] = { 0 };
+    rs_put_u16_le(mc + 0, 1u);
+    rs_put_u16_le(mc + 2, 2u);
+    rs_put_u32_le(mc + 4u + 0u, 0u);
+    rs_put_u32_le(mc + 4u + 4u, 2u); /* surface_id = 2 assigned as head 0 */
+    rs_put_u32_le(mc + 4u + 8u, 8u);
+    rs_put_u32_le(mc + 4u + 12u, 8u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_MONITORS_CONFIG,
+        (proven_mem_view_t){ .ptr = mc, .size = sizeof(mc) }) == PROVEN_OK);
+    P2_ASSERT(st.dirty_valid && st.dirty_rect.right == 8 && st.dirty_rect.bottom == 8);
+    rs_display_clear_dirty(&st);
+    uint8_t head_fill[41] = { 0 };
+    rs_put_u32_le(head_fill + 0, 2u);
+    put_rect(head_fill + 4, 1, 1, 3, 3);
+    head_fill[20] = RS_SPICE_CLIP_NONE;
+    head_fill[21] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(head_fill + 22, 0x00abcdefu);
+    rs_put_u16_le(head_fill + 26, RS_SPICE_ROPD_OP_PUT);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = head_fill, .size = sizeof(head_fill) }) == PROVEN_OK);
+    P2_ASSERT(st.dirty_valid && st.dirty_rect.left == 1 && st.dirty_rect.right == 3);
+
+    /* H-07 & M-08: DRAW_OPAQUE with solid/pattern brush & INVERS_BRUSH + DRAW_FILL INVERS_BRUSH */
+    uint8_t opq[128] = { 0 };
+    rs_put_u32_le(opq + 0, 0u);
+    put_rect(opq + 4, 0, 0, 1, 2);
+    opq[20] = RS_SPICE_CLIP_NONE;
+    /* base(21) + src_bitmap_off(4) + src_area(16) + solid_brush(5) + rop(2) + scale(1) + qmask(13) = 62 */
+    uint32_t opq_src_off = 62u;
+    rs_put_u32_le(opq + 21, opq_src_off);
+    put_rect(opq + 25, 0, 0, 1, 2);
+    opq[41] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(opq + 42, 0x0000ffffu); /* brush cyan -> INVERS_BRUSH -> 0x00ff0000 */
+    rs_put_u16_le(opq + 46, RS_SPICE_ROPD_OP_XOR | RS_SPICE_ROPD_INVERS_BRUSH);
+    opq[48] = 0u; /* scale_mode */
+    /* QMask 13 bytes [49..61] = 0 */
+    rs_put_u64_le(opq + opq_src_off + 0u, 100u);
+    opq[opq_src_off + 8u] = RS_SPICE_IMAGE_TYPE_BITMAP;
+    rs_put_u32_le(opq + opq_src_off + 10u, 2u);
+    rs_put_u32_le(opq + opq_src_off + 14u, 1u);
+    uint8_t *obmp = opq + opq_src_off + 18u;
+    obmp[0] = RS_SPICE_BITMAP_FMT_32BIT;
+    obmp[1] = RS_SPICE_BITMAP_FLAG_TOP_DOWN;
+    rs_put_u32_le(obmp + 2u, 2u);
+    rs_put_u32_le(obmp + 6u, 1u);
+    rs_put_u32_le(obmp + 10u, 8u);
+    rs_put_u32_le(obmp + 18u, 0x000f0f0fu);
+    rs_put_u32_le(obmp + 22u, 0x00ffffffu);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_OPAQUE,
+        (proven_mem_view_t){ .ptr = opq, .size = opq_src_off + 18u + 18u + 8u }) == PROVEN_OK);
+    const rs_surface_t *prim = rs_display_primary(&st);
+    P2_ASSERT(prim != nullptr);
+    /* px0: 0x000f0f0f ^ 0x00ff0000 = 0xfff00f0f; px1: 0x00ffffff ^ 0x00ff0000 = 0xff00ffff */
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 0u) == 0xfff00f0fu);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + 4u) == 0xff00ffffu);
+
+    /* M-08: DRAW_FILL with RS_SPICE_ROPD_INVERS_BRUSH */
+    uint8_t invfill[41] = { 0 };
+    rs_put_u32_le(invfill + 0, 0u);
+    put_rect(invfill + 4, 2, 0, 3, 1);
+    invfill[20] = RS_SPICE_CLIP_NONE;
+    invfill[21] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(invfill + 22, 0x00112233u);
+    rs_put_u16_le(invfill + 26, RS_SPICE_ROPD_OP_PUT | RS_SPICE_ROPD_INVERS_BRUSH);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = invfill, .size = sizeof(invfill) }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (2u * 8u + 0u) * 4u) == 0xffeeddccu);
+
+    /* H-08 & L-05: Self-surface IMAGE_TYPE_SURFACE copy & COPY_BITS multi-clip overlap */
+    uint8_t sf_seed[41] = { 0 };
+    rs_put_u32_le(sf_seed + 0, 0u);
+    put_rect(sf_seed + 4, 0, 0, 2, 2);
+    sf_seed[20] = RS_SPICE_CLIP_NONE;
+    sf_seed[21] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(sf_seed + 22, 0x0055aa11u);
+    rs_put_u16_le(sf_seed + 26, RS_SPICE_ROPD_OP_PUT);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = sf_seed, .size = sizeof(sf_seed) }) == PROVEN_OK);
+    /* Self-surface DRAW_COPY shifting [0,0,2,2) -> [1,1,3,3) (alias snapshot required!) */
+    uint8_t sf_copy[57u + 22u] = { 0 };
+    rs_put_u32_le(sf_copy + 0, 0u);
+    put_rect(sf_copy + 4, 1, 1, 3, 3);
+    sf_copy[20] = RS_SPICE_CLIP_NONE;
+    rs_put_u32_le(sf_copy + 21, 57u);
+    put_rect(sf_copy + 25, 0, 0, 2, 2);
+    rs_put_u16_le(sf_copy + 41, RS_SPICE_ROPD_OP_PUT);
+    sf_copy[57u + 8u] = RS_SPICE_IMAGE_TYPE_SURFACE;
+    rs_put_u32_le(sf_copy + 57u + 18u, 0u); /* source = surface 0 */
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = sf_copy, .size = sizeof(sf_copy) }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (2u * 8u + 2u) * 4u) == 0xff55aa11u);
+
+    /* L-05: COPY_BITS with 2 clip rects ordered reverse to dy > 0 ([2,0,3,2), [1,0,2,2)) */
+    uint8_t sf_band[41] = { 0 };
+    rs_put_u32_le(sf_band + 0, 0u);
+    put_rect(sf_band + 4, 0, 0, 1, 2);
+    sf_band[20] = RS_SPICE_CLIP_NONE;
+    sf_band[21] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(sf_band + 22, 0x00aabbccu);
+    rs_put_u16_le(sf_band + 26, RS_SPICE_ROPD_OP_PUT);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = sf_band, .size = sizeof(sf_band) }) == PROVEN_OK);
+    put_rect(sf_band + 4, 1, 0, 2, 2);
+    rs_put_u32_le(sf_band + 22, 0x00112233u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = sf_band, .size = sizeof(sf_band) }) == PROVEN_OK);
+    uint8_t cb2_msg[20 + 5 + 8 + 4 + 32] = { 0 };
+    rs_put_u32_le(cb2_msg + 0, 0u);
+    put_rect(cb2_msg + 4, 1, 0, 3, 2);
+    cb2_msg[20] = RS_SPICE_CLIP_RECTS;
+    rs_put_u32_le(cb2_msg + 21, 33u);
+    rs_put_i32_le(cb2_msg + 25, 0); /* src_x = 0 */
+    rs_put_i32_le(cb2_msg + 29, 0); /* src_y = 0 (dy = +1) */
+    rs_put_u32_le(cb2_msg + 33, 2u);
+    put_rect(cb2_msg + 37, 1, 0, 2, 2); /* clip 0 overwrites row 1 with row 0 */
+    put_rect(cb2_msg + 53, 2, 0, 3, 2); /* clip 1 copies row 1 -> MUST see old row 1 (0x00112233), not 0xaabbcc! */
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_COPY_BITS,
+        (proven_mem_view_t){ .ptr = cb2_msg, .size = sizeof(cb2_msg) }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (1u * 8u + 0u) * 4u) == 0xffaabbccu);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (2u * 8u + 0u) * 4u) == 0xff112233u);
+
+    /* M-09: DRAW_ALPHA_BLEND SRC_SURFACE_HAS_ALPHA=0 vs =1 */
+    /* Surface 1 is ARGB: put px (0,0) = {B=0x20,G=0x40,R=0x60,A=0x00} (A=0!) */
+    rs_surface_t *s1 = (rs_surface_t *)(uintptr_t)rs_display_find_surface(&st, 1u);
+    P2_ASSERT(s1 != nullptr);
+    rs_put_u32_le(s1->pixels, 0x00604020u);
+    /* Fill dst [4,0,5,1) on surface 0 with 0x00000000 */
+    put_rect(sf_band + 4, 4, 0, 5, 1);
+    rs_put_u32_le(sf_band + 22, 0u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = sf_band, .size = sizeof(sf_band) }) == PROVEN_OK);
+    uint8_t ab_surf[43u + 22u] = { 0 };
+    rs_put_u32_le(ab_surf + 0, 0u);
+    put_rect(ab_surf + 4, 4, 0, 5, 1);
+    ab_surf[20] = RS_SPICE_CLIP_NONE;
+    ab_surf[21] = 0u;    /* SRC_SURFACE_HAS_ALPHA = 0 -> ignores A=0, uses global_alpha=255! */
+    ab_surf[22] = 255u;
+    rs_put_u32_le(ab_surf + 23, 43u);
+    put_rect(ab_surf + 27, 0, 0, 1, 1);
+    ab_surf[43u + 8u] = RS_SPICE_IMAGE_TYPE_SURFACE;
+    rs_put_u32_le(ab_surf + 43u + 18u, 1u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND,
+        (proven_mem_view_t){ .ptr = ab_surf, .size = sizeof(ab_surf) }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (4u * 8u + 0u) * 4u) == 0xff604020u);
+
+    /* M-10: QMask on DRAW_WHITENESS (normal + INVERS) and truncated BLACKNESS rejected */
+    uint8_t blk_short[21] = { 0 };
+    blk_short[20] = RS_SPICE_CLIP_NONE;
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_BLACKNESS,
+        (proven_mem_view_t){ .ptr = blk_short, .size = sizeof(blk_short) }) == PROVEN_ERR_INVALID_FORMAT);
+
+    uint8_t wm[34u + 18u + 18u + 4u] = { 0 };
+    rs_put_u32_le(wm + 0, 0u);
+    put_rect(wm + 4, 6, 0, 7, 2);
+    wm[20] = RS_SPICE_CLIP_NONE;
+    wm[21] = RS_SPICE_MASK_FLAG_INVERS; /* mask pixel 0 -> allow, pixel 1 -> block */
+    rs_put_u32_le(wm + 30, 34u);
+    wm[34u + 8u] = RS_SPICE_IMAGE_TYPE_BITMAP;
+    rs_put_u32_le(wm + 34u + 10u, 2u);
+    rs_put_u32_le(wm + 34u + 14u, 1u);
+    uint8_t *mb = wm + 52u;
+    mb[0] = RS_SPICE_BITMAP_FMT_1BIT_BE;
+    mb[1] = RS_SPICE_BITMAP_FLAG_TOP_DOWN;
+    rs_put_u32_le(mb + 2u, 2u);
+    rs_put_u32_le(mb + 6u, 1u);
+    rs_put_u32_le(mb + 10u, 1u);
+    mb[18u] = 0x40u; /* bit0=0 (inverted->draw), bit1=1 (inverted->skip) */
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS,
+        (proven_mem_view_t){ .ptr = wm, .size = sizeof(wm) - 3u }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (6u * 8u + 0u) * 4u) == 0xffffffffu);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (6u * 8u + 1u) * 4u) == 0u);
+
+    /* M-11: PAL_CACHE_ME + PAL_FROM_CACHE + INVAL_PALETTE + INVAL_ALL_PALETTES */
+    uint8_t pal_bmp_cache[128] = { 0 };
+    rs_put_u32_le(pal_bmp_cache + 0, 0u);
+    put_rect(pal_bmp_cache + 4, 7, 0, 8, 1);
+    pal_bmp_cache[20] = RS_SPICE_CLIP_NONE;
+    rs_put_u32_le(pal_bmp_cache + 21, 57u);
+    put_rect(pal_bmp_cache + 25, 0, 0, 1, 1);
+    rs_put_u16_le(pal_bmp_cache + 41, RS_SPICE_ROPD_OP_PUT);
+    pal_bmp_cache[57u + 8u] = RS_SPICE_IMAGE_TYPE_BITMAP;
+    rs_put_u32_le(pal_bmp_cache + 57u + 10u, 1u);
+    rs_put_u32_le(pal_bmp_cache + 57u + 14u, 1u);
+    uint8_t *pb = pal_bmp_cache + 75u;
+    pb[0] = RS_SPICE_BITMAP_FMT_8BIT;
+    pb[1] = RS_SPICE_BITMAP_FLAG_TOP_DOWN | RS_SPICE_BITMAP_FLAG_PAL_CACHE_ME;
+    rs_put_u32_le(pb + 2u, 1u);
+    rs_put_u32_le(pb + 6u, 1u);
+    rs_put_u32_le(pb + 10u, 1u);
+    rs_put_u32_le(pb + 14u, 94u); /* pal_off */
+    pb[18u] = 1u;                 /* pixel idx 1 */
+    rs_put_u64_le(pal_bmp_cache + 94u, 0xfeedfaceULL);
+    rs_put_u16_le(pal_bmp_cache + 94u + 8u, 2u);
+    rs_put_u32_le(pal_bmp_cache + 94u + 10u, 0x00000000u);
+    rs_put_u32_le(pal_bmp_cache + 94u + 14u, 0x00445566u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = pal_bmp_cache, .size = 112u }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (7u * 8u + 0u) * 4u) == 0xff445566u);
+
+    /* Now reference palette 0xfeedface via PAL_FROM_CACHE at [7,1,8,2) */
+    put_rect(pal_bmp_cache + 4, 7, 1, 8, 2);
+    pb[1] = RS_SPICE_BITMAP_FLAG_TOP_DOWN | RS_SPICE_BITMAP_FLAG_PAL_FROM_CACHE;
+    rs_put_u64_le(pb + 14u, 0xfeedfaceULL);
+    pb[22u] = 1u; /* inline pixel right after 8-byte palette_id */
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = pal_bmp_cache, .size = 98u }) == PROVEN_OK);
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (7u * 8u + 1u) * 4u) == 0xff445566u);
+
+    uint8_t inv_pal[8];
+    rs_put_u64_le(inv_pal, 0xfeedfaceULL);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_INVAL_PALETTE,
+        (proven_mem_view_t){ .ptr = inv_pal, .size = sizeof(inv_pal) }) == PROVEN_OK);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = pal_bmp_cache, .size = 98u }) == PROVEN_ERR_NOT_FOUND);
+
+    /* H-09: Dynamic clip list > 256 (300 rects) */
+    size_t big_clip_sz = 20u + 5u + 8u + 4u + 300u * 16u;
+    proven_result_mem_mut_t cbm = alloc.alloc_fn(alloc.ctx, big_clip_sz, 8u);
+    P2_ASSERT(proven_is_ok(cbm.err));
+    uint8_t *cb = cbm.value.ptr;
+    memset(cb, 0, big_clip_sz);
+    rs_put_u32_le(cb + 0, 0u);
+    put_rect(cb + 4, 0, 0, 1, 1);
+    cb[20] = RS_SPICE_CLIP_RECTS;
+    rs_put_u32_le(cb + 21, 33u);
+    rs_put_u32_le(cb + 33, 300u);
+    put_rect(cb + 37, 0, 0, 1, 1);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_COPY_BITS,
+        (proven_mem_view_t){ .ptr = cb, .size = big_clip_sz }) == PROVEN_OK);
+    alloc.free_fn(alloc.ctx, cb);
+
+    /* H-09: Dynamic GLZ dictionary > 256 entries (260 entries) */
+    uint8_t g1[4u + 33u + 4u] = { 0 };
+    rs_put_u32_le(g1 + 0, 37u);
+    rs_put_u32_le(g1 + 4, 0x4c5a2020u);
+    put_u32_be(g1 + 8, 0x00010001u);
+    g1[12] = (uint8_t)((1u << 4) | 8u);
+    put_u32_be(g1 + 13, 1u);
+    put_u32_be(g1 + 17, 1u);
+    put_u32_be(g1 + 21, 4u);
+    g1[37] = 0u; g1[38] = 1u; g1[39] = 2u; g1[40] = 3u;
+    uint8_t gout[4] = { 0 };
+    for (uint64_t gid = 1u; gid <= 260u; ++gid) {
+        g1[31] = (uint8_t)((gid >> 8) & 0xffu);
+        g1[32] = (uint8_t)(gid & 0xffu);
+        put_u32_be(g1 + 33, (uint32_t)(gid - 1u));
+        P2_ASSERT(rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, gid,
+            (proven_mem_view_t){ .ptr = g1, .size = sizeof(g1) }, 0u,
+            1u, 1u, &st.glz_dict, gout, sizeof(gout)) == PROVEN_OK);
+    }
+    P2_ASSERT(rs_glz_dict_find(&st.glz_dict, 1u) != nullptr);
+    P2_ASSERT(rs_glz_dict_find(&st.glz_dict, 260u) != nullptr);
+
+    rs_display_destroy(&st);
+    return 0;
+}
+
 int test_p2_run_all(void) {
     if (test_surface_lifecycle_and_fills() != 0) return 1;
     if (test_draw_copy_bitmap_cache_and_clip() != 0) return 1;
     if (test_lz_lz4_and_quic_bounds() != 0) return 1;
     if (test_display_mode_msg_list_transparent_and_lz_rgba() != 0) return 1;
+    if (test_stream_v2_create_clip_and_crop() != 0) return 1;
+    if (test_codec_v2_lz_glz_lz4_and_alpha() != 0) return 1;
+    if (test_quic_v2_roundtrip_all_formats() != 0) return 1;
+    if (test_display_batch1b_draw_qmask_cache_and_limits() != 0) return 1;
     printf("rubraspice test_p2: all Display and decoder unit tests passed\n");
     return 0;
 }

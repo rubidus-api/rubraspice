@@ -62,21 +62,22 @@ proven_err_t rs_inputs_handle_msg(
     uint16_t msg_type,
     proven_mem_view_t body);
 
+bool rs_xt_is_make_only(uint32_t make_scancode);
 uint32_t rs_xt_make_to_break(uint32_t make_scancode);
 uint32_t rs_win_lparam_to_xt_scancode(uint32_t vk, uint32_t lparam);
 uint32_t rs_win_llhook_to_xt_scancode(uint32_t vk, uint32_t scan_code, bool is_extended);
 
 void rs_inputs_encode_key_down(uint32_t make_scancode, uint8_t out4[4]);
 void rs_inputs_encode_key_up(uint32_t make_scancode, uint8_t out4[4]);
-void rs_inputs_encode_key_modifiers(uint32_t modifiers, uint8_t out4[4]);
-void rs_inputs_encode_mouse_motion(int32_t dx, int32_t dy, uint32_t buttons, uint8_t out12[12]);
+void rs_inputs_encode_key_modifiers(uint32_t modifiers, uint8_t out2[2]);
+void rs_inputs_encode_mouse_motion(int32_t dx, int32_t dy, uint32_t buttons, uint8_t out10[10]);
 void rs_inputs_encode_mouse_position(
     uint32_t x,
     uint32_t y,
     uint32_t buttons,
     uint8_t display_id,
-    uint8_t out13[13]);
-void rs_inputs_encode_mouse_button(uint8_t button, uint32_t buttons, uint8_t out5[5]);
+    uint8_t out11[11]);
+void rs_inputs_encode_mouse_button(uint8_t button, uint32_t buttons, uint8_t out3[3]);
 
 proven_err_t rs_inputs_send_key_down(
     rs_spice_channel_t *ch,

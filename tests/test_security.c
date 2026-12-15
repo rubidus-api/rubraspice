@@ -127,24 +127,21 @@ static int test_c01_copy_bits_overflow_and_clip(void) {
 
 static int test_c02_quic_cross_line_rle(void) {
     proven_allocator_t alloc = proven_heap_allocator();
-    /* 2x3 GRAY image where row 1 triggers RLE runlen=3 spilling across scanline to y=2, x=0 */
+    /* 4x2 GRAY image where row 1 triggers RLE at x=3 (max_run = 1), but bitstream has an over-long RLE (>= 2) */
     uint8_t quic[28] = { 0 };
     rs_put_u32_le(quic + 0, 0x43495551u); /* "QUIC" */
     rs_put_u32_le(quic + 4, 0u);
     rs_put_u32_le(quic + 8, 1u);          /* RS_QUIC_TYPE_GRAY */
-    rs_put_u32_le(quic + 12, 2u);         /* width */
-    rs_put_u32_le(quic + 16, 3u);         /* height */
-    rs_put_u32_le(quic + 20, 0xfd400000u);
+    rs_put_u32_le(quic + 12, 4u);         /* width */
+    rs_put_u32_le(quic + 16, 2u);         /* height */
+    rs_put_u32_le(quic + 20, 0x80ffffffu);
 
-    uint8_t out[2u * 3u * 4u];
+    uint8_t out[4u * 2u * 4u];
     memset(out, 0x5au, sizeof(out));
     SEC_ASSERT(rs_decode_quic(
         alloc,
         (proven_mem_view_t){ .ptr = quic, .size = sizeof(quic) },
-        2u, 3u, out, sizeof(out)) == PROVEN_OK);
-    for (size_t i = 0; i < 6u; ++i) {
-        SEC_ASSERT(rs_get_u32_le(out + i * 4u) == 0xff000000u);
-    }
+        4u, 2u, out, sizeof(out)) == PROVEN_ERR_INVALID_FORMAT);
     return 0;
 }
 
@@ -164,22 +161,26 @@ static int test_c06_h06_h07_h08_display_hardening(void) {
         &st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
         (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) }) == PROVEN_OK);
 
-    /* H-06: STREAM_CREATE < 56 bytes must be rejected (was 48 bytes -> 8B OOB read) */
-    uint8_t stc55[55] = { 0 };
+    /* SPICE v2 STREAM_CREATE < 51 bytes must be rejected; 51 bytes with CLIP_NONE accepted */
+    uint8_t stc50[50] = { 0 };
     SEC_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
-        (proven_mem_view_t){ .ptr = stc55, .size = sizeof(stc55) }) == PROVEN_ERR_INVALID_FORMAT);
+        (proven_mem_view_t){ .ptr = stc50, .size = sizeof(stc50) }) == PROVEN_ERR_INVALID_FORMAT);
 
-    uint8_t stc56[56] = { 0 };
-    rs_put_u32_le(stc56 + 0, 0u);  /* surface_id */
-    rs_put_u32_le(stc56 + 4, 1u);  /* stream id */
-    rs_put_u32_le(stc56 + 12, RS_SPICE_VIDEO_CODEC_H264);
-    rs_put_u32_le(stc56 + 24, 4u); /* stream_w */
-    rs_put_u32_le(stc56 + 28, 4u); /* stream_h */
-    sec_put_rect(stc56 + 40, 0, 0, 4, 4);
+    uint8_t stc51[51] = { 0 };
+    rs_put_u32_le(stc51 + 0, 0u);  /* surface_id */
+    rs_put_u32_le(stc51 + 4, 1u);  /* stream id */
+    stc51[8] = 0u;                 /* flags */
+    stc51[9] = RS_SPICE_VIDEO_CODEC_H264;
+    rs_put_u32_le(stc51 + 18, 4u); /* stream_w */
+    rs_put_u32_le(stc51 + 22, 4u); /* stream_h */
+    rs_put_u32_le(stc51 + 26, 4u); /* src_w */
+    rs_put_u32_le(stc51 + 30, 4u); /* src_h */
+    sec_put_rect(stc51 + 34, 0, 0, 4, 4);
+    stc51[50] = RS_SPICE_CLIP_NONE;
     SEC_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
-        (proven_mem_view_t){ .ptr = stc56, .size = sizeof(stc56) }) == PROVEN_OK);
+        (proven_mem_view_t){ .ptr = stc51, .size = sizeof(stc51) }) == PROVEN_OK);
 
     /* C-06: PROVEN_ERR_AGAIN skips blit and does not count as unhandled */
     uint8_t sdata[16] = { 0 };
@@ -377,8 +378,9 @@ typedef struct {
 static void sec_on_stream_destroy(void *vctx, uint32_t stream_id) {
     sec_stream_cb_ctx_t *ctx = (sec_stream_cb_ctx_t *)vctx;
     if (ctx->destroy_count < 16u) {
-        ctx->destroyed_ids[ctx->destroy_count++] = stream_id;
+        ctx->destroyed_ids[ctx->destroy_count] = stream_id;
     }
+    ++ctx->destroy_count;
 }
 
 static void sec_on_stream_destroy_all(void *vctx) {
@@ -592,13 +594,13 @@ static int test_r2_quic_and_rsa(void) {
         alloc, (proven_mem_view_t){ .ptr = qhdr_dos, .size = sizeof(qhdr_dos) },
         dos_w, 1u, dos_out, sizeof(dos_out)) == PROVEN_ERR_INVALID_FORMAT);
 
-    /* M-11: rs_quic_u2s negative residual (sym=1 -> -1) keeps model state aligned */
+    /* M-11: xlatL2U odd-symbol negative residuals (-1 -> sym 1, -2 -> sym 3) */
     uint8_t qneg[24] = { 0 };
     qneg[0] = 'Q'; qneg[1] = 'U'; qneg[2] = 'I'; qneg[3] = 'C';
     rs_put_u32_le(qneg + 8, 1u);  /* GRAY */
     rs_put_u32_le(qneg + 12, 4u); /* width = 4 */
     rs_put_u32_le(qneg + 16, 1u); /* height = 1 */
-    rs_put_u32_le(qneg + 20, 0x2005e000u);
+    rs_put_u32_le(qneg + 20, 0x828a8198u);
     uint8_t qneg_out[16] = { 0 };
     SEC_ASSERT(rs_decode_quic(
         alloc, (proven_mem_view_t){ .ptr = qneg, .size = sizeof(qneg) },
@@ -638,6 +640,24 @@ static int test_r2_quic_and_rsa(void) {
     SEC_ASSERT(memcmp(c0a, c0b, sizeof(c0a)) == 0);
     SEC_ASSERT(memcmp(c0a, cF, sizeof(c0a)) != 0);
     return 0;
+}
+
+typedef struct {
+    size_t   count;
+    uint16_t types[4];
+    uint32_t sizes[4];
+    uint8_t  first_byte[4];
+} sec_dispatch_cap_t;
+
+static proven_err_t sec_capture_submsg_cb(void *ctx, uint16_t sub_type, proven_mem_view_t sub_body) {
+    sec_dispatch_cap_t *c = (sec_dispatch_cap_t *)ctx;
+    if (c->count < 4u) {
+        c->types[c->count] = sub_type;
+        c->sizes[c->count] = (uint32_t)sub_body.size;
+        c->first_byte[c->count] = (sub_body.size > 0u && sub_body.ptr != nullptr) ? sub_body.ptr[0] : 0u;
+    }
+    ++c->count;
+    return PROVEN_OK;
 }
 
 static proven_err_t sec_dummy_submsg_cb(void *ctx, uint16_t sub_type, proven_mem_view_t sub_body) {
@@ -723,6 +743,66 @@ static int test_r2_protocol_msg_list_and_ack(void) {
 
     (void)proven_net_close(&pair[0]);
     (void)proven_net_close(&pair[1]);
+
+    /* H-29: rs_spice_channel_dispatch_msg handles SET_ACK + PING + channel payload inside RS_SPICE_MSG_LIST */
+    proven_net_conn_t dpair[2];
+    SEC_ASSERT(proven_net_pair(&dpair[0], &dpair[1]) == PROVEN_OK);
+    rs_spice_channel_t dch = { 0 };
+    dch.transport = proven_net_conn_transport(&dpair[0]);
+    dch.mini_header = true;
+    dch.max_msg_bytes = 65536u;
+    proven_transport_t dpeer = proven_net_conn_transport(&dpair[1]);
+
+    uint8_t list_msg[2u + 12u + (6u + 8u) + (6u + 12u) + (6u + 4u)];
+    memset(list_msg, 0, sizeof(list_msg));
+    size_t lpos = 2u + 12u;
+    rs_put_u16_le(list_msg + 0u, 3u);
+    /* Sub 0: SET_ACK (gen=7, win=16) */
+    rs_put_u32_le(list_msg + 2u, (uint32_t)lpos);
+    rs_put_u16_le(list_msg + lpos + 0u, RS_SPICE_MSG_SET_ACK);
+    rs_put_u32_le(list_msg + lpos + 2u, 8u);
+    rs_put_u32_le(list_msg + lpos + 6u, 7u);
+    rs_put_u32_le(list_msg + lpos + 10u, 16u);
+    lpos += 14u;
+    /* Sub 1: PING (id=0x11223344, ts=0x5566778899aabbcc) */
+    rs_put_u32_le(list_msg + 6u, (uint32_t)lpos);
+    rs_put_u16_le(list_msg + lpos + 0u, RS_SPICE_MSG_PING);
+    rs_put_u32_le(list_msg + lpos + 2u, 12u);
+    rs_put_u32_le(list_msg + lpos + 6u, 0x11223344u);
+    rs_put_u64_le(list_msg + lpos + 10u, 0x5566778899aabbccULL);
+    lpos += 18u;
+    /* Sub 2: Channel payload (type=101, size=4, byte0=0x5a) */
+    rs_put_u32_le(list_msg + 10u, (uint32_t)lpos);
+    rs_put_u16_le(list_msg + lpos + 0u, 101u);
+    rs_put_u32_le(list_msg + lpos + 2u, 4u);
+    list_msg[lpos + 6u] = 0x5au;
+
+    rs_spice_msg_hdr_t lhdr = { .type = RS_SPICE_MSG_LIST, .size = sizeof(list_msg) };
+    sec_dispatch_cap_t dcap = { 0 };
+    SEC_ASSERT(rs_spice_channel_dispatch_msg(
+        &dch, &lhdr,
+        (proven_mem_view_t){ .ptr = list_msg, .size = sizeof(list_msg) },
+        proven_net_deadline_in(1000u), sec_capture_submsg_cb, &dcap) == PROVEN_OK);
+    SEC_ASSERT(dcap.count == 1u && dcap.types[0] == 101u && dcap.sizes[0] == 4u && dcap.first_byte[0] == 0x5au);
+    SEC_ASSERT(dch.ack_generation == 7u && dch.ack_window == 16u);
+
+    /* Verify ACK_SYNC (6+4=10B) and PONG (6+12=18B) were both emitted on peer */
+    uint8_t replies[28];
+    size_t got_tot = 0u;
+    while (got_tot < sizeof(replies)) {
+        proven_result_size_t rr = proven_transport_read(
+            dpeer, (proven_mem_mut_t){ .ptr = replies + got_tot, .size = sizeof(replies) - got_tot },
+            proven_net_deadline_in(1000u));
+        SEC_ASSERT(proven_is_ok(rr.err) && rr.value > 0u);
+        got_tot += rr.value;
+    }
+    SEC_ASSERT(rs_get_u16_le(replies + 0u) == RS_SPICE_MSGC_ACK_SYNC);
+    SEC_ASSERT(rs_get_u32_le(replies + 6u) == 7u);
+    SEC_ASSERT(rs_get_u16_le(replies + 10u) == RS_SPICE_MSGC_PONG);
+    SEC_ASSERT(rs_get_u32_le(replies + 16u) == 0x11223344u);
+
+    (void)proven_net_close(&dpair[0]);
+    (void)proven_net_close(&dpair[1]);
     return 0;
 }
 
@@ -773,10 +853,10 @@ static int test_r2_display_hardening(void) {
     uint8_t malpha[64] = { 0 };
     sec_put_rect(malpha + 4, 0, 0, 4, 4);
     malpha[20] = RS_SPICE_CLIP_NONE;
-    rs_put_u32_le(malpha + 24, 0u); /* src_bitmap_off == 0 */
+    rs_put_u32_le(malpha + 23, 0u); /* src_bitmap_off == 0 */
     SEC_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND,
-        (proven_mem_view_t){ .ptr = malpha, .size = 44u }) == PROVEN_ERR_INVALID_FORMAT);
+        (proven_mem_view_t){ .ptr = malpha, .size = 43u }) == PROVEN_ERR_INVALID_FORMAT);
 
     uint8_t mtrans[64] = { 0 };
     sec_put_rect(mtrans + 4, 0, 0, 4, 4);
@@ -793,12 +873,13 @@ static int test_r2_display_hardening(void) {
     st.stream_destroy_fn = sec_on_stream_destroy;
     st.stream_destroy_all_fn = sec_on_stream_destroy_all;
 
-    uint8_t sc_msg[56] = { 0 };
+    uint8_t sc_msg[51] = { 0 };
     rs_put_u32_le(sc_msg + 0, 0u);
     rs_put_u32_le(sc_msg + 4, 77u);
-    rs_put_u32_le(sc_msg + 12, RS_SPICE_VIDEO_CODEC_H264);
-    rs_put_u32_le(sc_msg + 24, 64u);
-    rs_put_u32_le(sc_msg + 28, 64u);
+    sc_msg[9] = RS_SPICE_VIDEO_CODEC_H264;
+    rs_put_u32_le(sc_msg + 18, 64u);
+    rs_put_u32_le(sc_msg + 22, 64u);
+    sc_msg[50] = RS_SPICE_CLIP_NONE;
     for (unsigned rep = 0u; rep < RS_DISPLAY_MAX_STREAMS + 2u; ++rep) {
         SEC_ASSERT(rs_display_handle_msg(
             &st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
@@ -816,16 +897,28 @@ static int test_r2_display_hardening(void) {
         (proven_mem_view_t){ 0 }) == PROVEN_OK);
     SEC_ASSERT(sctx.destroy_all_count == 1u);
 
-    /* L-06: JPEG_ALPHA field order (jflags, jpeg_size, data_size) + bottom-up LZ alpha via ALPHA_BLEND */
+    /* Seed [0,0,2,2) on primary surface 0 with green 0x80 so premultiplied Over + alpha flip is observable */
+    uint8_t bgfill[41] = { 0 };
+    rs_put_u32_le(bgfill + 0, 0u);
+    sec_put_rect(bgfill + 4, 0, 0, 2, 2);
+    bgfill[20] = RS_SPICE_CLIP_NONE;
+    bgfill[21] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(bgfill + 22, 0x00008000u);
+    rs_put_u16_le(bgfill + 26, RS_SPICE_ROPD_OP_PUT);
+    SEC_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = bgfill, .size = sizeof(bgfill) }) == PROVEN_OK);
+
+    /* L-06/C-05/M-09: JPEG_ALPHA field order + 28-byte "  ZL" XXXA tail + premultiplied Over */
     uint8_t jalpha[128] = { 0 };
     rs_put_u32_le(jalpha + 0, 0u);
     sec_put_rect(jalpha + 4, 0, 0, 2, 2);
     jalpha[20] = RS_SPICE_CLIP_NONE;
-    rs_put_u16_le(jalpha + 21, 0u);   /* alpha_flags */
-    jalpha[23] = 255u;                /* global_alpha */
-    rs_put_u32_le(jalpha + 24, 44u);  /* src_bitmap_off = 44 */
-    sec_put_rect(jalpha + 28, 0, 0, 2, 2);
-    uint8_t *desc = jalpha + 44u;
+    jalpha[21] = 0u;                  /* alpha_flags (flags8) */
+    jalpha[22] = 255u;                /* global_alpha */
+    rs_put_u32_le(jalpha + 23, 43u);  /* src_bitmap_off = 43 */
+    sec_put_rect(jalpha + 27, 0, 0, 2, 2);
+    uint8_t *desc = jalpha + 43u;
     rs_put_u64_le(desc + 0, 42u); /* id = 42 */
     desc[8] = RS_SPICE_IMAGE_TYPE_JPEG_ALPHA;
     desc[9] = RS_SPICE_IMAGE_FLAG_CACHE_ME;
@@ -834,20 +927,38 @@ static int test_r2_display_hardening(void) {
     uint8_t *jp = desc + 18u;
     jp[0] = 0u; /* top_down = false -> alpha flipped */
     rs_put_u32_le(jp + 1, 2u); /* jpeg_size */
-    rs_put_u32_le(jp + 5, 2u + 5u); /* data_size */
+    rs_put_u32_le(jp + 5, 2u + 28u + 5u); /* data_size */
     jp[9] = 0xffu; jp[10] = 0xd8u; /* dummy jpeg bytes */
-    jp[11] = 3u; /* LZ literal 4 alpha bytes */
-    jp[12] = 0x11u; jp[13] = 0x22u; jp[14] = 0x33u; jp[15] = 0x44u;
+    uint8_t *lz_hdr = jp + 11u;
+    rs_put_u32_le(lz_hdr + 0u, 0x4c5a2020u); /* "  ZL" */
+    lz_hdr[4] = 0u; lz_hdr[5] = 1u; lz_hdr[6] = 0u; lz_hdr[7] = 1u; /* v1.1 BE */
+    lz_hdr[11] = 10u; /* RS_LZ_TYPE_XXXA BE */
+    lz_hdr[15] = 2u;  /* width=2 BE */
+    lz_hdr[19] = 2u;  /* height=2 BE */
+    lz_hdr[23] = 8u;  /* stride=8 BE */
+    /* lz_top_down (bytes 24..27) = 0 */
+    lz_hdr[28] = 3u; /* LZ literal 4 alpha bytes */
+    lz_hdr[29] = 0x11u; lz_hdr[30] = 0x22u; lz_hdr[31] = 0x33u; lz_hdr[32] = 0x44u;
     SEC_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND,
-        (proven_mem_view_t){ .ptr = jalpha, .size = 44u + 18u + 16u }) == PROVEN_OK);
+        (proven_mem_view_t){ .ptr = jalpha, .size = 43u + 18u + 9u + 2u + 28u + 5u }) == PROVEN_OK);
+
+    /* Missing alpha tail on JPEG_ALPHA (data_size == jsize) must fail */
+    uint8_t jalpha_no_tail[128];
+    memcpy(jalpha_no_tail, jalpha, sizeof(jalpha));
+    rs_put_u64_le(jalpha_no_tail + 43u, 43u);
+    jalpha_no_tail[43u + 9u] = 0u;
+    rs_put_u32_le(jalpha_no_tail + 43u + 18u + 5u, 2u);
+    SEC_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND,
+        (proven_mem_view_t){ .ptr = jalpha_no_tail, .size = 43u + 18u + 9u + 2u }) == PROVEN_ERR_INVALID_FORMAT);
     const rs_surface_t *prim = rs_display_primary(&st);
     SEC_ASSERT(prim != nullptr);
-    /* Green channel is 0x55 (85): row0 alphas {0x33=51, 0x44=68}, row1 alphas {0x11=17, 0x22=34} */
-    SEC_ASSERT(prim->pixels[1] == (uint8_t)((0x55u * 0x33u) / 255u) &&
-               prim->pixels[5] == (uint8_t)((0x55u * 0x44u) / 255u));
-    SEC_ASSERT(prim->pixels[(8u * 1u + 0u) * 4u + 1u] == (uint8_t)((0x55u * 0x11u) / 255u) &&
-               prim->pixels[(8u * 1u + 1u) * 4u + 1u] == (uint8_t)((0x55u * 0x22u) / 255u));
+    /* Premultiplied Over on bg=0x80 with srcG=0x55: row0 a={0x33,0x44}->G={187,178}, row1 a={0x11,0x22}->G={204,195} */
+    SEC_ASSERT(prim->pixels[1] == (uint8_t)(0x55u + (0x80u * (255u - 0x33u)) / 255u) &&
+               prim->pixels[5] == (uint8_t)(0x55u + (0x80u * (255u - 0x44u)) / 255u));
+    SEC_ASSERT(prim->pixels[(8u * 1u + 0u) * 4u + 1u] == (uint8_t)(0x55u + (0x80u * (255u - 0x11u)) / 255u) &&
+               prim->pixels[(8u * 1u + 1u) * 4u + 1u] == (uint8_t)(0x55u + (0x80u * (255u - 0x22u)) / 255u));
 
     /* M-14: INVAL_LIST skips type != 1 and evicts type == 1 */
     uint8_t inv[2u + 9u] = { 0 };
@@ -864,7 +975,7 @@ static int test_r2_display_hardening(void) {
     desc[9] = 0u;
     SEC_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND,
-        (proven_mem_view_t){ .ptr = jalpha, .size = 44u + 18u }) == PROVEN_OK);
+        (proven_mem_view_t){ .ptr = jalpha, .size = 43u + 18u }) == PROVEN_OK);
     SEC_ASSERT(st.stats.img_cache_hits == 1u);
 
     inv[2] = 1u; /* pixmap */
@@ -873,7 +984,7 @@ static int test_r2_display_hardening(void) {
         (proven_mem_view_t){ .ptr = inv, .size = sizeof(inv) }) == PROVEN_OK);
     SEC_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND,
-        (proven_mem_view_t){ .ptr = jalpha, .size = 44u + 18u }) == PROVEN_ERR_NOT_FOUND);
+        (proven_mem_view_t){ .ptr = jalpha, .size = 43u + 18u }) == PROVEN_ERR_NOT_FOUND);
 
     rs_display_destroy(&st);
     SEC_ASSERT(sctx.destroy_all_count == 2u);
@@ -883,41 +994,76 @@ static int test_r2_display_hardening(void) {
 static int test_r2_vdagent_inputs_cursor(void) {
     proven_allocator_t alloc = proven_heap_allocator();
 
-    /* M-15: Interleaved VDP_CLIENT_PORT and VDP_SERVER_PORT partial chunks */
+    /* M-15: Mid-header split + back-to-back VDAgentMessage framing on raw Main stream + oversized reject */
     rs_vdagent_rx_t rx;
     rs_vdagent_rx_init(&rx, alloc, 4096u);
-    uint8_t pkt[256] = { 0 };
-    size_t off = 0u;
-    /* Port 1 partial 10B of msg header (type=4, size=2) */
-    rs_put_u32_le(pkt + off, RS_VDP_CLIENT_PORT); off += 4u;
-    rs_put_u32_le(pkt + off, 10u); off += 4u;
-    rs_put_u32_le(pkt + off, RS_VD_AGENT_PROTOCOL);
-    rs_put_u32_le(pkt + off + 4, RS_VD_AGENT_CLIPBOARD);
-    off += 10u;
-    /* Port 2 complete 21B message (type=7, size=1, payload=0xAA) */
-    rs_put_u32_le(pkt + off, RS_VDP_SERVER_PORT); off += 4u;
-    rs_put_u32_le(pkt + off, 21u); off += 4u;
-    rs_put_u32_le(pkt + off, RS_VD_AGENT_PROTOCOL);
-    rs_put_u32_le(pkt + off + 4, RS_VD_AGENT_CLIPBOARD_GRAB);
-    rs_put_u64_le(pkt + off + 8, 0u);
-    rs_put_u32_le(pkt + off + 16, 1u);
-    pkt[off + 20] = 0xAAu;
-    off += 21u;
-    /* Port 1 remaining 12B (10B hdr tail + 2B payload 0xBB,0xCC) */
-    rs_put_u32_le(pkt + off, RS_VDP_CLIENT_PORT); off += 4u;
-    rs_put_u32_le(pkt + off, 12u); off += 4u;
-    rs_put_u32_le(pkt + off + 6, 2u);
-    pkt[off + 10] = 0xBBu;
-    pkt[off + 11] = 0xCCu;
-    off += 12u;
+    uint8_t pkt1[10] = { 0 };
+    rs_put_u32_le(pkt1 + 0, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(pkt1 + 4, RS_VD_AGENT_CLIPBOARD);
+
+    uint8_t pkt2[12 + 21] = { 0 };
+    rs_put_u32_le(pkt2 + 6, 2u); /* size = 2 */
+    pkt2[10] = 0xBBu;
+    pkt2[11] = 0xCCu;
+    /* Back-to-back complete 21B message (type=CLIPBOARD_GRAB, size=1, payload=0xAA) */
+    rs_put_u32_le(pkt2 + 12 + 0, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(pkt2 + 12 + 4, RS_VD_AGENT_CLIPBOARD_GRAB);
+    rs_put_u64_le(pkt2 + 12 + 8, 0u);
+    rs_put_u32_le(pkt2 + 12 + 16, 1u);
+    pkt2[12 + 20] = 0xAAu;
 
     sec_vd_cb_ctx_t vdctx = { 0 };
     SEC_ASSERT(rs_vdagent_rx_feed(
-        &rx, (proven_mem_view_t){ .ptr = pkt, .size = off },
+        &rx, (proven_mem_view_t){ .ptr = pkt1, .size = sizeof(pkt1) },
+        sec_on_vd_msg, &vdctx) == PROVEN_OK);
+    SEC_ASSERT(vdctx.count == 0u);
+    SEC_ASSERT(rs_vdagent_rx_feed(
+        &rx, (proven_mem_view_t){ .ptr = pkt2, .size = sizeof(pkt2) },
         sec_on_vd_msg, &vdctx) == PROVEN_OK);
     SEC_ASSERT(vdctx.count == 2u);
-    SEC_ASSERT(vdctx.types[0] == RS_VD_AGENT_CLIPBOARD_GRAB && vdctx.sizes[0] == 1u && vdctx.first_byte[0] == 0xAAu);
-    SEC_ASSERT(vdctx.types[1] == RS_VD_AGENT_CLIPBOARD && vdctx.sizes[1] == 2u && vdctx.first_byte[1] == 0xBBu);
+    SEC_ASSERT(vdctx.types[0] == RS_VD_AGENT_CLIPBOARD && vdctx.sizes[0] == 2u && vdctx.first_byte[0] == 0xBBu);
+    SEC_ASSERT(vdctx.types[1] == RS_VD_AGENT_CLIPBOARD_GRAB && vdctx.sizes[1] == 1u && vdctx.first_byte[1] == 0xAAu);
+
+    uint8_t big_msg[RS_VD_AGENT_MSG_HDR_SIZE + 4097u];
+    memset(big_msg, 0x11, sizeof(big_msg));
+    rs_put_u32_le(big_msg + 0, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(big_msg + 4, RS_VD_AGENT_CLIPBOARD);
+    rs_put_u64_le(big_msg + 8, 0u);
+    rs_put_u32_le(big_msg + 16, 4097u); /* > max_msg_bytes (4096) */
+    /* Embed a forged inner FILE_XFER_START inside the oversized payload */
+    rs_put_u32_le(big_msg + RS_VD_AGENT_MSG_HDR_SIZE + 0u, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(big_msg + RS_VD_AGENT_MSG_HDR_SIZE + 4u, RS_VD_AGENT_FILE_XFER_START);
+    rs_put_u64_le(big_msg + RS_VD_AGENT_MSG_HDR_SIZE + 8u, 0u);
+    rs_put_u32_le(big_msg + RS_VD_AGENT_MSG_HDR_SIZE + 16u, 0u);
+    SEC_ASSERT(rs_vdagent_rx_feed(
+        &rx, (proven_mem_view_t){ .ptr = big_msg, .size = sizeof(big_msg) },
+        sec_on_vd_msg, &vdctx) == PROVEN_ERR_OVERFLOW);
+    SEC_ASSERT(!rx.stream.in_msg && rx.stream.skip_remaining == 0u && vdctx.count == 2u);
+
+    uint8_t z_msg[RS_VD_AGENT_MSG_HDR_SIZE] = { 0 };
+    rs_put_u32_le(z_msg + 0, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(z_msg + 4, RS_VD_AGENT_CLIPBOARD_RELEASE);
+    SEC_ASSERT(rs_vdagent_rx_feed(
+        &rx, (proven_mem_view_t){ .ptr = z_msg, .size = sizeof(z_msg) },
+        sec_on_vd_msg, &vdctx) == PROVEN_OK);
+    SEC_ASSERT(vdctx.count == 3u && vdctx.types[2] == RS_VD_AGENT_CLIPBOARD_RELEASE && vdctx.sizes[2] == 0u);
+
+    /* H-13: invalid protocol latches corrupt until rx_reset */
+    uint8_t bad_proto[RS_VD_AGENT_MSG_HDR_SIZE] = { 0 };
+    rs_put_u32_le(bad_proto + 0, 99u);
+    SEC_ASSERT(rs_vdagent_rx_feed(
+        &rx, (proven_mem_view_t){ .ptr = bad_proto, .size = sizeof(bad_proto) },
+        sec_on_vd_msg, &vdctx) == PROVEN_ERR_INVALID_FORMAT);
+    SEC_ASSERT(rx.stream.corrupt);
+    SEC_ASSERT(rs_vdagent_rx_feed(
+        &rx, (proven_mem_view_t){ .ptr = z_msg, .size = sizeof(z_msg) },
+        sec_on_vd_msg, &vdctx) == PROVEN_ERR_INVALID_FORMAT);
+    rs_vdagent_rx_reset(&rx);
+    SEC_ASSERT(!rx.stream.corrupt);
+    SEC_ASSERT(rs_vdagent_rx_feed(
+        &rx, (proven_mem_view_t){ .ptr = z_msg, .size = sizeof(z_msg) },
+        sec_on_vd_msg, &vdctx) == PROVEN_OK);
+    SEC_ASSERT(vdctx.count == 4u);
     rs_vdagent_rx_destroy(&rx);
 
     /* M-15: parse_clipboard_grab overflow -> PROVEN_ERR_OUT_OF_BOUNDS with full count */
@@ -977,27 +1123,74 @@ static int test_r2_vdagent_inputs_cursor(void) {
     SEC_ASSERT(rs_input_tracker_drain(&trk, sc2, 2u, &bmask) == 1u);
     SEC_ASSERT(sc2[0] == 0x451de1u && bmask == 0u);
 
-    /* L-04: CURSOR_SET hot_x >= w leaves st->x/y/visible unchanged */
+    /* H-15: CURSOR_SET hot_x >= w clamps cleanly; invalid w=0 leaves st->x/y/visible unchanged */
     rs_cursor_state_t cst;
     rs_cursor_init(&cst, alloc);
+    uint8_t clamp_cur[24 + 16] = { 0 };
+    rs_put_u16_le(clamp_cur + 0, 10u);
+    rs_put_u16_le(clamp_cur + 2, 20u);
+    clamp_cur[4] = 1u;
+    rs_put_u16_le(clamp_cur + 5, 0u);
+    clamp_cur[15] = RS_SPICE_CURSOR_TYPE_ALPHA;
+    rs_put_u16_le(clamp_cur + 16, 2u); /* w = 2 */
+    rs_put_u16_le(clamp_cur + 18, 2u); /* h = 2 */
+    rs_put_u16_le(clamp_cur + 20, 9u); /* hot_x = 9 >= w -> clamped to 1 */
+    rs_put_u16_le(clamp_cur + 22, 5u); /* hot_y = 5 >= h -> clamped to 1 */
+    SEC_ASSERT(rs_cursor_handle_msg(
+        &cst, RS_SPICE_MSG_CURSOR_SET,
+        (proven_mem_view_t){ .ptr = clamp_cur, .size = sizeof(clamp_cur) }) == PROVEN_OK);
+    SEC_ASSERT(cst.current.hot_x == 1u && cst.current.hot_y == 1u);
+
     cst.x = 123;
     cst.y = 456;
     cst.visible = false;
-    uint8_t bad_cur[24 + 16] = { 0 };
+    uint8_t bad_cur[24] = { 0 };
     rs_put_u16_le(bad_cur + 0, 99u);
     rs_put_u16_le(bad_cur + 2, 88u);
     bad_cur[4] = 1u;
     rs_put_u16_le(bad_cur + 5, 0u);
     bad_cur[15] = RS_SPICE_CURSOR_TYPE_ALPHA;
-    rs_put_u16_le(bad_cur + 16, 2u); /* w = 2 */
-    rs_put_u16_le(bad_cur + 18, 2u); /* h = 2 */
-    rs_put_u16_le(bad_cur + 20, 2u); /* hot_x = 2 >= w (invalid) */
-    rs_put_u16_le(bad_cur + 22, 0u);
+    rs_put_u16_le(bad_cur + 16, 0u); /* invalid w = 0 */
+    rs_put_u16_le(bad_cur + 18, 2u);
     SEC_ASSERT(rs_cursor_handle_msg(
         &cst, RS_SPICE_MSG_CURSOR_SET,
         (proven_mem_view_t){ .ptr = bad_cur, .size = sizeof(bad_cur) }) == PROVEN_ERR_INVALID_FORMAT);
     SEC_ASSERT(cst.x == 123 && cst.y == 456 && !cst.visible);
     rs_cursor_destroy(&cst);
+
+    /* M-24: COM1/2/3 superscript reserved names, strict UTF-8, GKeyFile unescape, duplicate/bad size */
+    char sname[260] = { 0 };
+    SEC_ASSERT(rs_vdagent_sanitize_filename(
+        PROVEN_LIT("COM\xc2\xb9.txt"), sname, sizeof(sname)) == PROVEN_ERR_INVALID_ARG);
+    SEC_ASSERT(rs_vdagent_sanitize_filename(
+        PROVEN_LIT("lpt\xc2\xb2.dat"), sname, sizeof(sname)) == PROVEN_ERR_INVALID_ARG);
+    SEC_ASSERT(rs_vdagent_sanitize_filename(
+        PROVEN_LIT("com\xc2\xb3"), sname, sizeof(sname)) == PROVEN_ERR_INVALID_ARG);
+
+    static const uint8_t bad_utf8[] = { 'a', 0xC0u, 0xAFu, 0xEDu, 0xA0u, 0x80u, 'b' };
+    SEC_ASSERT(rs_vdagent_sanitize_filename(
+        (proven_u8str_view_t){ .ptr = bad_utf8, .size = sizeof(bad_utf8) },
+        sname, sizeof(sname)) == PROVEN_OK);
+    SEC_ASSERT(strcmp(sname, "a_____b") == 0);
+
+    static const char fx_gkey[] =
+        "\x09\x00\x00\x00[vdagent-file-xfer]\nname=my\\sfile\\sname.txt\nsize=42\n";
+    SEC_ASSERT(rs_vdagent_parse_file_xfer_start(
+        (proven_mem_view_t){ .ptr = (const uint8_t *)fx_gkey, .size = sizeof(fx_gkey) - 1u },
+        &fid, fname, sizeof(fname), &fsz) == PROVEN_OK);
+    SEC_ASSERT(fid == 9u && strcmp(fname, "my file name.txt") == 0 && fsz == 42u);
+
+    static const char fx_dup_sz[] =
+        "\x0a\x00\x00\x00[vdagent-file-xfer]\nname=a.txt\nsize=10\nsize=bogus\n";
+    SEC_ASSERT(rs_vdagent_parse_file_xfer_start(
+        (proven_mem_view_t){ .ptr = (const uint8_t *)fx_dup_sz, .size = sizeof(fx_dup_sz) - 1u },
+        &fid, fname, sizeof(fname), &fsz) == PROVEN_ERR_INVALID_FORMAT);
+
+    static const char fx_bad_sz[] =
+        "\x0b\x00\x00\x00[vdagent-file-xfer]\nname=a.txt\nsize=12abc\n";
+    SEC_ASSERT(rs_vdagent_parse_file_xfer_start(
+        (proven_mem_view_t){ .ptr = (const uint8_t *)fx_bad_sz, .size = sizeof(fx_bad_sz) - 1u },
+        &fid, fname, sizeof(fname), &fsz) == PROVEN_ERR_INVALID_FORMAT);
     return 0;
 }
 
@@ -1146,6 +1339,240 @@ static int test_r3_ini_and_config_hardening(void) {
     SEC_ASSERT(!prev_gs.default_tls);
     SEC_ASSERT(prev_gs.forced_width == 1600u);
 
+    /* Batch 5 M-36: BOM strip, empty key rejection, CI profile keys, forced_width overflow, ca_path space check */
+    static const char ini_bom_ci[] =
+        "\xEF\xBB\xBF"
+        "[settings]\n"
+        "download_dir=  /tmp/clean  \n"
+        "[CIProf]\n"
+        "HOST=10.0.0.9\n"
+        "PORT=5910\n"
+        "TLS=off\n"
+        "CA_PATH=/etc/ca.pem\n";
+    rs_profile_list_t bpl;
+    rs_global_settings_t bgs;
+    rs_profile_list_init(&bpl);
+    rs_settings_defaults(&bgs);
+    SEC_ASSERT(rs_config_parse(&bpl, &bgs, (proven_u8str_view_t){
+        .ptr = (const uint8_t *)ini_bom_ci, .size = sizeof(ini_bom_ci) - 1u
+    }) == PROVEN_OK);
+    SEC_ASSERT(strcmp(bgs.download_dir, "/tmp/clean") == 0);
+    SEC_ASSERT(bpl.count == 1u && strcmp(bpl.items[0].host, "10.0.0.9") == 0);
+    SEC_ASSERT(bpl.items[0].port == 5910u && !bpl.items[0].use_tls);
+    SEC_ASSERT(strcmp(bpl.items[0].ca_path, "/etc/ca.pem") == 0);
+
+    static const char ini_empty_key1[] = "[settings]\n=1\n";
+    SEC_ASSERT(rs_config_parse(&bpl, &bgs, (proven_u8str_view_t){
+        .ptr = (const uint8_t *)ini_empty_key1, .size = sizeof(ini_empty_key1) - 1u
+    }) == PROVEN_ERR_INVALID_FORMAT);
+
+    static const char ini_empty_key2[] = "[p]\nhost=10.0.0.1\nport=5900\n=bad\n";
+    SEC_ASSERT(rs_config_parse(&bpl, &bgs, (proven_u8str_view_t){
+        .ptr = (const uint8_t *)ini_empty_key2, .size = sizeof(ini_empty_key2) - 1u
+    }) == PROVEN_ERR_INVALID_FORMAT);
+
+    static const char ini_fw_ovf[] = "[settings]\nforced_width=99999999999999999999\n";
+    SEC_ASSERT(rs_config_parse(&bpl, &bgs, (proven_u8str_view_t){
+        .ptr = (const uint8_t *)ini_fw_ovf, .size = sizeof(ini_fw_ovf) - 1u
+    }) == PROVEN_ERR_INVALID_FORMAT);
+
+    rs_profile_t space_ca = { .name = "ok", .host = "10.0.0.1", .port = 5900u, .use_tls = true };
+    snprintf(space_ca.ca_path, sizeof(space_ca.ca_path), " /etc/ca.pem");
+    SEC_ASSERT(rs_profile_validate(&space_ca) == PROVEN_ERR_INVALID_ARG);
+    snprintf(space_ca.ca_path, sizeof(space_ca.ca_path), "/etc/ca.pem ");
+    SEC_ASSERT(rs_profile_validate(&space_ca) == PROVEN_ERR_INVALID_ARG);
+
+    return 0;
+}
+
+static size_t sec_build_link_reply(
+    uint8_t *out,
+    uint32_t minor,
+    uint32_t err_code,
+    uint32_t common_caps) {
+    rs_put_u32_le(out + 0, RS_SPICE_MAGIC);
+    rs_put_u32_le(out + 4, RS_SPICE_VERSION_MAJOR);
+    rs_put_u32_le(out + 8, minor);
+    rs_put_u32_le(out + 12, 186u);
+    uint8_t *b = out + 16;
+    rs_put_u32_le(b + 0, err_code);
+    memset(b + 4, 0, RS_SPICE_TICKET_PUBKEY_BYTES);
+    rs_put_u32_le(b + 166, 1u);
+    rs_put_u32_le(b + 170, 1u);
+    rs_put_u32_le(b + 174, 178u);
+    rs_put_u32_le(b + 178, common_caps);
+    rs_put_u32_le(b + 182, 0u);
+    return 202u;
+}
+
+typedef struct {
+    uint8_t buf[512];
+    size_t  len;
+    size_t  pos;
+} sec_mem_t;
+
+static proven_result_size_t sec_mem_read(
+    void *ctx,
+    proven_mem_mut_t dst,
+    proven_net_deadline_t until) {
+    (void)until;
+    sec_mem_t *m = (sec_mem_t *)ctx;
+    if (m->pos >= m->len) return (proven_result_size_t){ .err = PROVEN_ERR_EOF, .value = 0u };
+    size_t n = m->len - m->pos;
+    if (n > dst.size) n = dst.size;
+    memcpy(dst.ptr, m->buf + m->pos, n);
+    m->pos += n;
+    return (proven_result_size_t){ .err = PROVEN_OK, .value = n };
+}
+
+static proven_result_size_t sec_mem_write(
+    void *ctx,
+    proven_mem_view_t src,
+    proven_net_deadline_t until) {
+    (void)ctx;
+    (void)until;
+    return (proven_result_size_t){ .err = PROVEN_OK, .value = src.size };
+}
+
+static int test_batch2_link_and_conn_hardening(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+
+    /* M-03: sub_list != 0 rejected BEFORE max_msg_bytes/alloc check; L-03: invalid alloc checked pre-read */
+    {
+        proven_net_conn_t pair[2];
+        SEC_ASSERT(proven_net_pair(&pair[0], &pair[1]) == PROVEN_OK);
+        rs_spice_channel_t ch = { 0 };
+        ch.transport = proven_net_conn_transport(&pair[0]);
+        ch.max_msg_bytes = 65536u;
+        proven_transport_t peer = proven_net_conn_transport(&pair[1]);
+
+        uint8_t big_sub_hdr[RS_SPICE_FULL_HEADER_SIZE] = { 0 };
+        rs_put_u64_le(big_sub_hdr + 0, 1u);
+        rs_put_u16_le(big_sub_hdr + 8, RS_SPICE_MSG_NOTIFY);
+        rs_put_u32_le(big_sub_hdr + 10, 64u * 1024u * 1024u); /* > ch.max_msg_bytes */
+        rs_put_u32_le(big_sub_hdr + 14, 12u);                 /* sub_list != 0 */
+        proven_result_size_t wr = proven_transport_write(
+            peer, (proven_mem_view_t){ .ptr = big_sub_hdr, .size = sizeof(big_sub_hdr) },
+            proven_net_deadline_in(1000u));
+        SEC_ASSERT(proven_is_ok(wr.err));
+
+        rs_spice_msg_hdr_t hdr = { 0 };
+        proven_mem_t body = { 0 };
+        /* Invalid allocator rejected before reading header bytes from wire */
+        proven_allocator_t bad_alloc = { 0 };
+        SEC_ASSERT(rs_spice_channel_read_msg(
+            &ch, bad_alloc, proven_net_deadline_in(1000u), &hdr, &body) == PROVEN_ERR_INVALID_ARG);
+        /* Next read sees the untouched header and rejects sub_list != 0 as UNSUPPORTED (not OVERFLOW) */
+        SEC_ASSERT(rs_spice_channel_read_msg(
+            &ch, alloc, proven_net_deadline_in(1000u), &hdr, &body) == PROVEN_ERR_UNSUPPORTED);
+
+        (void)proven_net_close(&pair[0]);
+        (void)proven_net_close(&pair[1]);
+    }
+
+    /* M-04 & L-02 & L-03: channel-type default max_msg_bytes, minor >= 2, embedded NUL */
+    {
+        uint32_t spice_caps = (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION) |
+                              (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE);
+        uint8_t reply_frame[202];
+        SEC_ASSERT(sec_build_link_reply(reply_frame, RS_SPICE_VERSION_MINOR + 1u, RS_SPICE_LINK_ERR_OK, spice_caps) == 202u);
+        rs_spice_link_reply_t rep = { 0 };
+        SEC_ASSERT(rs_spice_link_decode_reply(
+            (proven_mem_view_t){ .ptr = reply_frame, .size = sizeof(reply_frame) }, &rep) == PROVEN_OK);
+
+        SEC_ASSERT(sec_build_link_reply(reply_frame, RS_SPICE_VERSION_MINOR - 1u, RS_SPICE_LINK_ERR_OK, spice_caps) == 202u);
+        SEC_ASSERT(rs_spice_link_decode_reply(
+            (proven_mem_view_t){ .ptr = reply_frame, .size = sizeof(reply_frame) }, &rep) == PROVEN_ERR_UNSUPPORTED);
+
+        const struct {
+            uint8_t ch_type;
+            size_t  expected_max;
+        } cases[] = {
+            { RS_SPICE_CH_DISPLAY, 64u * 1024u * 1024u },
+            { RS_SPICE_CH_MAIN,     4u * 1024u * 1024u },
+            { RS_SPICE_CH_INPUTS,   1u * 1024u * 1024u },
+        };
+        for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            sec_mem_t m = { 0 };
+            size_t n = sec_build_link_reply(m.buf, RS_SPICE_VERSION_MINOR + 1u, RS_SPICE_LINK_ERR_OK, 0u);
+            /* Fail cleanly after reply before RSA (need_secured) just after defaults are applied?
+             * No: inject a tiny valid RSA-1024 e=3 SPKI in pub_key + auth_res=OK! */
+            static const uint8_t rsa_prefix[] = {
+                0x30, 0x81, 0x9d, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7,
+                0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x81, 0x8b, 0x00, 0x30, 0x81,
+                0x87, 0x02, 0x81, 0x81, 0x00,
+            };
+            uint8_t *pk = m.buf + 20u;
+            memset(pk, 0, RS_SPICE_TICKET_PUBKEY_BYTES);
+            memcpy(pk, rsa_prefix, sizeof(rsa_prefix));
+            pk[sizeof(rsa_prefix)] = 0x80u;
+            pk[sizeof(rsa_prefix) + 127u] = 0x01u;
+            pk[sizeof(rsa_prefix) + 128u] = 0x02u;
+            pk[sizeof(rsa_prefix) + 129u] = 0x01u;
+            pk[sizeof(rsa_prefix) + 130u] = 0x03u; /* e = 3 -> 160 bytes + 2 trailing zero bytes */
+            rs_put_u32_le(m.buf + n, RS_SPICE_LINK_ERR_OK);
+            m.len = n + 4u;
+
+            proven_transport_t t = { .ctx = &m, .read_fn = sec_mem_read, .write_fn = sec_mem_write };
+            rs_spice_channel_t ch = { 0 };
+            rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
+            rs_spice_handshake_opts_t hs = {
+                .password = PROVEN_LIT("pw"),
+                .channel_type = cases[i].ch_type,
+            };
+            SEC_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_OK);
+            SEC_ASSERT(ch.max_msg_bytes == cases[i].expected_max);
+            rs_spice_channel_close(&ch);
+        }
+
+        /* L-01: RSA-1024 SPKI with e=3 (160B + 2B trailing 0x00) parses; non-zero trailing byte fails */
+        {
+            uint8_t spki[RS_SPICE_TICKET_PUBKEY_BYTES] = { 0 };
+            static const uint8_t hdr[] = {
+                0x30, 0x81, 0x9d, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7,
+                0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x81, 0x8b, 0x00, 0x30, 0x81,
+                0x87, 0x02, 0x81, 0x81, 0x00,
+            };
+            memcpy(spki, hdr, sizeof(hdr));
+            spki[sizeof(hdr)] = 0x80u;
+            spki[sizeof(hdr) + 127u] = 0x01u;
+            spki[sizeof(hdr) + 128u] = 0x02u;
+            spki[sizeof(hdr) + 129u] = 0x01u;
+            spki[sizeof(hdr) + 130u] = 0x03u;
+            uint8_t n_out[RS_RSA1024_BYTES];
+            uint8_t e_out[8];
+            size_t e_len = 0u;
+            SEC_ASSERT(rs_rsa1024_parse_spki(
+                (proven_mem_view_t){ .ptr = spki, .size = sizeof(spki) },
+                n_out, e_out, &e_len) == PROVEN_OK);
+            SEC_ASSERT(e_len == 1u && e_out[0] == 3u);
+
+            spki[RS_SPICE_TICKET_PUBKEY_BYTES - 1u] = 0x01u;
+            SEC_ASSERT(rs_rsa1024_parse_spki(
+                (proven_mem_view_t){ .ptr = spki, .size = sizeof(spki) },
+                n_out, e_out, &e_len) == PROVEN_ERR_INVALID_FORMAT);
+        }
+
+        /* L-02: embedded NUL in password / host rejected */
+        {
+            sec_mem_t m = { 0 };
+            proven_transport_t t = { .ctx = &m, .read_fn = sec_mem_read, .write_fn = sec_mem_write };
+            rs_spice_channel_t ch = { 0 };
+            rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
+            static const uint8_t nul_pw[4] = { 'a', 'b', 0, 'c' };
+            rs_spice_handshake_opts_t hs = {
+                .password = { .ptr = nul_pw, .size = sizeof(nul_pw) },
+                .channel_type = RS_SPICE_CH_MAIN,
+            };
+            SEC_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_INVALID_ARG);
+
+            static const uint8_t nul_host[4] = { 'h', 0, 'o', 's' };
+            hs.password = PROVEN_LIT("ok");
+            hs.host = (proven_u8str_view_t){ .ptr = nul_host, .size = sizeof(nul_host) };
+            SEC_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_INVALID_ARG);
+        }
+    }
+
     return 0;
 }
 
@@ -1161,6 +1588,7 @@ int test_security_run_all(void) {
     if (test_r2_display_hardening() != 0) return 1;
     if (test_r2_vdagent_inputs_cursor() != 0) return 1;
     if (test_r3_ini_and_config_hardening() != 0) return 1;
-    printf("rubraspice test_security: all RFC-0002 adversarial tests passed\n");
+    if (test_batch2_link_and_conn_hardening() != 0) return 1;
+    printf("rubraspice test_security: all RFC-0002/0003 adversarial tests passed\n");
     return 0;
 }

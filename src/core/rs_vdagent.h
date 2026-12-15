@@ -10,12 +10,9 @@
 
 enum {
     RS_VD_AGENT_PROTOCOL       = 1u,
-    RS_VDP_CLIENT_PORT         = 1u,
-    RS_VDP_SERVER_PORT         = 2u,
     RS_VD_AGENT_MAX_DATA_SIZE  = 2048u,
-    RS_VD_AGENT_VDI_HDR_SIZE   = 8u,
     RS_VD_AGENT_MSG_HDR_SIZE   = 20u,
-    RS_VD_AGENT_MAX_CHUNK_BODY = (RS_VD_AGENT_MAX_DATA_SIZE - RS_VD_AGENT_VDI_HDR_SIZE),
+    RS_VD_AGENT_MAX_CHUNK_BODY = RS_VD_AGENT_MAX_DATA_SIZE,
     RS_VD_AGENT_MAX_MSG_BYTES  = (16u * 1024u * 1024u),
     RS_VD_AGENT_MAX_MONITORS   = 4u,
 };
@@ -85,6 +82,10 @@ enum {
     RS_VD_AGENT_CLIPBOARD_SELECTION_SECONDARY = 2u,
 };
 
+enum {
+    RS_VD_AGENT_CONFIG_MONITORS_FLAG_USE_POS = (1u << 0),
+};
+
 /* File transfer status codes */
 enum {
     RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA         = 0u,
@@ -101,6 +102,8 @@ typedef struct {
     uint8_t            hdr_buf[RS_VD_AGENT_MSG_HDR_SIZE];
     size_t             hdr_have;
     bool               in_msg;
+    bool               corrupt;
+    size_t             skip_remaining;
     uint32_t           cur_type;
     uint64_t           cur_opaque;
     uint32_t           cur_size;
@@ -111,7 +114,7 @@ typedef struct {
 typedef struct {
     proven_allocator_t   alloc;
     size_t               max_msg_bytes;
-    rs_vdagent_rx_port_t ports[2]; /* 0: RS_VDP_CLIENT_PORT, 1: RS_VDP_SERVER_PORT */
+    rs_vdagent_rx_port_t stream;
 } rs_vdagent_rx_t;
 
 typedef proven_err_t (*rs_vdagent_msg_cb_t)(
@@ -152,6 +155,18 @@ void rs_vdagent_caps_set(uint32_t *caps, size_t cap_words, uint32_t bit);
     proven_mem_view_t payload,
     bool *out_request,
     uint32_t *out_caps0);
+[[nodiscard]] proven_err_t rs_vdagent_parse_announce_caps_ex(
+    proven_mem_view_t payload,
+    bool *out_request,
+    uint32_t *out_caps,
+    size_t caps_cap,
+    size_t *out_words);
+[[nodiscard]] proven_err_t rs_vdagent_encode_max_clipboard(
+    int32_t max_bytes,
+    uint8_t out[4]);
+[[nodiscard]] proven_err_t rs_vdagent_parse_max_clipboard(
+    proven_mem_view_t payload,
+    int32_t *out_max_bytes);
 
 [[nodiscard]] proven_err_t rs_vdagent_encode_monitors_config(
     uint32_t width,
@@ -200,6 +215,12 @@ void rs_vdagent_caps_set(uint32_t *caps, size_t cap_words, uint32_t bit);
     uint32_t *out_types,
     size_t types_cap,
     size_t *out_num_types);
+[[nodiscard]] proven_err_t rs_vdagent_clipboard_grab_has_type(
+    bool has_selection,
+    proven_mem_view_t payload,
+    uint8_t *out_selection,
+    uint32_t target_type,
+    bool *out_found);
 
 [[nodiscard]] proven_err_t rs_vdagent_encode_clipboard_request(
     bool has_selection,

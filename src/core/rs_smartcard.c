@@ -22,8 +22,8 @@ proven_err_t rs_vsc_encode(
     rs_put_u32_le(out + 0u, (uint32_t)type);
     rs_put_u32_le(out + 4u, reader_id);
     rs_put_u32_le(out + 8u, (uint32_t)payload.size);
-    if (payload.size > 0u) {
-        memcpy(out + RS_VSC_HDR_BYTES, payload.ptr, payload.size);
+    if (payload.size > 0u && payload.ptr != out + RS_VSC_HDR_BYTES) {
+        memmove(out + RS_VSC_HDR_BYTES, payload.ptr, payload.size);
     }
     *out_len = need;
     return PROVEN_OK;
@@ -59,11 +59,14 @@ proven_err_t rs_vsc_encode_reader_add(
     size_t cap,
     size_t *out_len) {
     if (reader_name == nullptr || reader_name[0] == '\0') return PROVEN_ERR_INVALID_ARG;
+    char tmp[RS_SCARD_READER_CAP];
     size_t nlen = strlen(reader_name);
     if (nlen >= RS_SCARD_READER_CAP) nlen = RS_SCARD_READER_CAP - 1u;
+    if (nlen > 0u) memcpy(tmp, reader_name, nlen);
+    tmp[nlen] = '\0';
     return rs_vsc_encode(
         RS_VSC_READER_ADD, RS_VSC_UNDEFINED_READER_ID,
-        (proven_mem_view_t){ .ptr = (const uint8_t *)reader_name, .size = nlen },
+        (proven_mem_view_t){ .ptr = (const uint8_t *)tmp, .size = nlen + 1u },
         out, cap, out_len);
 }
 
@@ -121,6 +124,10 @@ proven_err_t rs_vsc_encode_error(
         out, cap, out_len);
 }
 
+static void rs_scard_norm_name(const char *src, char dst[RS_SCARD_READER_CAP]) {
+    snprintf(dst, RS_SCARD_READER_CAP, "%s", src);
+}
+
 void rs_scard_state_init(rs_scard_state_t *st) {
     if (st == nullptr) return;
     memset(st, 0, sizeof(*st));
@@ -133,8 +140,10 @@ proven_err_t rs_scard_register_pending(
     if (st == nullptr || name == nullptr || name[0] == '\0' || out_slot == nullptr) {
         return PROVEN_ERR_INVALID_ARG;
     }
+    char norm[RS_SCARD_READER_CAP];
+    rs_scard_norm_name(name, norm);
     for (size_t i = 0u; i < RS_SCARD_MAX_READERS; ++i) {
-        if (st->readers[i].in_use && strcmp(st->readers[i].name, name) == 0) {
+        if (st->readers[i].in_use && strcmp(st->readers[i].name, norm) == 0) {
             *out_slot = i;
             return PROVEN_ERR_EXISTS;
         }
@@ -145,7 +154,8 @@ proven_err_t rs_scard_register_pending(
             st->readers[i].in_use = true;
             st->readers[i].pending_add = true;
             st->readers[i].reader_id = RS_VSC_UNDEFINED_READER_ID;
-            snprintf(st->readers[i].name, sizeof(st->readers[i].name), "%s", name);
+            st->readers[i].pending_seq = ++st->next_seq;
+            memcpy(st->readers[i].name, norm, sizeof(norm));
             *out_slot = i;
             return PROVEN_OK;
         }
@@ -158,19 +168,28 @@ proven_err_t rs_scard_on_vsc_error(
     uint32_t reader_id,
     uint32_t code,
     size_t *out_bound_slot) {
+    if (out_bound_slot != nullptr) *out_bound_slot = SIZE_MAX;
     if (st == nullptr) return PROVEN_ERR_INVALID_ARG;
+
+    size_t best = SIZE_MAX;
+    uint64_t best_seq = UINT64_MAX;
     for (size_t i = 0u; i < RS_SCARD_MAX_READERS; ++i) {
-        if (st->readers[i].in_use && st->readers[i].pending_add) {
-            st->readers[i].pending_add = false;
-            if (code == RS_VSC_ERR_SUCCESS) {
-                st->readers[i].bound = true;
-                st->readers[i].reader_id = reader_id;
-                if (out_bound_slot != nullptr) *out_bound_slot = i;
-                return PROVEN_OK;
-            }
-            rs_scard_remove_slot(st, i);
-            return PROVEN_ERR_INVALID_STATE;
+        if (st->readers[i].in_use && st->readers[i].pending_add &&
+            st->readers[i].pending_seq < best_seq) {
+            best_seq = st->readers[i].pending_seq;
+            best = i;
         }
+    }
+    if (best < RS_SCARD_MAX_READERS) {
+        st->readers[best].pending_add = false;
+        if (code == RS_VSC_ERR_SUCCESS) {
+            st->readers[best].bound = true;
+            st->readers[best].reader_id = reader_id;
+            if (out_bound_slot != nullptr) *out_bound_slot = best;
+            return PROVEN_OK;
+        }
+        rs_scard_remove_slot(st, best);
+        return PROVEN_ERR_INVALID_STATE;
     }
     return (code == RS_VSC_ERR_SUCCESS) ? PROVEN_OK : PROVEN_ERR_INVALID_STATE;
 }
@@ -187,9 +206,11 @@ int rs_scard_find_by_id(const rs_scard_state_t *st, uint32_t reader_id) {
 }
 
 int rs_scard_find_by_name(const rs_scard_state_t *st, const char *name) {
-    if (st == nullptr || name == nullptr) return -1;
+    if (st == nullptr || name == nullptr || name[0] == '\0') return -1;
+    char norm[RS_SCARD_READER_CAP];
+    rs_scard_norm_name(name, norm);
     for (size_t i = 0u; i < RS_SCARD_MAX_READERS; ++i) {
-        if (st->readers[i].in_use && strcmp(st->readers[i].name, name) == 0) {
+        if (st->readers[i].in_use && strcmp(st->readers[i].name, norm) == 0) {
             return (int)i;
         }
     }

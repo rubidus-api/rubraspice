@@ -9,10 +9,20 @@
 #include <string.h>
 
 void rs_mark_dirty(rs_display_state_t *st, const rs_surface_t *dst, rs_spice_rect_t r) {
-    if (dst != nullptr && dst->id != 0u && (dst->flags & RS_SPICE_SURFACE_FLAG_PRIMARY) == 0u) {
-        return;
+    if (st == nullptr || r.left >= r.right || r.top >= r.bottom) return;
+    if (dst != nullptr) {
+        bool is_primary = (dst->id == 0u) || ((dst->flags & RS_SPICE_SURFACE_FLAG_PRIMARY) != 0u);
+        bool is_head_surf = false;
+        if (!is_primary) {
+            for (uint32_t i = 0u; i < st->head_count && i < RS_DISPLAY_MAX_HEADS; ++i) {
+                if (st->heads[i].active && st->heads[i].surface_id == dst->id) {
+                    is_head_surf = true;
+                    break;
+                }
+            }
+            if (!is_head_surf) return;
+        }
     }
-    if (r.left >= r.right || r.top >= r.bottom) return;
     if (!st->dirty_valid) {
         st->dirty_valid = true;
         st->dirty_rect = r;
@@ -25,7 +35,8 @@ void rs_mark_dirty(rs_display_state_t *st, const rs_surface_t *dst, rs_spice_rec
 }
 
 rs_surface_t *rs_find_surface_mut(rs_display_state_t *st, uint32_t id) {
-    for (size_t i = 0; i < RS_DISPLAY_MAX_SURFACES; ++i) {
+    if (st == nullptr || st->surfaces == nullptr) return nullptr;
+    for (size_t i = 0; i < st->surface_cap; ++i) {
         if (st->surfaces[i].active && st->surfaces[i].id == id) {
             return &st->surfaces[i];
         }
@@ -57,6 +68,7 @@ void rs_display_init(
     st->max_surface_bytes = max_surface_bytes > 0 ? max_surface_bytes : RS_DISPLAY_DEFAULT_QUOTA;
     st->cache.max_bytes = RS_DISPLAY_DEFAULT_QUOTA;
     rs_cache_init_buckets(&st->cache);
+    rs_palette_cache_init(&st->pal_cache);
     st->stats.last_error_img_type = 0xffu;
     rs_glz_dict_init(&st->glz_dict, 32u * 1024u * 1024u);
 }
@@ -66,17 +78,28 @@ void rs_display_destroy(rs_display_state_t *st) {
     if (st->stream_destroy_all_fn != nullptr) {
         st->stream_destroy_all_fn(st->cb_ctx);
     }
-    for (size_t i = 0; i < RS_DISPLAY_MAX_SURFACES; ++i) {
-        rs_destroy_surface_slot(st, &st->surfaces[i]);
+    for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS; ++i) {
+        rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
+    }
+    if (st->surfaces != nullptr) {
+        for (size_t i = 0; i < st->surface_cap; ++i) {
+            rs_destroy_surface_slot(st, &st->surfaces[i]);
+        }
+        if (proven_alloc_is_valid(st->alloc)) {
+            st->alloc.free_fn(st->alloc.ctx, st->surfaces);
+        }
+        st->surfaces = nullptr;
+        st->surface_cap = 0u;
     }
     rs_cache_clear(st);
+    rs_palette_cache_clear(st->alloc, &st->pal_cache);
     rs_glz_dict_reset(st->alloc, &st->glz_dict);
     memset(st, 0, sizeof(*st));
 }
 
 const rs_surface_t *rs_display_primary(const rs_display_state_t *st) {
-    if (st == nullptr) return nullptr;
-    for (size_t i = 0; i < RS_DISPLAY_MAX_SURFACES; ++i) {
+    if (st == nullptr || st->surfaces == nullptr) return nullptr;
+    for (size_t i = 0; i < st->surface_cap; ++i) {
         if (st->surfaces[i].active &&
             (st->surfaces[i].id == 0u ||
              (st->surfaces[i].flags & RS_SPICE_SURFACE_FLAG_PRIMARY) != 0u)) {
@@ -89,8 +112,8 @@ const rs_surface_t *rs_display_primary(const rs_display_state_t *st) {
 const rs_surface_t *rs_display_find_surface(
     const rs_display_state_t *st,
     uint32_t surface_id) {
-    if (st == nullptr) return nullptr;
-    for (size_t i = 0; i < RS_DISPLAY_MAX_SURFACES; ++i) {
+    if (st == nullptr || st->surfaces == nullptr) return nullptr;
+    for (size_t i = 0; i < st->surface_cap; ++i) {
         if (st->surfaces[i].active && st->surfaces[i].id == surface_id) {
             return &st->surfaces[i];
         }
@@ -147,6 +170,28 @@ void rs_display_clear_dirty(rs_display_state_t *st) {
     st->dirty_rect = (rs_spice_rect_t){ 0 };
 }
 
+static bool rs_display_ensure_surface_cap(rs_display_state_t *st, size_t min_cap) {
+    if (st->surfaces != nullptr && st->surface_cap >= min_cap) return true;
+    size_t new_cap = (st->surface_cap == 0u) ? RS_DISPLAY_INIT_SURFACES : (st->surface_cap * 2u);
+    if (new_cap < min_cap) new_cap = min_cap;
+    if (new_cap > RS_DISPLAY_MAX_SURFACES) new_cap = RS_DISPLAY_MAX_SURFACES;
+    if (new_cap <= st->surface_cap && st->surfaces != nullptr) return false;
+
+    size_t bytes = 0u;
+    if (PROVEN_CKD_MUL(&bytes, new_cap, sizeof(rs_surface_t))) return false;
+    proven_result_mem_mut_t mem = st->alloc.alloc_fn(st->alloc.ctx, bytes, 16u);
+    if (!proven_is_ok(mem.err)) return false;
+    rs_surface_t *arr = (rs_surface_t *)mem.value.ptr;
+    memset(arr, 0, bytes);
+    if (st->surfaces != nullptr) {
+        memcpy(arr, st->surfaces, st->surface_cap * sizeof(rs_surface_t));
+        st->alloc.free_fn(st->alloc.ctx, st->surfaces);
+    }
+    st->surfaces = arr;
+    st->surface_cap = new_cap;
+    return true;
+}
+
 static proven_err_t rs_handle_surface_create_params(
     rs_display_state_t *st,
     uint32_t sid,
@@ -172,19 +217,32 @@ static proven_err_t rs_handle_surface_create_params(
     proven_err_t err = rs_surface_validate(&spec, st->max_surface_bytes, &px_size);
     if (!proven_is_ok(err)) return err;
 
+    if (!rs_display_ensure_surface_cap(st, RS_DISPLAY_INIT_SURFACES)) {
+        return PROVEN_ERR_NOMEM;
+    }
+
     rs_surface_t *existing = rs_find_surface_mut(st, sid);
     if (existing != nullptr) {
         rs_destroy_surface_slot(st, existing);
     }
 
     rs_surface_t *slot = nullptr;
-    for (size_t i = 0; i < RS_DISPLAY_MAX_SURFACES; ++i) {
+    for (size_t i = 0; i < st->surface_cap; ++i) {
         if (!st->surfaces[i].active) {
             slot = &st->surfaces[i];
             break;
         }
     }
-    if (slot == nullptr) return PROVEN_ERR_OUT_OF_BOUNDS;
+    if (slot == nullptr) {
+        if (st->surface_cap >= RS_DISPLAY_MAX_SURFACES) {
+            return PROVEN_ERR_OUT_OF_BOUNDS;
+        }
+        size_t old_cap = st->surface_cap;
+        if (!rs_display_ensure_surface_cap(st, old_cap + 1u)) {
+            return PROVEN_ERR_NOMEM;
+        }
+        slot = &st->surfaces[old_cap];
+    }
 
     proven_result_mem_mut_t mem = st->alloc.alloc_fn(st->alloc.ctx, px_size, 16u);
     if (!proven_is_ok(mem.err)) return mem.err;
@@ -278,11 +336,17 @@ static proven_err_t rs_display_handle_msg_depth(
         if (st->stream_destroy_all_fn != nullptr) {
             st->stream_destroy_all_fn(st->cb_ctx);
         }
-        for (size_t i = 0; i < RS_DISPLAY_MAX_SURFACES; ++i) {
-            rs_destroy_surface_slot(st, &st->surfaces[i]);
+        if (st->surfaces != nullptr) {
+            for (size_t i = 0; i < st->surface_cap; ++i) {
+                rs_destroy_surface_slot(st, &st->surfaces[i]);
+            }
         }
         rs_cache_clear(st);
+        rs_palette_cache_clear(st->alloc, &st->pal_cache);
         rs_glz_dict_reset(st->alloc, &st->glz_dict);
+        for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS; ++i) {
+            rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
+        }
         memset(st->streams, 0, sizeof(st->streams));
         memset(st->heads, 0, sizeof(st->heads));
         st->head_count = 0u;
@@ -315,12 +379,20 @@ static proven_err_t rs_display_handle_msg_depth(
             uint64_t id = rs_get_u64_le(msg.ptr + 2u + (size_t)i * 9u + 1u);
             if (rtype == 1u) {
                 rs_cache_remove(st, id);
+            } else if (rtype == 2u) {
+                rs_palette_cache_remove(&st->pal_cache, id);
             }
         }
         break;
     }
-    case RS_SPICE_MSG_DISPLAY_INVAL_PALETTE:
+    case RS_SPICE_MSG_DISPLAY_INVAL_PALETTE: {
+        if (msg.size < 8u) { err = PROVEN_ERR_INVALID_FORMAT; break; }
+        uint64_t id = rs_get_u64_le(msg.ptr);
+        rs_palette_cache_remove(&st->pal_cache, id);
+        break;
+    }
     case RS_SPICE_MSG_DISPLAY_INVAL_ALL_PALETTES:
+        rs_palette_cache_clear(st->alloc, &st->pal_cache);
         break;
     case RS_SPICE_MSG_DISPLAY_MONITORS_CONFIG: {
         if (msg.size < 4u) { err = PROVEN_ERR_INVALID_FORMAT; break; }
@@ -350,7 +422,12 @@ static proven_err_t rs_display_handle_msg_depth(
         uint32_t mh = (max_allowed > RS_DISPLAY_MAX_HEADS) ? RS_DISPLAY_MAX_HEADS : (uint32_t)max_allowed;
         st->max_heads = (mh >= store_n) ? mh : store_n;
         ++st->heads_generation;
-        st->dirty_valid = true;
+        const rs_surface_t *prim = rs_display_primary(st);
+        if (prim != nullptr && prim->width <= (uint32_t)INT32_MAX && prim->height <= (uint32_t)INT32_MAX) {
+            rs_mark_dirty(st, prim, (rs_spice_rect_t){ 0, 0, (int32_t)prim->height, (int32_t)prim->width });
+        } else {
+            st->dirty_valid = true;
+        }
         break;
     }
     case RS_SPICE_MSG_DISPLAY_DRAW_COPY:
@@ -358,7 +435,8 @@ static proven_err_t rs_display_handle_msg_depth(
         if (proven_is_ok(err)) ++st->stats.draw_copy;
         break;
     case RS_SPICE_MSG_DISPLAY_DRAW_OPAQUE:
-        err = rs_handle_draw_copy_like(st, msg, true);
+        err = rs_handle_draw_opaque(st, msg);
+        if (proven_is_ok(err)) ++st->stats.draw_copy;
         break;
     case RS_SPICE_MSG_DISPLAY_DRAW_BLEND:
         err = rs_handle_draw_copy_like(st, msg, false);
@@ -374,19 +452,9 @@ static proven_err_t rs_display_handle_msg_depth(
         break;
     case RS_SPICE_MSG_DISPLAY_DRAW_BLACKNESS:
     case RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS:
-    case RS_SPICE_MSG_DISPLAY_DRAW_INVERS: {
-        size_t pos = 0;
-        rs_display_base_t base;
-        err = rs_parse_display_base(msg, &pos, &base);
-        if (!proven_is_ok(err)) break;
-        rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-        if (dst == nullptr) { err = PROVEN_ERR_NOT_FOUND; break; }
-        uint16_t rop = RS_SPICE_ROPD_OP_BLACKNESS;
-        if (msg_type == RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS) rop = RS_SPICE_ROPD_OP_WHITENESS;
-        if (msg_type == RS_SPICE_MSG_DISPLAY_DRAW_INVERS) rop = RS_SPICE_ROPD_OP_INVERS;
-        rs_fill_rect_clipped(st, dst, base.box, &base.clip, 0u, rop);
+    case RS_SPICE_MSG_DISPLAY_DRAW_INVERS:
+        err = rs_handle_draw_rop_only(st, msg, msg_type);
         break;
-    }
     case RS_SPICE_MSG_DISPLAY_COPY_BITS:
         err = rs_handle_copy_bits(st, msg);
         break;
@@ -400,12 +468,14 @@ static proven_err_t rs_display_handle_msg_depth(
         err = rs_handle_stream_data(st, msg, true);
         break;
     case RS_SPICE_MSG_DISPLAY_STREAM_CLIP:
+        err = rs_handle_stream_clip(st, msg);
         break;
     case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY: {
         if (msg.size < 4u) { err = PROVEN_ERR_INVALID_FORMAT; break; }
         uint32_t id = rs_get_u32_le(msg.ptr);
         for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS; ++i) {
             if (st->streams[i].active && st->streams[i].id == id) {
+                rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
                 memset(&st->streams[i], 0, sizeof(st->streams[i]));
                 if (st->stream_destroy_fn != nullptr) {
                     st->stream_destroy_fn(st->cb_ctx, id);
@@ -416,6 +486,9 @@ static proven_err_t rs_display_handle_msg_depth(
         break;
     }
     case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY_ALL:
+        for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS; ++i) {
+            rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
+        }
         memset(st->streams, 0, sizeof(st->streams));
         if (st->stream_destroy_all_fn != nullptr) {
             st->stream_destroy_all_fn(st->cb_ctx);

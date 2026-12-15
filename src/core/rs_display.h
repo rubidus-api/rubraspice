@@ -11,13 +11,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RS_DISPLAY_MAX_SURFACES     16u
-#define RS_DISPLAY_MAX_CACHE_ITEMS  2048u
-#define RS_DISPLAY_CACHE_HASH_SIZE  4096u
-#define RS_DISPLAY_DEFAULT_QUOTA    (64u * 1024u * 1024u)
-#define RS_DISPLAY_MAX_STREAMS      8u
-#define RS_DISPLAY_MAX_CLIP_RECTS   256u
-#define RS_DISPLAY_MAX_HEADS        4u
+#define RS_DISPLAY_INIT_SURFACES      16u
+#define RS_DISPLAY_MAX_SURFACES       512u
+#define RS_DISPLAY_INIT_CACHE_ITEMS   2048u
+#define RS_DISPLAY_MAX_CACHE_ITEMS    16384u
+#define RS_DISPLAY_CACHE_HASH_MIN     4096u
+#define RS_DISPLAY_DEFAULT_QUOTA      (64u * 1024u * 1024u)
+#define RS_DISPLAY_MAX_STREAMS        32u
+#define RS_DISPLAY_INLINE_CLIP_RECTS  256u
+#define RS_DISPLAY_MAX_CLIP_RECTS     4096u
+#define RS_DISPLAY_MAX_HEADS          4u
 
 typedef proven_err_t (*rs_decode_jpeg_fn)(
     void *ctx,
@@ -47,12 +50,13 @@ typedef struct {
     uint32_t height;
     uint32_t format;
     uint32_t flags;
-    uint8_t *pixels;       /* top-down 32-bit BGRX */
+    uint8_t *pixels;       /* top-down 32-bit BGRX/BGRA */
     size_t   pixels_size;
 } rs_surface_t;
 
 typedef struct {
     bool     used;
+    bool     has_alpha;
     uint64_t id;
     uint32_t width;
     uint32_t height;
@@ -62,12 +66,14 @@ typedef struct {
 } rs_pixmap_entry_t;
 
 typedef struct {
-    rs_pixmap_entry_t entries[RS_DISPLAY_MAX_CACHE_ITEMS];
-    uint16_t          hash_buckets[RS_DISPLAY_CACHE_HASH_SIZE];
-    uint32_t          hash_tombstones;
-    size_t            total_bytes;
-    size_t            max_bytes;
-    uint64_t          next_seq;
+    rs_pixmap_entry_t *entries;
+    size_t             entry_cap;
+    uint32_t          *hash_buckets;
+    size_t             hash_size;
+    uint32_t           hash_tombstones;
+    size_t             total_bytes;
+    size_t             max_bytes;
+    uint64_t           next_seq;
 } rs_pixmap_cache_t;
 
 typedef struct {
@@ -82,15 +88,29 @@ typedef struct {
 } rs_display_head_t;
 
 typedef struct {
+    rs_spice_rect_t  inline_rects[RS_DISPLAY_INLINE_CLIP_RECTS];
+    rs_spice_rect_t *dyn_rects;
+    size_t           count;
+    bool             has_clip;
+} rs_clip_list_t;
+
+static inline const rs_spice_rect_t *rs_clip_rects(const rs_clip_list_t *c) {
+    if (c == nullptr) return nullptr;
+    return (c->dyn_rects != nullptr) ? c->dyn_rects : c->inline_rects;
+}
+
+typedef struct {
     bool            active;
     uint32_t        id;
     uint32_t        surface_id;
+    uint8_t         flags;
     uint32_t        codec_type;
     uint32_t        stream_width;
     uint32_t        stream_height;
     uint32_t        src_width;
     uint32_t        src_height;
     rs_spice_rect_t dest;
+    rs_clip_list_t  clip;
 } rs_video_stream_t;
 
 typedef struct {
@@ -117,12 +137,14 @@ typedef struct {
 typedef struct {
     proven_allocator_t alloc;
     size_t             max_surface_bytes;
-    rs_surface_t       surfaces[RS_DISPLAY_MAX_SURFACES];
+    rs_surface_t      *surfaces;
+    size_t             surface_cap;
     uint32_t           primary_generation;
     bool               dirty_valid;
     rs_spice_rect_t    dirty_rect;
     bool               marked;
     rs_pixmap_cache_t  cache;
+    rs_palette_cache_t pal_cache;
     rs_glz_dict_t      glz_dict;
     rs_video_stream_t  streams[RS_DISPLAY_MAX_STREAMS];
     rs_decode_jpeg_fn        decode_jpeg_fn;

@@ -74,14 +74,14 @@ enum {
 };
 
 enum {
-    RS_USB_CAP_CONNECT_DEVICE_VERSION = 0u,
-    RS_USB_CAP_FILTER                 = 1u,
-    RS_USB_CAP_DEVICE_DISCONNECT_ACK  = 2u,
-    RS_USB_CAP_EP_INFO_MAX_PACKET_SIZE = 3u,
-    RS_USB_CAP_64BITS_IDS             = 4u,
-    RS_USB_CAP_32BITS_BULK_LENGTH     = 5u,
-    RS_USB_CAP_BULK_RECEIVING         = 6u,
-    RS_USB_CAP_BULK_STREAMS           = 7u,
+    RS_USB_CAP_BULK_STREAMS           = 0u,
+    RS_USB_CAP_CONNECT_DEVICE_VERSION = 1u,
+    RS_USB_CAP_FILTER                 = 2u,
+    RS_USB_CAP_DEVICE_DISCONNECT_ACK  = 3u,
+    RS_USB_CAP_EP_INFO_MAX_PACKET_SIZE = 4u,
+    RS_USB_CAP_64BITS_IDS             = 5u,
+    RS_USB_CAP_32BITS_BULK_LENGTH     = 6u,
+    RS_USB_CAP_BULK_RECEIVING         = 7u,
 };
 
 enum {

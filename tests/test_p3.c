@@ -52,32 +52,33 @@ static int test_inputs_wire_scancodes_and_tracker(void) {
     P3_ASSERT(rs_win_llhook_to_xt_scancode(0x19u, 0x00u, false) == 0xf1u);   /* VK_HANJA */
     P3_ASSERT(rs_win_llhook_to_xt_scancode(0xa1u, 0x36u, false) == 0x36u);   /* VK_RSHIFT */
 
-    /* Wire encoders */
+    /* Wire encoders (SPICE v2 flags16 sizes) */
     uint8_t b4[4];
     rs_inputs_encode_key_down(0x53e0u, b4);
     P3_ASSERT(b4[0] == 0xe0u && b4[1] == 0x53u && b4[2] == 0u && b4[3] == 0u);
     rs_inputs_encode_key_up(0x53e0u, b4);
     P3_ASSERT(b4[0] == 0xe0u && b4[1] == 0xd3u && b4[2] == 0u && b4[3] == 0u);
-    rs_inputs_encode_key_modifiers(0x07u, b4);
-    P3_ASSERT(rs_get_u32_le(b4) == 7u);
+    uint8_t b2[2];
+    rs_inputs_encode_key_modifiers(0x07u, b2);
+    P3_ASSERT(rs_get_u16_le(b2) == 7u);
 
-    uint8_t b12[12];
-    rs_inputs_encode_mouse_motion(-5, 12, RS_SPICE_MOUSE_BUTTON_MASK_LEFT, b12);
-    P3_ASSERT(rs_get_i32_le(b12 + 0) == -5);
-    P3_ASSERT(rs_get_i32_le(b12 + 4) == 12);
-    P3_ASSERT(rs_get_u32_le(b12 + 8) == RS_SPICE_MOUSE_BUTTON_MASK_LEFT);
+    uint8_t b10[10];
+    rs_inputs_encode_mouse_motion(-5, 12, RS_SPICE_MOUSE_BUTTON_MASK_LEFT, b10);
+    P3_ASSERT(rs_get_i32_le(b10 + 0) == -5);
+    P3_ASSERT(rs_get_i32_le(b10 + 4) == 12);
+    P3_ASSERT(rs_get_u16_le(b10 + 8) == RS_SPICE_MOUSE_BUTTON_MASK_LEFT);
 
-    uint8_t b13[13];
-    rs_inputs_encode_mouse_position(1024u, 768u, RS_SPICE_MOUSE_BUTTON_MASK_RIGHT, 2u, b13);
-    P3_ASSERT(rs_get_u32_le(b13 + 0) == 1024u);
-    P3_ASSERT(rs_get_u32_le(b13 + 4) == 768u);
-    P3_ASSERT(rs_get_u32_le(b13 + 8) == RS_SPICE_MOUSE_BUTTON_MASK_RIGHT);
-    P3_ASSERT(b13[12] == 2u);
+    uint8_t b11[11];
+    rs_inputs_encode_mouse_position(1024u, 768u, RS_SPICE_MOUSE_BUTTON_MASK_RIGHT, 2u, b11);
+    P3_ASSERT(rs_get_u32_le(b11 + 0) == 1024u);
+    P3_ASSERT(rs_get_u32_le(b11 + 4) == 768u);
+    P3_ASSERT(rs_get_u16_le(b11 + 8) == RS_SPICE_MOUSE_BUTTON_MASK_RIGHT);
+    P3_ASSERT(b11[10] == 2u);
 
-    uint8_t b5[5];
-    rs_inputs_encode_mouse_button(RS_SPICE_MOUSE_BUTTON_LEFT, RS_SPICE_MOUSE_BUTTON_MASK_LEFT, b5);
-    P3_ASSERT(b5[0] == RS_SPICE_MOUSE_BUTTON_LEFT);
-    P3_ASSERT(rs_get_u32_le(b5 + 1) == RS_SPICE_MOUSE_BUTTON_MASK_LEFT);
+    uint8_t b3[3];
+    rs_inputs_encode_mouse_button(RS_SPICE_MOUSE_BUTTON_LEFT, RS_SPICE_MOUSE_BUTTON_MASK_LEFT, b3);
+    P3_ASSERT(b3[0] == RS_SPICE_MOUSE_BUTTON_LEFT);
+    P3_ASSERT(rs_get_u16_le(b3 + 1) == RS_SPICE_MOUSE_BUTTON_MASK_LEFT);
 
     /* Inputs server message handler (wire flags16 = 2 bytes per spice.proto) */
     rs_inputs_state_t ist;
@@ -147,6 +148,24 @@ static int test_inputs_wire_scancodes_and_tracker(void) {
     P3_ASSERT(rs_map_client_to_guest(640, 420, fit, 2560u, 1600u, &gx, &gy));
     P3_ASSERT(gx == 1280u && gy == 800u);
 
+    /* M-18: Make-only keys (Hangul 0xf2, Hanja 0xf1) skip key_up TX & tracker */
+    P3_ASSERT(rs_xt_is_make_only(0xf2u) && rs_xt_is_make_only(0xf1u) && !rs_xt_is_make_only(0x1eu));
+    rs_input_tracker_on_key(&trk, 0xf2u, true);
+    rs_input_tracker_on_key(&trk, 0xf1u, true);
+    P3_ASSERT(rs_input_tracker_drain(&trk, drained, 8u, &bmask) == 0u);
+
+    proven_net_conn_t ipair[2];
+    P3_ASSERT(proven_net_pair(&ipair[0], &ipair[1]) == PROVEN_OK);
+    rs_spice_channel_t ich = { .transport = proven_net_conn_transport(&ipair[0]), .mini_header = true };
+    proven_transport_t ipeer = proven_net_conn_transport(&ipair[1]);
+    P3_ASSERT(rs_inputs_send_key_up(&ich, 0xf2u, proven_net_deadline_in(500u)) == PROVEN_OK);
+    uint8_t sink_b[8];
+    proven_result_size_t pr = proven_transport_read(
+        ipeer, (proven_mem_mut_t){ .ptr = sink_b, .size = sizeof(sink_b) }, PROVEN_NET_DONT_WAIT);
+    P3_ASSERT(pr.err == PROVEN_ERR_TIMEOUT);
+    (void)proven_net_close(&ipair[0]);
+    (void)proven_net_close(&ipair[1]);
+
     return 0;
 }
 
@@ -181,7 +200,7 @@ static int test_cursor_decode_cache_and_bounds(void) {
     rs_cursor_init(&st, alloc);
 
     /* CURSOR_INIT with 2x2 ALPHA + CACHE_ME */
-    uint8_t msg[128];
+    uint8_t msg[1280];
     memset(msg, 0, sizeof(msg));
     rs_put_u16_le(msg + 0, 100u);
     rs_put_u16_le(msg + 2, 200u);
@@ -288,6 +307,74 @@ static int test_cursor_decode_cache_and_bounds(void) {
     P3_ASSERT(rs_cursor_handle_msg(
         &st, RS_SPICE_MSG_CURSOR_SET,
         (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_ERR_INVALID_FORMAT);
+
+    /* H-14, H-15, M-16, M-17: 128-slot cursor cache, COLOR4/8/16/24, MONO 10x2 stride, MOVE gen */
+    {
+        uint8_t c4_data[2 + 64 + 1] = { 0 };
+        c4_data[0] = 0x12u; /* idx 1, idx 2 */
+        c4_data[1] = 0x30u; /* idx 3, masked out */
+        c4_data[2 + 1u * 4u + 0u] = 0xAAu; c4_data[2 + 1u * 4u + 1u] = 0xBBu; c4_data[2 + 1u * 4u + 2u] = 0xCCu;
+        c4_data[2 + 2u * 4u + 0u] = 0x10u; c4_data[2 + 2u * 4u + 1u] = 0x20u; c4_data[2 + 2u * 4u + 2u] = 0x30u;
+        c4_data[2 + 3u * 4u + 0u] = 0x01u; c4_data[2 + 3u * 4u + 1u] = 0x02u; c4_data[2 + 3u * 4u + 2u] = 0x03u;
+        c4_data[2 + 64] = 0x10u; /* pixel 3 masked (transparent) */
+        clen = build_cursor_blob(msg + 5u, 0u, 200u, RS_SPICE_CURSOR_TYPE_COLOR4, 4u, 1u, 0u, 0u, c4_data, sizeof(c4_data));
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 0) == 0xffccbbaau);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 4) == 0xff302010u);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 8) == 0xff030201u);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 12) == 0x00000000u);
+
+        uint8_t c8_data[2 + 1024 + 1] = { 0 };
+        c8_data[0] = 200u;
+        c8_data[1] = 201u;
+        c8_data[2 + 200u * 4u + 0u] = 0x55u; c8_data[2 + 200u * 4u + 1u] = 0x66u; c8_data[2 + 200u * 4u + 2u] = 0x77u;
+        c8_data[2 + 1024] = 0x40u; /* pixel 1 masked */
+        clen = build_cursor_blob(msg + 5u, 0u, 201u, RS_SPICE_CURSOR_TYPE_COLOR8, 2u, 1u, 0u, 0u, c8_data, sizeof(c8_data));
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 0) == 0xff776655u);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 4) == 0x00000000u);
+
+        uint8_t c16_data[5] = { 0 };
+        rs_put_u16_le(c16_data + 0, (31u << 10) | (0u << 5) | 0u); /* pure red RGB555 */
+        rs_put_u16_le(c16_data + 2, 0u);
+        c16_data[4] = 0x40u; /* pixel 1 masked */
+        clen = build_cursor_blob(msg + 5u, 0u, 202u, RS_SPICE_CURSOR_TYPE_COLOR16, 2u, 1u, 0u, 0u, c16_data, sizeof(c16_data));
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 0) == 0xffff0000u);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 4) == 0x00000000u);
+
+        uint8_t c24_data[7] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x40 };
+        clen = build_cursor_blob(msg + 5u, 0u, 203u, RS_SPICE_CURSOR_TYPE_COLOR24, 2u, 1u, 0u, 0u, c24_data, sizeof(c24_data));
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 0) == 0xff332211u);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 4) == 0x00000000u);
+
+        /* MONO 10x2 uses exact 2-byte (w+7)/8 stride (total 8 bytes, not 16) */
+        uint8_t mono10[8] = { 0 };
+        mono10[0] = 0x00u; mono10[2] = 0xFFu; /* row0: XOR all 1 -> opaque white */
+        mono10[4] = 0x80u; /* AND row1 px0=1, XOR row1 px0=1 -> opaque dark */
+        mono10[6] = 0x80u;
+        clen = build_cursor_blob(msg + 5u, 0u, 204u, RS_SPICE_CURSOR_TYPE_MONO, 10u, 2u, 0u, 0u, mono10, sizeof(mono10));
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 0) == 0xffffffffu);
+        P3_ASSERT(rs_get_u32_le(st.current.bgra + 10u * 4u) == 0xff000000u);
+
+        /* M-17: HIDE then MOVE increments generation */
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_HIDE, (proven_mem_view_t){ 0 }) == PROVEN_OK);
+        uint64_t g_hidden = st.generation;
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_MOVE, (proven_mem_view_t){ .ptr = mv, .size = 4u }) == PROVEN_OK);
+        P3_ASSERT(st.visible && st.generation == g_hidden + 1u);
+
+        /* H-14: 128 cached cursors retained simultaneously */
+        for (uint64_t uid = 1000u; uid < 1000u + RS_CURSOR_CACHE_SLOTS; ++uid) {
+            clen = build_cursor_blob(msg + 5u, RS_SPICE_CURSOR_FLAG_CACHE_ME, uid,
+                                     RS_SPICE_CURSOR_TYPE_ALPHA, 2u, 2u, 0u, 0u, alpha_px, sizeof(alpha_px));
+            P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+        }
+        clen = build_cursor_blob(msg + 5u, RS_SPICE_CURSOR_FLAG_FROM_CACHE, 1000u,
+                                 RS_SPICE_CURSOR_TYPE_ALPHA, 2u, 2u, 0u, 0u, nullptr, 0u);
+        P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + clen }) == PROVEN_OK);
+    }
 
     /* INVAL_ALL and RESET */
     P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_INVAL_ALL, (proven_mem_view_t){ 0 }) == PROVEN_OK);

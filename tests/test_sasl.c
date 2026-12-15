@@ -644,11 +644,237 @@ static int test_negative_framing_and_auto_selection(void) {
     return 0;
 }
 
+static proven_err_t mgss_empty_decode(
+    void *vctx,
+    proven_mem_view_t in,
+    proven_mem_view_t *out) {
+    (void)vctx;
+    (void)in;
+    *out = (proven_mem_view_t){ .ptr = nullptr, .size = 0u };
+    return PROVEN_OK;
+}
+
+static int test_batch2_security_hardening(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    uint32_t sasl_caps = (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION) |
+                         (1u << RS_SPICE_COMMON_CAP_AUTH_SASL) |
+                         (1u << RS_SPICE_COMMON_CAP_MINI_HEADER);
+
+    /* C-01a: MITM sends len=0, complete=1, auth_res=OK before client_done -> PROVEN_ERR_PROTOCOL */
+    {
+        sasl_mock_t m = { 0 };
+        size_t p = sasl_build_link_reply(m.rx_buf, RS_SPICE_LINK_ERR_OK, sasl_caps);
+        p = sasl_append_le_bytes(m.rx_buf, p, "GSSAPI", 6u, false);
+        rs_put_u32_le(m.rx_buf + p, 0u); p += 4u;
+        m.rx_buf[p++] = 1u; /* complete = 1 immediately */
+        rs_put_u32_le(m.rx_buf + p, RS_SPICE_LINK_ERR_OK); p += 4u;
+        m.rx_len = p;
+
+        proven_transport_t t = { .ctx = &m, .read_fn = sasl_mock_read, .write_fn = sasl_mock_write };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_channel_t ch = { 0 };
+        rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
+        rs_spice_handshake_opts_t hs = {
+            .alloc = alloc,
+            .host = PROVEN_LIT("kerb-host.example.com"),
+            .channel_type = RS_SPICE_CH_MAIN,
+            .use_tls = true,
+            .sasl_provider = &k_mock_gss_provider,
+            .diag = &diag,
+        };
+        SASL_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_PROTOCOL);
+        SASL_ASSERT(diag.stage == RS_SPICE_STAGE_SASL_STEP);
+    }
+
+    /* C-01b: Server rejects immediately with PERMISSION_DENIED -> keeps PROVEN_ERR_PERMISSION */
+    {
+        sasl_mock_t m = { 0 };
+        size_t p = sasl_build_link_reply(m.rx_buf, RS_SPICE_LINK_ERR_OK, sasl_caps);
+        p = sasl_append_le_bytes(m.rx_buf, p, "GSSAPI", 6u, false);
+        rs_put_u32_le(m.rx_buf + p, 0u); p += 4u;
+        m.rx_buf[p++] = 1u;
+        rs_put_u32_le(m.rx_buf + p, RS_SPICE_LINK_ERR_PERMISSION_DENIED); p += 4u;
+        m.rx_len = p;
+
+        proven_transport_t t = { .ctx = &m, .read_fn = sasl_mock_read, .write_fn = sasl_mock_write };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_channel_t ch = { 0 };
+        rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_OK;
+        rs_spice_handshake_opts_t hs = {
+            .alloc = alloc,
+            .host = PROVEN_LIT("kerb-host.example.com"),
+            .channel_type = RS_SPICE_CH_MAIN,
+            .use_tls = true,
+            .sasl_provider = &k_mock_gss_provider,
+            .diag = &diag,
+        };
+        SASL_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_PERMISSION);
+        SASL_ASSERT(lerr == RS_SPICE_LINK_ERR_PERMISSION_DENIED);
+        SASL_ASSERT(diag.stage == RS_SPICE_STAGE_AUTH_RESULT);
+    }
+
+    /* H-04: Mid-header and mid-ciphertext timeouts resume seamlessly without stream corruption */
+    {
+        sasl_mock_t m = { .split_1b = true };
+        size_t p = sasl_build_link_reply(m.rx_buf, RS_SPICE_LINK_ERR_OK, sasl_caps);
+        p = sasl_append_le_bytes(m.rx_buf, p, "GSSAPI", 6u, false);
+        p = sasl_append_le_bytes(m.rx_buf, p, "SRV-MUT", 7u, true);
+        m.rx_buf[p++] = 0u;
+        const uint8_t rfc4752_srv[4] = { 0x07u, 0x00u, 0x10u, 0x00u };
+        p = sasl_append_le_bytes(m.rx_buf, p, rfc4752_srv, 4u, true);
+        m.rx_buf[p++] = 0u;
+        rs_put_u32_le(m.rx_buf + p, 0u); p += 4u;
+        m.rx_buf[p++] = 1u;
+        rs_put_u32_le(m.rx_buf + p, RS_SPICE_LINK_ERR_OK); p += 4u;
+
+        size_t frame_start = p;
+        const uint8_t ping_body[12] = { 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 11, 22 };
+        p = append_sasl_ssf_spice_msg(m.rx_buf, p, RS_SPICE_MSG_PING, ping_body, sizeof(ping_body));
+        m.rx_len = p;
+
+        /* First inject timeout after reading 2 header bytes */
+        m.timeout_at_pos_plus1 = frame_start + 2u + 1u;
+
+        proven_transport_t t = { .ctx = &m, .read_fn = sasl_mock_read, .write_fn = sasl_mock_write };
+        rs_spice_channel_t ch = { 0 };
+        rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
+        rs_spice_handshake_opts_t hs = {
+            .alloc = alloc,
+            .host = PROVEN_LIT("kerb-host.example.com"),
+            .channel_type = RS_SPICE_CH_MAIN,
+            .use_tls = false,
+            .sasl_provider = &k_mock_gss_provider,
+        };
+        SASL_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_OK);
+
+        rs_spice_msg_hdr_t hdr = { 0 };
+        proven_mem_t body = { 0 };
+        /* Mid-header timeout returns AGAIN and preserves the 2 header bytes already read */
+        SASL_ASSERT(rs_spice_channel_poll_msg(&ch, alloc, 50u, 1000u, &hdr, &body) == PROVEN_ERR_AGAIN);
+        /* Inject second timeout mid-ciphertext */
+        m.timeout_at_pos_plus1 = frame_start + 9u + 1u;
+        SASL_ASSERT(rs_spice_channel_poll_msg(&ch, alloc, 50u, 1000u, &hdr, &body) == PROVEN_ERR_AGAIN);
+        /* Next read finishes ciphertext cleanly with intact payload */
+        SASL_ASSERT(rs_spice_channel_poll_msg(&ch, alloc, 50u, 1000u, &hdr, &body) == PROVEN_OK);
+        SASL_ASSERT(hdr.type == RS_SPICE_MSG_PING && hdr.size == 12u);
+        SASL_ASSERT(memcmp(body.ptr, ping_body, 12u) == 0);
+        alloc.free_fn(alloc.ctx, body.ptr);
+        rs_spice_channel_close(&ch);
+    }
+
+    /* H-05 & M-01: max_send_buf = 0 rejected, small max_send_buf honored, empty frames bounded */
+    {
+        sasl_mock_t m = { 0 };
+        proven_transport_t inner = { .ctx = &m, .read_fn = sasl_mock_read, .write_fn = sasl_mock_write };
+        proven_result_mem_mut_t gm0 = alloc.alloc_fn(alloc.ctx, sizeof(mock_gss_t), 8u);
+        SASL_ASSERT(proven_is_ok(gm0.err));
+        mock_gss_t *g0 = (mock_gss_t *)gm0.value.ptr;
+        memset(g0, 0, sizeof(*g0));
+        g0->alloc = alloc;
+        rs_sasl_client_t c0 = {
+            .ctx = g0,
+            .encode_fn = mgss_xor_codec,
+            .decode_fn = mgss_xor_codec,
+            .free_buf_fn = mgss_free_buf,
+            .destroy_fn = mgss_destroy,
+        };
+        proven_transport_t wrapped = { 0 };
+        SASL_ASSERT(rs_sasl_transport_wrap(alloc, inner, false, c0, 0u, &wrapped) == PROVEN_ERR_INVALID_ARG);
+
+        proven_result_mem_mut_t gm1 = alloc.alloc_fn(alloc.ctx, sizeof(mock_gss_t), 8u);
+        SASL_ASSERT(proven_is_ok(gm1.err));
+        mock_gss_t *g1 = (mock_gss_t *)gm1.value.ptr;
+        memset(g1, 0, sizeof(*g1));
+        g1->alloc = alloc;
+        rs_sasl_client_t c1 = {
+            .ctx = g1,
+            .encode_fn = mgss_xor_codec,
+            .decode_fn = mgss_empty_decode,
+            .free_buf_fn = mgss_free_buf,
+            .destroy_fn = mgss_destroy,
+        };
+
+        /* Prepare 6 valid non-zero wire frames that decode to 0-byte plaintext */
+        size_t pos = 0u;
+        for (int i = 0; i < 6; ++i) {
+            rs_put_u32_be(m.rx_buf + pos, 2u); pos += 4u;
+            m.rx_buf[pos++] = 0x5au;
+            m.rx_buf[pos++] = 0x5au;
+        }
+        m.rx_len = pos;
+
+        SASL_ASSERT(rs_sasl_transport_wrap(alloc, inner, false, c1, 100u, &wrapped) == PROVEN_OK);
+        uint8_t big_tx[250];
+        memset(big_tx, 'A', sizeof(big_tx));
+        proven_result_size_t wr = proven_transport_write(
+            wrapped, (proven_mem_view_t){ .ptr = big_tx, .size = sizeof(big_tx) }, PROVEN_NET_NO_DEADLINE);
+        SASL_ASSERT(proven_is_ok(wr.err) && wr.value == 100u);
+        SASL_ASSERT(rs_get_u32_be(m.tx_buf) == 100u);
+
+        uint8_t out_rx[16];
+        proven_result_size_t rd = proven_transport_read(
+            wrapped, (proven_mem_mut_t){ .ptr = out_rx, .size = sizeof(out_rx) }, PROVEN_NET_NO_DEADLINE);
+        SASL_ASSERT(rd.err == PROVEN_ERR_PROTOCOL);
+        (void)proven_transport_close(wrapped);
+    }
+
+    /* H-06: anti-downgrade with non-empty username & null provider rejection */
+    {
+        uint32_t spice_only = (1u << RS_SPICE_COMMON_CAP_AUTH_SELECTION) |
+                              (1u << RS_SPICE_COMMON_CAP_AUTH_SPICE);
+        sasl_mock_t m = { 0 };
+        m.rx_len = sasl_build_link_reply(m.rx_buf, RS_SPICE_LINK_ERR_OK, spice_only);
+        proven_transport_t t = { .ctx = &m, .read_fn = sasl_mock_read, .write_fn = sasl_mock_write };
+        rs_spice_diag_t diag = { 0 };
+        rs_spice_channel_t ch = { 0 };
+        rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_OK;
+
+        /* AUTH_SASL + nullptr provider rejected up front */
+        rs_spice_handshake_opts_t hs = {
+            .alloc = alloc,
+            .channel_type = RS_SPICE_CH_MAIN,
+            .use_tls = true,
+            .auth_mode = RS_SPICE_AUTH_SASL,
+            .sasl_provider = nullptr,
+            .diag = &diag,
+        };
+        SASL_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_INVALID_ARG);
+        SASL_ASSERT(diag.stage == RS_SPICE_STAGE_VALIDATE_ARGS);
+        SASL_ASSERT(m.tx_len == 0u);
+
+        /* AUTO + non-empty username refuses AUTH_SPICE downgrade when AUTH_SASL absent */
+        hs.auth_mode = RS_SPICE_AUTH_AUTO;
+        hs.username = PROVEN_LIT("alice");
+        hs.password = PROVEN_LIT("secret");
+        hs.sasl_provider = rs_sasl_plain_provider();
+        SASL_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_UNSUPPORTED);
+        SASL_ASSERT(diag.stage == RS_SPICE_STAGE_AUTH_MECH);
+        SASL_ASSERT(m.tx_len == 38u); /* Only SpiceLinkMess sent; never chose AUTH_SPICE or sent ticket */
+
+        /* Server omitting AUTH_SELECTION also refused when username non-empty */
+        m.rx_pos = 0u;
+        m.tx_len = 0u;
+        m.rx_len = sasl_build_link_reply(m.rx_buf, RS_SPICE_LINK_ERR_OK, 0u);
+        SASL_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_UNSUPPORTED);
+        SASL_ASSERT(diag.stage == RS_SPICE_STAGE_AUTH_MECH);
+
+        /* Forced AUTH_SPICE with non-empty username rejected up front */
+        m.rx_pos = 0u;
+        m.tx_len = 0u;
+        hs.auth_mode = RS_SPICE_AUTH_SPICE;
+        SASL_ASSERT(rs_spice_channel_handshake_transport(t, &hs, PROVEN_NET_NO_DEADLINE, &ch, &lerr) == PROVEN_ERR_INVALID_ARG);
+        SASL_ASSERT(diag.stage == RS_SPICE_STAGE_VALIDATE_ARGS);
+    }
+
+    return 0;
+}
+
 int test_sasl_run_all(void) {
     if (test_mechlist_and_rfc4752_layer() != 0) return 1;
     if (test_plain_wire_and_tls_gate() != 0) return 1;
     if (test_mock_gssapi_and_ssf_transport() != 0) return 1;
     if (test_negative_framing_and_auto_selection() != 0) return 1;
+    if (test_batch2_security_hardening() != 0) return 1;
 #ifdef _WIN32
     SASL_ASSERT(rs_win_sasl_probe_kerberos());
 #endif

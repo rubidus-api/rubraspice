@@ -22,7 +22,7 @@
 enum {
     RS_WIN_INP_Q_CAP      = 256u,
     RS_WIN_CA_MAX_BYTES   = (1024u * 1024u),
-    RS_WIN_AGENT_TX_CAP   = 2048u,
+    RS_WIN_AGENT_TX_CAP   = 3072u,
     RS_WIN_UPLOAD_Q_CAP   = 16u,
     RS_WIN_XFER_CHUNK     = 16384u,
     RS_WIN_CLIP_MAX_BYTES = (2u * 1024u * 1024u),
@@ -49,6 +49,7 @@ typedef struct {
 
 typedef struct {
     rs_win_session_t   *parent;
+    uint32_t            slot_index;
     uint8_t             channel_id;
     bool                connected;
     volatile LONG       up;
@@ -62,6 +63,7 @@ typedef struct {
 
 typedef struct {
     rs_win_session_t   *parent;
+    uint32_t            slot_index;
     uint8_t             channel_id;
     bool                connected;
     volatile LONG       up;
@@ -113,8 +115,9 @@ struct rs_win_session {
     bool                   agent_started;
     uint32_t               agent_server_tokens;
     uint32_t               agent_client_tokens_pending;
-    uint32_t               agent_peer_caps;
+    uint32_t               agent_peer_caps[2];
     bool                   have_peer_caps;
+    int32_t                peer_max_clipboard;
     rs_vdagent_rx_t        agent_rx;
     rs_agent_chunk_node_t *tx_q;
     size_t                 tx_head;
@@ -133,6 +136,8 @@ struct rs_win_session {
     char                  *host_clip_utf8;
     size_t                 host_clip_len;
     bool                   host_clip_grab_pending;
+    bool                   host_clip_release_pending;
+    bool                   guest_clip_req_pending;
     char                  *guest_clip_utf8;
     size_t                 guest_clip_len;
 
@@ -164,7 +169,7 @@ struct rs_win_session {
     rs_spice_channel_t     webdav_ch;
     rs_spice_channel_t     scard_ch;
     rs_win_usb_slot_t      usb_slots[RS_WIN_MAX_USB_SLOTS];
-    uint32_t               usb_slot_count;
+    volatile LONG          usb_slot_count;
     volatile LONG          main_up;
     volatile LONG          disp_up;
     volatile LONG          cur_up;
@@ -226,15 +231,34 @@ void rs_take_download_close_locked(
     bool delete_partial,
     const char *status_msg,
     HANDLE *out_hf,
-    wchar_t out_del_path[1024]);
+    wchar_t out_del_path[1024],
+    bool *out_notify);
 void rs_take_upload_close_locked(
     rs_win_session_t *s,
     const char *status_msg,
-    HANDLE *out_hf);
+    HANDLE *out_hf,
+    bool *out_notify);
 void rs_close_download_locked(rs_win_session_t *s, bool delete_partial, const char *status_msg);
 void rs_close_upload_locked(rs_win_session_t *s, const char *status_msg);
 void rs_xfer_handle_agent_msg(rs_win_session_t *s, uint32_t type, proven_mem_view_t payload);
 void rs_xfer_service_tx(rs_win_session_t *s);
+
+/* win_sess_display.c */
+DWORD WINAPI rs_disp_thread_fn(LPVOID param);
+DWORD WINAPI rs_extra_disp_thread_fn(LPVOID param);
+
+/* win_sess_audio.c */
+DWORD WINAPI rs_pb_thread_fn(LPVOID param);
+DWORD WINAPI rs_rec_thread_fn(LPVOID param);
+
+/* win_sess_usb.c */
+DWORD WINAPI rs_usb_slot_thread_fn(LPVOID param);
+
+/* win_sess_aux.c */
+DWORD WINAPI rs_cursor_thread_fn(LPVOID param);
+DWORD WINAPI rs_inp_thread_fn(LPVOID param);
+DWORD WINAPI rs_webdav_thread_fn(LPVOID param);
+DWORD WINAPI rs_scard_thread_fn(LPVOID param);
 
 #endif /* _WIN32 */
 

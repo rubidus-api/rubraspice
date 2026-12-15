@@ -23,8 +23,7 @@ static void rs_vdagent_rx_reset_port(rs_vdagent_rx_t *rx, rs_vdagent_rx_port_t *
 
 void rs_vdagent_rx_reset(rs_vdagent_rx_t *rx) {
     if (rx == nullptr) return;
-    rs_vdagent_rx_reset_port(rx, &rx->ports[0]);
-    rs_vdagent_rx_reset_port(rx, &rx->ports[1]);
+    rs_vdagent_rx_reset_port(rx, &rx->stream);
 }
 
 void rs_vdagent_rx_destroy(rs_vdagent_rx_t *rx) {
@@ -42,98 +41,101 @@ proven_err_t rs_vdagent_rx_feed(
     if (main_agent_data_body.size == 0u) return PROVEN_OK;
     if (main_agent_data_body.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
 
-    size_t pos = 0u;
-    while (pos < main_agent_data_body.size) {
-        if (main_agent_data_body.size - pos < RS_VD_AGENT_VDI_HDR_SIZE) {
-            rs_vdagent_rx_reset(rx);
-            return PROVEN_ERR_INVALID_FORMAT;
+    /* MainChannel AGENT_DATA carries raw VDAgentMessage stream bytes without VDIChunkHeader */
+    rs_vdagent_rx_port_t *rp = &rx->stream;
+    if (rp->corrupt) return PROVEN_ERR_INVALID_FORMAT;
+
+    const uint8_t *cp = main_agent_data_body.ptr;
+    size_t clen = main_agent_data_body.size;
+    size_t cpos = 0u;
+    proven_err_t first_err = PROVEN_OK;
+
+    while (cpos < clen) {
+        if (rp->skip_remaining > 0u) {
+            size_t avail = clen - cpos;
+            size_t drop = (avail < rp->skip_remaining) ? avail : rp->skip_remaining;
+            rp->skip_remaining -= drop;
+            cpos += drop;
+            continue;
         }
-        uint32_t port = rs_get_u32_le(main_agent_data_body.ptr + pos + 0u);
-        uint32_t chunk_sz = rs_get_u32_le(main_agent_data_body.ptr + pos + 4u);
-        pos += RS_VD_AGENT_VDI_HDR_SIZE;
-        if (chunk_sz > main_agent_data_body.size - pos) {
-            rs_vdagent_rx_reset(rx);
-            return PROVEN_ERR_INVALID_FORMAT;
-        }
-        if (port != RS_VDP_CLIENT_PORT && port != RS_VDP_SERVER_PORT) {
-            rs_vdagent_rx_reset(rx);
-            return PROVEN_ERR_INVALID_FORMAT;
-        }
 
-        rs_vdagent_rx_port_t *rp = &rx->ports[(port == RS_VDP_CLIENT_PORT) ? 0u : 1u];
-        const uint8_t *cp = main_agent_data_body.ptr + pos;
-        size_t clen = (size_t)chunk_sz;
-        size_t cpos = 0u;
-        pos += clen;
-
-        while (cpos < clen) {
-            if (!rp->in_msg) {
-                size_t need_hdr = RS_VD_AGENT_MSG_HDR_SIZE - rp->hdr_have;
-                size_t take = (clen - cpos < need_hdr) ? (clen - cpos) : need_hdr;
-                memcpy(rp->hdr_buf + rp->hdr_have, cp + cpos, take);
-                rp->hdr_have += take;
-                cpos += take;
-                if (rp->hdr_have < RS_VD_AGENT_MSG_HDR_SIZE) {
-                    continue;
-                }
-
-                uint32_t proto = rs_get_u32_le(rp->hdr_buf + 0u);
-                uint32_t mtype = rs_get_u32_le(rp->hdr_buf + 4u);
-                uint64_t opaque = rs_get_u64_le(rp->hdr_buf + 8u);
-                uint32_t msize = rs_get_u32_le(rp->hdr_buf + 16u);
-                if (proto != RS_VD_AGENT_PROTOCOL || (size_t)msize > rx->max_msg_bytes) {
-                    rs_vdagent_rx_reset(rx);
-                    return PROVEN_ERR_INVALID_FORMAT;
-                }
-
-                rp->in_msg = true;
-                rp->cur_type = mtype;
-                rp->cur_opaque = opaque;
-                rp->cur_size = msize;
-                rp->cur_have = 0u;
-                rp->cur_buf = nullptr;
-
-                if (msize == 0u) {
-                    proven_err_t cb_err = cb(cb_ctx, rp->cur_type, rp->cur_opaque,
-                                             (proven_mem_view_t){ 0 });
-                    rs_vdagent_rx_reset_port(rx, rp);
-                    if (!proven_is_ok(cb_err)) return cb_err;
-                    continue;
-                }
-
-                if (!proven_alloc_is_valid(rx->alloc)) {
-                    rs_vdagent_rx_reset(rx);
-                    return PROVEN_ERR_INVALID_ARG;
-                }
-                proven_result_mem_mut_t mem = rx->alloc.alloc_fn(rx->alloc.ctx, msize, 8u);
-                if (!proven_is_ok(mem.err)) {
-                    rs_vdagent_rx_reset(rx);
-                    return mem.err;
-                }
-                rp->cur_buf = mem.value.ptr;
+        if (!rp->in_msg) {
+            size_t need_hdr = RS_VD_AGENT_MSG_HDR_SIZE - rp->hdr_have;
+            size_t take = (clen - cpos < need_hdr) ? (clen - cpos) : need_hdr;
+            memcpy(rp->hdr_buf + rp->hdr_have, cp + cpos, take);
+            rp->hdr_have += take;
+            cpos += take;
+            if (rp->hdr_have < RS_VD_AGENT_MSG_HDR_SIZE) {
+                continue;
             }
 
-            if (rp->in_msg && rp->cur_size > 0u) {
-                size_t rem = (size_t)rp->cur_size - rp->cur_have;
-                size_t take = (clen - cpos < rem) ? (clen - cpos) : rem;
-                if (take > 0u) {
-                    memcpy(rp->cur_buf + rp->cur_have, cp + cpos, take);
-                    rp->cur_have += take;
-                    cpos += take;
-                }
-                if (rp->cur_have == (size_t)rp->cur_size) {
-                    proven_mem_view_t pv = {
-                        .ptr = rp->cur_buf,
-                        .size = (size_t)rp->cur_size,
-                    };
-                    proven_err_t cb_err = cb(cb_ctx, rp->cur_type, rp->cur_opaque, pv);
-                    rs_vdagent_rx_reset_port(rx, rp);
-                    if (!proven_is_ok(cb_err)) return cb_err;
-                }
+            uint32_t proto = rs_get_u32_le(rp->hdr_buf + 0u);
+            uint32_t mtype = rs_get_u32_le(rp->hdr_buf + 4u);
+            uint64_t opaque = rs_get_u64_le(rp->hdr_buf + 8u);
+            uint32_t msize = rs_get_u32_le(rp->hdr_buf + 16u);
+            if (proto != RS_VD_AGENT_PROTOCOL) {
+                rs_vdagent_rx_reset_port(rx, rp);
+                rp->corrupt = true;
+                return PROVEN_ERR_INVALID_FORMAT;
+            }
+            if ((size_t)msize > rx->max_msg_bytes) {
+                rs_vdagent_rx_reset_port(rx, rp);
+                rp->skip_remaining = (size_t)msize;
+                if (proven_is_ok(first_err)) first_err = PROVEN_ERR_OVERFLOW;
+                continue;
+            }
+
+            rp->in_msg = true;
+            rp->cur_type = mtype;
+            rp->cur_opaque = opaque;
+            rp->cur_size = msize;
+            rp->cur_have = 0u;
+            rp->cur_buf = nullptr;
+
+            if (msize == 0u) {
+                proven_err_t cb_err = cb(cb_ctx, rp->cur_type, rp->cur_opaque,
+                                         (proven_mem_view_t){ 0 });
+                rs_vdagent_rx_reset_port(rx, rp);
+                if (!proven_is_ok(cb_err) && proven_is_ok(first_err)) first_err = cb_err;
+                continue;
+            }
+
+            if (!proven_alloc_is_valid(rx->alloc)) {
+                rs_vdagent_rx_reset_port(rx, rp);
+                rp->skip_remaining = (size_t)msize;
+                if (proven_is_ok(first_err)) first_err = PROVEN_ERR_INVALID_ARG;
+                continue;
+            }
+            proven_result_mem_mut_t mem = rx->alloc.alloc_fn(rx->alloc.ctx, msize, 8u);
+            if (!proven_is_ok(mem.err)) {
+                rs_vdagent_rx_reset_port(rx, rp);
+                rp->skip_remaining = (size_t)msize;
+                if (proven_is_ok(first_err)) first_err = mem.err;
+                continue;
+            }
+            rp->cur_buf = mem.value.ptr;
+        }
+
+        if (rp->in_msg && rp->cur_size > 0u) {
+            size_t rem = (size_t)rp->cur_size - rp->cur_have;
+            size_t take = (clen - cpos < rem) ? (clen - cpos) : rem;
+            if (take > 0u) {
+                memcpy(rp->cur_buf + rp->cur_have, cp + cpos, take);
+                rp->cur_have += take;
+                cpos += take;
+            }
+            if (rp->cur_have == (size_t)rp->cur_size) {
+                proven_mem_view_t pv = {
+                    .ptr = rp->cur_buf,
+                    .size = (size_t)rp->cur_size,
+                };
+                proven_err_t cb_err = cb(cb_ctx, rp->cur_type, rp->cur_opaque, pv);
+                rs_vdagent_rx_reset_port(rx, rp);
+                if (!proven_is_ok(cb_err) && proven_is_ok(first_err)) first_err = cb_err;
             }
         }
     }
-    return PROVEN_OK;
+    return first_err;
 }
 
 proven_err_t rs_vdagent_chunk_message(
@@ -158,28 +160,26 @@ proven_err_t rs_vdagent_chunk_message(
 
     while (off < total) {
         size_t chunk_len = total - off;
-        if (chunk_len > RS_VD_AGENT_MAX_CHUNK_BODY) {
-            chunk_len = RS_VD_AGENT_MAX_CHUNK_BODY;
+        if (chunk_len > RS_VD_AGENT_MAX_DATA_SIZE) {
+            chunk_len = RS_VD_AGENT_MAX_DATA_SIZE;
         }
-        rs_put_u32_le(frame + 0u, RS_VDP_CLIENT_PORT);
-        rs_put_u32_le(frame + 4u, (uint32_t)chunk_len);
 
         size_t written = 0u;
         if (off < RS_VD_AGENT_MSG_HDR_SIZE) {
             size_t hrem = RS_VD_AGENT_MSG_HDR_SIZE - off;
             size_t htake = (chunk_len < hrem) ? chunk_len : hrem;
-            memcpy(frame + RS_VD_AGENT_VDI_HDR_SIZE, msg_hdr + off, htake);
+            memcpy(frame, msg_hdr + off, htake);
             written += htake;
         }
         if (written < chunk_len) {
             size_t p_off = (off >= RS_VD_AGENT_MSG_HDR_SIZE) ? (off - RS_VD_AGENT_MSG_HDR_SIZE) : 0u;
             size_t ptake = chunk_len - written;
-            memcpy(frame + RS_VD_AGENT_VDI_HDR_SIZE + written, payload.ptr + p_off, ptake);
+            memcpy(frame + written, payload.ptr + p_off, ptake);
         }
 
         proven_err_t err = cb(cb_ctx, (proven_mem_view_t){
             .ptr = frame,
-            .size = RS_VD_AGENT_VDI_HDR_SIZE + chunk_len,
+            .size = chunk_len,
         });
         if (!proven_is_ok(err)) return err;
         off += chunk_len;
@@ -211,13 +211,56 @@ proven_err_t rs_vdagent_encode_announce_caps(
     return PROVEN_OK;
 }
 
+proven_err_t rs_vdagent_parse_announce_caps_ex(
+    proven_mem_view_t payload,
+    bool *out_request,
+    uint32_t *out_caps,
+    size_t caps_cap,
+    size_t *out_words) {
+    if (payload.ptr == nullptr || payload.size < 4u || (payload.size % 4u) != 0u) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+    if (out_caps != nullptr && caps_cap > 0u) {
+        memset(out_caps, 0, caps_cap * sizeof(uint32_t));
+    }
+    if (out_request != nullptr) *out_request = (rs_get_u32_le(payload.ptr + 0u) != 0u);
+    size_t nwords = (payload.size - 4u) / 4u;
+    size_t copy_n = (nwords < caps_cap) ? nwords : caps_cap;
+    if (out_caps != nullptr) {
+        for (size_t i = 0u; i < copy_n; ++i) {
+            out_caps[i] = rs_get_u32_le(payload.ptr + 4u + i * 4u);
+        }
+    }
+    if (out_words != nullptr) *out_words = nwords;
+    return PROVEN_OK;
+}
+
 proven_err_t rs_vdagent_parse_announce_caps(
     proven_mem_view_t payload,
     bool *out_request,
     uint32_t *out_caps0) {
-    if (payload.ptr == nullptr || payload.size < 8u) return PROVEN_ERR_INVALID_FORMAT;
-    if (out_request != nullptr) *out_request = (rs_get_u32_le(payload.ptr + 0u) != 0u);
-    if (out_caps0 != nullptr) *out_caps0 = rs_get_u32_le(payload.ptr + 4u);
+    uint32_t w0 = 0u;
+    size_t nwords = 0u;
+    proven_err_t err = rs_vdagent_parse_announce_caps_ex(
+        payload, out_request, &w0, 1u, &nwords);
+    if (!proven_is_ok(err)) return err;
+    if (out_caps0 != nullptr) *out_caps0 = (nwords > 0u) ? w0 : 0u;
+    return PROVEN_OK;
+}
+
+proven_err_t rs_vdagent_encode_max_clipboard(
+    int32_t max_bytes,
+    uint8_t out[4]) {
+    if (out == nullptr) return PROVEN_ERR_INVALID_ARG;
+    rs_put_i32_le(out, max_bytes);
+    return PROVEN_OK;
+}
+
+proven_err_t rs_vdagent_parse_max_clipboard(
+    proven_mem_view_t payload,
+    int32_t *out_max_bytes) {
+    if (payload.ptr == nullptr || payload.size < 4u) return PROVEN_ERR_INVALID_FORMAT;
+    if (out_max_bytes != nullptr) *out_max_bytes = rs_get_i32_le(payload.ptr);
     return PROVEN_OK;
 }
 
@@ -410,6 +453,36 @@ proven_err_t rs_vdagent_parse_clipboard_grab(
     return PROVEN_OK;
 }
 
+proven_err_t rs_vdagent_clipboard_grab_has_type(
+    bool has_selection,
+    proven_mem_view_t payload,
+    uint8_t *out_selection,
+    uint32_t target_type,
+    bool *out_found) {
+    if (out_found == nullptr) return PROVEN_ERR_INVALID_ARG;
+    *out_found = false;
+    size_t off = has_selection ? 4u : 0u;
+    if (payload.size < off || (payload.size > 0u && payload.ptr == nullptr)) {
+        return PROVEN_ERR_INVALID_FORMAT;
+    }
+    if (has_selection) {
+        if (payload.ptr == nullptr) return PROVEN_ERR_INVALID_FORMAT;
+        if (out_selection != nullptr) *out_selection = payload.ptr[0];
+    } else if (out_selection != nullptr) {
+        *out_selection = RS_VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD;
+    }
+    size_t rem = payload.size - off;
+    if ((rem % 4u) != 0u) return PROVEN_ERR_INVALID_FORMAT;
+    size_t n = rem / 4u;
+    for (size_t i = 0u; i < n; ++i) {
+        if (rs_get_u32_le(payload.ptr + off + i * 4u) == target_type) {
+            *out_found = true;
+            break;
+        }
+    }
+    return PROVEN_OK;
+}
+
 proven_err_t rs_vdagent_encode_clipboard_request(
     bool has_selection,
     uint8_t selection,
@@ -535,6 +608,21 @@ static bool rs_is_win_reserved_name(const char *s, size_t len) {
     while (stem_len > 0u && s[stem_len - 1u] == ' ') {
         --stem_len;
     }
+    if (stem_len == 5u &&
+        (unsigned char)s[3] == 0xC2u &&
+        ((unsigned char)s[4] == 0xB9u ||
+         (unsigned char)s[4] == 0xB2u ||
+         (unsigned char)s[4] == 0xB3u)) {
+        char pfx[4] = { 0 };
+        for (size_t i = 0u; i < 3u; ++i) {
+            unsigned char c = (unsigned char)s[i];
+            if (c >= 'a' && c <= 'z') c = (unsigned char)(c - ('a' - 'A'));
+            pfx[i] = (char)c;
+        }
+        if (strcmp(pfx, "COM") == 0 || strcmp(pfx, "LPT") == 0) {
+            return true;
+        }
+    }
     if (stem_len < 3u || stem_len > 4u) return false;
 
     char up[5] = { 0 };
@@ -556,10 +644,34 @@ static bool rs_is_win_reserved_name(const char *s, size_t len) {
 
 static size_t rs_utf8_seq_len(unsigned char lead) {
     if (lead < 0x80u) return 1u;
-    if ((lead & 0xE0u) == 0xC0u) return 2u;
-    if ((lead & 0xF0u) == 0xE0u) return 3u;
-    if ((lead & 0xF8u) == 0xF0u) return 4u;
+    if (lead >= 0xC2u && lead <= 0xDFu) return 2u;
+    if (lead >= 0xE0u && lead <= 0xEFu) return 3u;
+    if (lead >= 0xF0u && lead <= 0xF4u) return 4u;
     return 1u;
+}
+
+static bool rs_utf8_valid_multibyte(const uint8_t *p, size_t slen) {
+    unsigned char b0 = p[0];
+    unsigned char b1 = p[1];
+    if (slen == 2u) {
+        return (b0 >= 0xC2u && b0 <= 0xDFu) && ((b1 & 0xC0u) == 0x80u);
+    }
+    unsigned char b2 = p[2];
+    if ((b2 & 0xC0u) != 0x80u) return false;
+    if (slen == 3u) {
+        if ((b1 & 0xC0u) != 0x80u) return false;
+        if (b0 == 0xE0u && b1 < 0xA0u) return false; /* overlong */
+        if (b0 == 0xEDu && b1 >= 0xA0u) return false; /* UTF-16 surrogate */
+        return true;
+    }
+    if (slen == 4u) {
+        unsigned char b3 = p[3];
+        if ((b1 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+        if (b0 == 0xF0u && b1 < 0x90u) return false; /* overlong */
+        if (b0 == 0xF4u && b1 >= 0x90u) return false; /* > U+10FFFF */
+        return true;
+    }
+    return false;
 }
 
 proven_err_t rs_vdagent_sanitize_filename(
@@ -624,13 +736,7 @@ proven_err_t rs_vdagent_sanitize_filename(
         if (i + slen > base.size || w + slen > cap - 1u) {
             break;
         }
-        bool seq_ok = true;
-        for (size_t k = 1u; k < slen; ++k) {
-            if ((base.ptr[i + k] & 0xC0u) != 0x80u) {
-                seq_ok = false;
-                break;
-            }
-        }
+        bool seq_ok = rs_utf8_valid_multibyte(base.ptr + i, slen);
         if (!seq_ok) {
             out[w++] = '_';
             ++i;
@@ -653,6 +759,38 @@ proven_err_t rs_vdagent_sanitize_filename(
     return PROVEN_OK;
 }
 
+static proven_err_t rs_gkeyfile_unescape(
+    proven_u8str_view_t raw,
+    char *out,
+    size_t cap,
+    size_t *out_len) {
+    if (out == nullptr || cap == 0u || out_len == nullptr) return PROVEN_ERR_INVALID_ARG;
+    size_t w = 0u;
+    for (size_t i = 0u; i < raw.size; ++i) {
+        uint8_t c = raw.ptr[i];
+        if (c == '\\' && i + 1u < raw.size) {
+            ++i;
+            uint8_t e = raw.ptr[i];
+            switch (e) {
+            case 's':  c = ' ';  break;
+            case 'n':  c = '\n'; break;
+            case 't':  c = '\t'; break;
+            case 'r':  c = '\r'; break;
+            case '\\': c = '\\'; break;
+            default:   c = e;    break;
+            }
+        }
+        if (w + 1u >= cap) {
+            out[w] = '\0';
+            return PROVEN_ERR_OUT_OF_BOUNDS;
+        }
+        out[w++] = (char)c;
+    }
+    out[w] = '\0';
+    *out_len = w;
+    return PROVEN_OK;
+}
+
 proven_err_t rs_vdagent_encode_file_xfer_start(
     uint32_t id,
     const char *filename_utf8,
@@ -663,7 +801,7 @@ proven_err_t rs_vdagent_encode_file_xfer_start(
     if (out == nullptr || out_len == nullptr || filename_utf8 == nullptr || out_cap < 16u) {
         return PROVEN_ERR_INVALID_ARG;
     }
-    char safe[260];
+    char safe[768];
     if (!proven_is_ok(rs_vdagent_sanitize_filename(
             proven_u8str_view_from_cstr(filename_utf8), safe, sizeof(safe)))) {
         return PROVEN_ERR_INVALID_ARG;
@@ -703,7 +841,7 @@ proven_err_t rs_vdagent_parse_file_xfer_start(
     bool have_name = false;
     bool have_size = false;
     uint64_t parsed_size = 0u;
-    char parsed_name[260] = { 0 };
+    char parsed_name[768] = { 0 };
 
     while (proven_u8str_view_split_next(&lines, &raw_line)) {
         proven_u8str_view_t line = proven_u8str_view_trim(raw_line);
@@ -720,18 +858,31 @@ proven_err_t rs_vdagent_parse_file_xfer_start(
         proven_u8str_view_t v = proven_u8str_view_trim(
             proven_u8str_view_slice(line, eq + 1u, line.size - (eq + 1u)));
         if (proven_u8str_view_eq_ascii_ci(k, PROVEN_LIT("name")) != 0) {
-            char tmp_name[260] = { 0 };
-            if (!proven_is_ok(rs_vdagent_sanitize_filename(v, tmp_name, sizeof(tmp_name)))) {
+            char unesc[768] = { 0 };
+            size_t ulen = 0u;
+            if (!proven_is_ok(rs_gkeyfile_unescape(v, unesc, sizeof(unesc), &ulen))) {
+                return PROVEN_ERR_INVALID_FORMAT;
+            }
+            char tmp_name[768] = { 0 };
+            if (!proven_is_ok(rs_vdagent_sanitize_filename(
+                    (proven_u8str_view_t){ .ptr = (const uint8_t *)unesc, .size = ulen },
+                    tmp_name, sizeof(tmp_name)))) {
                 return PROVEN_ERR_INVALID_FORMAT;
             }
             memcpy(parsed_name, tmp_name, sizeof(parsed_name));
             have_name = true;
         } else if (proven_u8str_view_eq_ascii_ci(k, PROVEN_LIT("size")) != 0) {
-            proven_u64 sz64 = 0u;
-            if (proven_is_ok(proven_u8str_view_parse_u64(v, 10u, nullptr, &sz64))) {
-                parsed_size = sz64;
-                have_size = true;
+            if (have_size) {
+                return PROVEN_ERR_INVALID_FORMAT;
             }
+            proven_u64 sz64 = 0u;
+            proven_size_t consumed = 0u;
+            if (!proven_is_ok(proven_u8str_view_parse_u64(v, 10u, &consumed, &sz64)) ||
+                consumed != v.size) {
+                return PROVEN_ERR_INVALID_FORMAT;
+            }
+            parsed_size = sz64;
+            have_size = true;
         }
     }
 
@@ -811,46 +962,77 @@ proven_err_t rs_vdagent_normalize_line_endings(
     proven_u8str_t *out) {
     if (out == nullptr || !proven_alloc_is_valid(alloc)) return PROVEN_ERR_INVALID_ARG;
     if (in.size > 0u && in.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
-    size_t cap = in.size;
-    if (to_crlf && PROVEN_CKD_MUL(&cap, in.size, 2u)) return PROVEN_ERR_OVERFLOW;
-    if (cap < 16u) cap = 16u;
+
+    size_t out_len = 0u;
+    for (size_t i = 0u; i < in.size; ++i) {
+        uint8_t c = in.ptr[i];
+        size_t add = 1u;
+        if (to_crlf) {
+            if (c == '\r') {
+                if (i + 1u < in.size && in.ptr[i + 1u] == '\n') ++i;
+                add = 2u;
+            } else if (c == '\n') {
+                add = 2u;
+            }
+        } else {
+            if (c == '\r' && i + 1u < in.size && in.ptr[i + 1u] == '\n') {
+                continue;
+            }
+        }
+        if (PROVEN_CKD_ADD(&out_len, out_len, add)) return PROVEN_ERR_OVERFLOW;
+    }
+
+    size_t cap = (out_len > 0u) ? out_len : 1u;
     proven_result_u8str_t created = proven_u8str_create(alloc, cap);
     if (!proven_is_ok(created.err)) return created.err;
     proven_u8str_t s = created.value;
 
+    uint8_t stage[4096];
+    size_t slen = 0u;
     for (size_t i = 0u; i < in.size; ++i) {
+        if (slen + 2u > sizeof(stage)) {
+            proven_err_t err = proven_u8str_append(&s, (proven_u8str_view_t){
+                .ptr = stage, .size = slen,
+            });
+            if (!proven_is_ok(err)) {
+                proven_mem_wipe((proven_mem_mut_t){ .ptr = stage, .size = sizeof(stage) });
+                proven_u8str_destroy(alloc, &s);
+                return err;
+            }
+            slen = 0u;
+        }
         uint8_t c = in.ptr[i];
         if (to_crlf) {
             if (c == '\r') {
-                if (i + 1u < in.size && in.ptr[i + 1u] == '\n') {
-                    ++i;
-                }
-                proven_err_t err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\r\n"));
-                if (!proven_is_ok(err)) { proven_u8str_destroy(alloc, &s); return err; }
+                if (i + 1u < in.size && in.ptr[i + 1u] == '\n') ++i;
+                stage[slen++] = '\r';
+                stage[slen++] = '\n';
             } else if (c == '\n') {
-                proven_err_t err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\r\n"));
-                if (!proven_is_ok(err)) { proven_u8str_destroy(alloc, &s); return err; }
+                stage[slen++] = '\r';
+                stage[slen++] = '\n';
             } else {
-                proven_err_t err = proven_u8str_append_grow(
-                    alloc, &s, (proven_u8str_view_t){ .ptr = &c, .size = 1u });
-                if (!proven_is_ok(err)) { proven_u8str_destroy(alloc, &s); return err; }
+                stage[slen++] = c;
             }
         } else {
             if (c == '\r') {
-                if (i + 1u < in.size && in.ptr[i + 1u] == '\n') {
-                    continue;
-                }
-                uint8_t lf = '\n';
-                proven_err_t err = proven_u8str_append_grow(
-                    alloc, &s, (proven_u8str_view_t){ .ptr = &lf, .size = 1u });
-                if (!proven_is_ok(err)) { proven_u8str_destroy(alloc, &s); return err; }
+                if (i + 1u < in.size && in.ptr[i + 1u] == '\n') continue;
+                stage[slen++] = '\n';
             } else {
-                proven_err_t err = proven_u8str_append_grow(
-                    alloc, &s, (proven_u8str_view_t){ .ptr = &c, .size = 1u });
-                if (!proven_is_ok(err)) { proven_u8str_destroy(alloc, &s); return err; }
+                stage[slen++] = c;
             }
         }
     }
+    if (slen > 0u) {
+        proven_err_t err = proven_u8str_append(&s, (proven_u8str_view_t){
+            .ptr = stage, .size = slen,
+        });
+        if (!proven_is_ok(err)) {
+            proven_mem_wipe((proven_mem_mut_t){ .ptr = stage, .size = sizeof(stage) });
+            proven_u8str_destroy(alloc, &s);
+            return err;
+        }
+    }
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = stage, .size = sizeof(stage) });
     *out = s;
     return PROVEN_OK;
 }

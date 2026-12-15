@@ -96,6 +96,13 @@ static int test_webdav_path_jail(void) {
     ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/com1.txt", rel, sizeof(rel))));
     ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/foo:stream", rel, sizeof(rel))));
     ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/bar.", rel, sizeof(rel))));
+    /* H-24: trailing spaces before extension, COM0/LPT0, superscript COM/LPT */
+    ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/CON .txt", rel, sizeof(rel))));
+    ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/NUL   .dat", rel, sizeof(rel))));
+    ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/COM0", rel, sizeof(rel))));
+    ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/LPT0", rel, sizeof(rel))));
+    ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/com0.bin", rel, sizeof(rel))));
+    ASSERT_TRUE(!proven_is_ok(rs_webdav_normalize_path("/COM\xC2\xB9.txt", rel, sizeof(rel))));
 
     ASSERT_TRUE(proven_is_ok(rs_webdav_normalize_path("/", rel, sizeof(rel))));
     ASSERT_TRUE(rel[0] == '\0');
@@ -391,6 +398,285 @@ static int test_webdav_http_methods(void) {
     return 0;
 }
 
+typedef struct {
+    size_t   put_bytes;
+    uint32_t put_hash;
+    bool     put_committed;
+    size_t   open_count;
+    size_t   read_count;
+    size_t   close_count;
+    size_t   stream_file_size;
+    char     out_http[512];
+    size_t   out_len;
+    size_t   rx_body_bytes;
+} stream_wd_env_t;
+
+static proven_err_t stream_get_open(
+    void *ctx, const char *rel, void **out_h, rs_webdav_entry_t *out_st) {
+    (void)rel;
+    stream_wd_env_t *se = (stream_wd_env_t *)ctx;
+    ++se->open_count;
+    *out_h = se;
+    memset(out_st, 0, sizeof(*out_st));
+    out_st->size = se->stream_file_size;
+    out_st->mtime_unix = 1700000000;
+    return PROVEN_OK;
+}
+
+static proven_err_t stream_get_read(
+    void *ctx, void *h, uint64_t off, uint8_t *buf, size_t want, size_t *out_read) {
+    (void)h;
+    stream_wd_env_t *se = (stream_wd_env_t *)ctx;
+    ++se->read_count;
+    if (off >= se->stream_file_size) {
+        *out_read = 0u;
+        return PROVEN_OK;
+    }
+    size_t avail = se->stream_file_size - (size_t)off;
+    size_t take = (avail < want) ? avail : want;
+    for (size_t i = 0u; i < take; ++i) {
+        buf[i] = (uint8_t)(((off + i) * 31u + 7u) & 0xffu);
+    }
+    *out_read = take;
+    return PROVEN_OK;
+}
+
+static void stream_get_close(void *ctx, void *h) {
+    (void)h;
+    stream_wd_env_t *se = (stream_wd_env_t *)ctx;
+    ++se->close_count;
+}
+
+static proven_err_t stream_put_open(
+    void *ctx, const char *rel, void **out_h, bool *out_existed) {
+    (void)rel;
+    stream_wd_env_t *se = (stream_wd_env_t *)ctx;
+    *out_existed = false;
+    se->put_bytes = 0u;
+    se->put_hash = 2166136261u;
+    se->put_committed = false;
+    *out_h = se;
+    return PROVEN_OK;
+}
+
+static proven_err_t stream_put_write(
+    void *ctx, void *h, const uint8_t *data, size_t len) {
+    (void)h;
+    stream_wd_env_t *se = (stream_wd_env_t *)ctx;
+    for (size_t i = 0u; i < len; ++i) {
+        se->put_hash = (se->put_hash ^ (uint32_t)data[i]) * 16777619u;
+    }
+    se->put_bytes += len;
+    return PROVEN_OK;
+}
+
+static proven_err_t stream_put_close(void *ctx, void *h, bool commit) {
+    (void)h;
+    stream_wd_env_t *se = (stream_wd_env_t *)ctx;
+    se->put_committed = commit;
+    return PROVEN_OK;
+}
+
+static proven_err_t stream_tx_mux(void *ctx, proven_mem_view_t mux_frame) {
+    stream_wd_env_t *se = (stream_wd_env_t *)ctx;
+    if (mux_frame.size < RS_WEBDAV_MUX_HDR_BYTES) return PROVEN_ERR_INVALID_FORMAT;
+    uint16_t sz = rs_get_u16_le(mux_frame.ptr + 8u);
+    if (sz == 0u) return PROVEN_OK;
+    const char *p = (const char *)(mux_frame.ptr + RS_WEBDAV_MUX_HDR_BYTES);
+    if (se->out_len == 0u) {
+        size_t cp = (sz < sizeof(se->out_http) - 1u) ? sz : (sizeof(se->out_http) - 1u);
+        memcpy(se->out_http, p, cp);
+        se->out_http[cp] = '\0';
+        se->out_len = cp;
+    } else {
+        se->rx_body_bytes += sz;
+    }
+    return PROVEN_OK;
+}
+
+static int test_webdav_hardening_4b(void) {
+    mock_wd_env_t *env = (mock_wd_env_t *)calloc(1u, sizeof(*env));
+    ASSERT_TRUE(env != nullptr);
+    env->nodes[0].used = true;
+    snprintf(env->nodes[0].rel, sizeof(env->nodes[0].rel), "file.bin");
+    memcpy(env->nodes[0].data, "0123456789", 10u);
+    env->nodes[0].size = 10u;
+
+    rs_webdav_fs_t fs = {
+        .ctx = env,
+        .stat = mock_stat,
+        .list_dir = mock_list_dir,
+        .read_range = mock_read_range,
+        .put_open = mock_put_open,
+        .put_write = mock_put_write,
+        .put_close = mock_put_close,
+        .mkdir = mock_mkdir,
+        .remove = mock_remove,
+        .move = mock_move,
+        .copy = mock_copy,
+    };
+
+    rs_webdav_server_t srv;
+    rs_webdav_server_init(&srv, proven_heap_allocator(), &fs, false, mock_tx_mux, env);
+
+    /* H-22: Duplicate Content-Length -> 400 Bad Request */
+    static const char k_dup_cl[] =
+        "PUT /dup.txt HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 10, (proven_mem_view_t){ .ptr = (const uint8_t *)k_dup_cl, .size = sizeof(k_dup_cl) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "400 Bad Request") != nullptr);
+    ASSERT_TRUE(mock_find(env, "dup.txt") == nullptr);
+
+    /* H-22: TE + CL smuggling -> 400 Bad Request */
+    env->out_len = 0u;
+    static const char k_te_cl[] =
+        "PUT /smug.txt HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 11, (proven_mem_view_t){ .ptr = (const uint8_t *)k_te_cl, .size = sizeof(k_te_cl) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "400 Bad Request") != nullptr);
+
+    /* H-22: Unsupported Transfer-Encoding -> 501, must NOT overwrite existing file */
+    env->out_len = 0u;
+    static const char k_bad_te[] =
+        "PUT /file.bin HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\nabc";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 12, (proven_mem_view_t){ .ptr = (const uint8_t *)k_bad_te, .size = sizeof(k_bad_te) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "501 Not Implemented") != nullptr);
+    ASSERT_TRUE(env->nodes[0].size == 10u);
+
+    /* H-22: Chunk line ";ext" with 0 hex digits -> 400 */
+    env->out_len = 0u;
+    static const char k_no_hex[] =
+        "PUT /nohex.txt HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n;ext=1\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 13, (proven_mem_view_t){ .ptr = (const uint8_t *)k_no_hex, .size = sizeof(k_no_hex) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "400 Bad Request") != nullptr);
+
+    /* H-22: Garbage on chunk_state == 2 line -> 400 */
+    env->out_len = 0u;
+    static const char k_bad_post[] =
+        "PUT /badpost.txt HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXYZ\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 14, (proven_mem_view_t){ .ptr = (const uint8_t *)k_bad_post, .size = sizeof(k_bad_post) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "400 Bad Request") != nullptr);
+
+    /* H-22: Chunked trailer consumed completely before commit (chunk_state == 3) */
+    env->out_len = 0u;
+    static const char k_tr_p1[] =
+        "PUT /trail.txt HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-Check: 1\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 15, (proven_mem_view_t){ .ptr = (const uint8_t *)k_tr_p1, .size = sizeof(k_tr_p1) - 1u })));
+    ASSERT_TRUE(mock_find(env, "trail.txt") == nullptr);
+    static const char k_tr_p2[] = "\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 15, (proven_mem_view_t){ .ptr = (const uint8_t *)k_tr_p2, .size = sizeof(k_tr_p2) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "201 Created") != nullptr);
+    mock_wd_node_t *tn = mock_find(env, "trail.txt");
+    ASSERT_TRUE(tn != nullptr && tn->size == 3u && memcmp(tn->data, "abc", 3u) == 0);
+
+    /* M-27: Suffix Range larger than file size -> 206 bytes 0-9/10 */
+    env->out_len = 0u;
+    static const char k_rng_suf[] = "GET /file.bin HTTP/1.1\r\nRange: bytes=-500\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 16, (proven_mem_view_t){ .ptr = (const uint8_t *)k_rng_suf, .size = sizeof(k_rng_suf) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "206 Partial Content") != nullptr);
+    ASSERT_TRUE(strstr(env->out_http, "Content-Range: bytes 0-9/10") != nullptr);
+
+    /* M-28: Oversized non-PUT Content-Length -> 413 */
+    env->out_len = 0u;
+    static const char k_big_pf[] = "PROPFIND / HTTP/1.1\r\nContent-Length: 99999\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 17, (proven_mem_view_t){ .ptr = (const uint8_t *)k_big_pf, .size = sizeof(k_big_pf) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "413 Payload Too Large") != nullptr);
+
+    /* L-13: LOCK missing creates resource (201), existing -> 200 */
+    env->out_len = 0u;
+    static const char k_lock_new[] = "LOCK /locked.txt HTTP/1.1\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 18, (proven_mem_view_t){ .ptr = (const uint8_t *)k_lock_new, .size = sizeof(k_lock_new) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "201 Created") != nullptr);
+    ASSERT_TRUE(mock_find(env, "locked.txt") != nullptr);
+
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 19, (proven_mem_view_t){ .ptr = (const uint8_t *)k_lock_new, .size = sizeof(k_lock_new) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "200 OK") != nullptr);
+
+    /* L-13: COPY Overwrite: F -> 412, Overwrite: T -> 204 */
+    env->out_len = 0u;
+    static const char k_cp_noov[] =
+        "COPY /file.bin HTTP/1.1\r\nDestination: http://localhost/locked.txt\r\nOverwrite: F\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 20, (proven_mem_view_t){ .ptr = (const uint8_t *)k_cp_noov, .size = sizeof(k_cp_noov) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "412 Precondition Failed") != nullptr);
+
+    env->out_len = 0u;
+    static const char k_cp_ov[] =
+        "COPY /file.bin HTTP/1.1\r\nDestination: http://localhost/locked.txt\r\nOverwrite: T\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &srv, 21, (proven_mem_view_t){ .ptr = (const uint8_t *)k_cp_ov, .size = sizeof(k_cp_ov) - 1u })));
+    ASSERT_TRUE(strstr(env->out_http, "204 No Content") != nullptr);
+
+    rs_webdav_server_destroy(&srv);
+    free(env);
+
+    /* C-12 + M-28: Single >16 KiB PUT frame & streaming multi-chunk GET */
+    stream_wd_env_t senv = { .stream_file_size = 20000u };
+    rs_webdav_fs_t sfs = {
+        .ctx = &senv,
+        .get_open = stream_get_open,
+        .get_read = stream_get_read,
+        .get_close = stream_get_close,
+        .put_open = stream_put_open,
+        .put_write = stream_put_write,
+        .put_close = stream_put_close,
+    };
+    rs_webdav_server_t ssrv;
+    rs_webdav_server_init(&ssrv, proven_heap_allocator(), &sfs, false, stream_tx_mux, &senv);
+
+    const size_t body_sz = 20480u;
+    const char *put_hdr = "PUT /big.bin HTTP/1.1\r\nContent-Length: 20480\r\n\r\n";
+    size_t phlen = strlen(put_hdr);
+    uint8_t *big_frame = (uint8_t *)malloc(phlen + body_sz);
+    ASSERT_TRUE(big_frame != nullptr);
+    memcpy(big_frame, put_hdr, phlen);
+    uint32_t exp_hash = 2166136261u;
+    for (size_t i = 0u; i < body_sz; ++i) {
+        uint8_t b = (uint8_t)((i * 13u + 5u) & 0xffu);
+        big_frame[phlen + i] = b;
+        exp_hash = (exp_hash ^ (uint32_t)b) * 16777619u;
+    }
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &ssrv, 1, (proven_mem_view_t){ .ptr = big_frame, .size = phlen + body_sz })));
+    free(big_frame);
+    ASSERT_TRUE(strstr(senv.out_http, "201 Created") != nullptr);
+    ASSERT_TRUE(senv.put_committed && senv.put_bytes == body_sz && senv.put_hash == exp_hash);
+
+    senv.out_len = 0u;
+    senv.out_http[0] = '\0';
+    senv.rx_body_bytes = 0u;
+    static const char k_sget[] = "GET /big.bin HTTP/1.1\r\n\r\n";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &ssrv, 2, (proven_mem_view_t){ .ptr = (const uint8_t *)k_sget, .size = sizeof(k_sget) - 1u })));
+    ASSERT_TRUE(strstr(senv.out_http, "200 OK") != nullptr);
+    ASSERT_TRUE(senv.open_count == 1u && senv.close_count == 1u && senv.read_count >= 2u);
+    ASSERT_TRUE(senv.rx_body_bytes == 20000u);
+
+    /* M-33: rs_webdav_server_close_all resets partial PUT cleanly without TX callback */
+    senv.out_len = 0u;
+    senv.put_committed = true;
+    static const char k_part_put[] = "PUT /partial.bin HTTP/1.1\r\nContent-Length: 100\r\n\r\n1234";
+    ASSERT_TRUE(proven_is_ok(rs_webdav_server_on_frame(
+        &ssrv, 3, (proven_mem_view_t){ .ptr = (const uint8_t *)k_part_put, .size = sizeof(k_part_put) - 1u })));
+    ASSERT_TRUE(ssrv.clients[0].active && ssrv.clients[0].in_put);
+    rs_webdav_server_close_all(&ssrv);
+    ASSERT_TRUE(!ssrv.clients[0].active && ssrv.clients[0].put_handle == nullptr &&
+                ssrv.clients[0].hdr_buf == nullptr && !senv.put_committed && senv.out_len == 0u);
+
+    rs_webdav_server_destroy(&ssrv);
+    return 0;
+}
+
 static int test_smartcard_and_settings(void) {
     uint8_t buf[256];
     size_t len = 0u;
@@ -398,7 +684,24 @@ static int test_smartcard_and_settings(void) {
     uint32_t mtype = 0u, rid = 0u;
     proven_mem_view_t pl = { 0 };
     ASSERT_TRUE(proven_is_ok(rs_vsc_parse((proven_mem_view_t){ .ptr = buf, .size = len }, &mtype, &rid, &pl)));
-    ASSERT_TRUE(mtype == RS_VSC_READER_ADD && rid == RS_VSC_UNDEFINED_READER_ID && pl.size == 16u);
+    ASSERT_TRUE(mtype == RS_VSC_READER_ADD && rid == RS_VSC_UNDEFINED_READER_ID &&
+                pl.size == 17u && pl.ptr[16] == 0u);
+
+    /* In-place overlapping encode (H-21) */
+    memcpy(buf + RS_VSC_HDR_BYTES, "OverlapAPDU", 11u);
+    ASSERT_TRUE(proven_is_ok(rs_vsc_encode(
+        RS_VSC_APDU, 3u,
+        (proven_mem_view_t){ .ptr = buf + RS_VSC_HDR_BYTES, .size = 11u },
+        buf, sizeof(buf), &len)));
+    ASSERT_TRUE(proven_is_ok(rs_vsc_parse((proven_mem_view_t){ .ptr = buf, .size = len }, &mtype, &rid, &pl)));
+    ASSERT_TRUE(mtype == RS_VSC_APDU && rid == 3u && pl.size == 11u && memcmp(pl.ptr, "OverlapAPDU", 11u) == 0);
+    memcpy(buf + RS_VSC_HDR_BYTES + 2u, "Shift", 5u);
+    ASSERT_TRUE(proven_is_ok(rs_vsc_encode(
+        RS_VSC_APDU, 4u,
+        (proven_mem_view_t){ .ptr = buf + RS_VSC_HDR_BYTES + 2u, .size = 5u },
+        buf, sizeof(buf), &len)));
+    ASSERT_TRUE(proven_is_ok(rs_vsc_parse((proven_mem_view_t){ .ptr = buf, .size = len }, &mtype, &rid, &pl)));
+    ASSERT_TRUE(rid == 4u && pl.size == 5u && memcmp(pl.ptr, "Shift", 5u) == 0);
 
     /* Out-of-bounds length in VSC header rejected */
     rs_put_u32_le(buf + 8u, 9999u);
@@ -415,8 +718,38 @@ static int test_smartcard_and_settings(void) {
     ASSERT_TRUE(proven_is_ok(rs_scard_on_vsc_error(&st, 7u, RS_VSC_ERR_SUCCESS, &bslot)));
     ASSERT_TRUE(bslot == 0u && rs_scard_find_by_id(&st, 7u) == 0);
     ASSERT_TRUE(st.readers[0].card_present && st.readers[0].atr_len == sizeof(k_atr));
+    /* No pending slot -> bound_slot must reset to SIZE_MAX (C-13) */
+    bslot = 0u;
+    ASSERT_TRUE(proven_is_ok(rs_scard_on_vsc_error(&st, 99u, RS_VSC_ERR_SUCCESS, &bslot)));
+    ASSERT_TRUE(bslot == SIZE_MAX);
     rs_scard_remove_slot(&st, 0u);
     ASSERT_TRUE(rs_scard_find_by_id(&st, 7u) == -1);
+
+    /* FIFO pending binding even after lower slot reuse (M-26) */
+    rs_scard_state_init(&st);
+    size_t s0 = 99u, s1 = 99u;
+    ASSERT_TRUE(proven_is_ok(rs_scard_register_pending(&st, "R0", &s0)));
+    ASSERT_TRUE(proven_is_ok(rs_scard_register_pending(&st, "R1", &s1)));
+    ASSERT_TRUE(s0 == 0u && s1 == 1u);
+    ASSERT_TRUE(proven_is_ok(rs_scard_on_vsc_error(&st, 10u, RS_VSC_ERR_SUCCESS, &bslot)));
+    ASSERT_TRUE(bslot == 0u);
+    rs_scard_remove_slot(&st, 0u);
+    ASSERT_TRUE(proven_is_ok(rs_scard_register_pending(&st, "R2", &s0)));
+    ASSERT_TRUE(s0 == 0u);
+    ASSERT_TRUE(proven_is_ok(rs_scard_on_vsc_error(&st, 11u, RS_VSC_ERR_SUCCESS, &bslot)));
+    ASSERT_TRUE(bslot == 1u && rs_scard_find_by_id(&st, 11u) == 1);
+    ASSERT_TRUE(proven_is_ok(rs_scard_on_vsc_error(&st, 12u, RS_VSC_ERR_SUCCESS, &bslot)));
+    ASSERT_TRUE(bslot == 0u && rs_scard_find_by_id(&st, 12u) == 0);
+
+    /* Overlong reader name normalized consistently (M-26) */
+    rs_scard_state_init(&st);
+    char long_name[152];
+    memset(long_name, 'X', sizeof(long_name) - 1u);
+    long_name[sizeof(long_name) - 1u] = '\0';
+    ASSERT_TRUE(proven_is_ok(rs_scard_register_pending(&st, long_name, &slot)));
+    ASSERT_TRUE(rs_scard_find_by_name(&st, long_name) == (int)slot);
+    size_t dup_slot = 99u;
+    ASSERT_TRUE(rs_scard_register_pending(&st, long_name, &dup_slot) == PROVEN_ERR_EXISTS);
 
     /* Settings INI round-trip for WebDAV + Smartcard */
     rs_global_settings_t gs;
@@ -446,6 +779,7 @@ int test_webdav_scard_run_all(void) {
     if (test_port_init_and_mux() != 0) return 1;
     if (test_webdav_path_jail() != 0) return 1;
     if (test_webdav_http_methods() != 0) return 1;
+    if (test_webdav_hardening_4b() != 0) return 1;
     if (test_smartcard_and_settings() != 0) return 1;
     printf("rubraspice test_webdav_scard: all WebDAV and Smartcard tests passed\n");
     return 0;

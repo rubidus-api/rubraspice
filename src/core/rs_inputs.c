@@ -53,6 +53,10 @@ proven_err_t rs_inputs_handle_msg(
     }
 }
 
+bool rs_xt_is_make_only(uint32_t make_scancode) {
+    return make_scancode == 0xf2u || make_scancode == 0xf1u;
+}
+
 uint32_t rs_xt_make_to_break(uint32_t make_scancode) {
     if (make_scancode == 0u) return 0u;
     if ((make_scancode & 0xffu) == 0xe0u) {
@@ -93,14 +97,14 @@ void rs_inputs_encode_key_up(uint32_t make_scancode, uint8_t out4[4]) {
     rs_put_u32_le(out4, rs_xt_make_to_break(make_scancode));
 }
 
-void rs_inputs_encode_key_modifiers(uint32_t modifiers, uint8_t out4[4]) {
-    rs_put_u32_le(out4, modifiers);
+void rs_inputs_encode_key_modifiers(uint32_t modifiers, uint8_t out2[2]) {
+    rs_put_u16_le(out2, (uint16_t)(modifiers & 0xffffu));
 }
 
-void rs_inputs_encode_mouse_motion(int32_t dx, int32_t dy, uint32_t buttons, uint8_t out12[12]) {
-    rs_put_i32_le(out12 + 0, dx);
-    rs_put_i32_le(out12 + 4, dy);
-    rs_put_u32_le(out12 + 8, buttons);
+void rs_inputs_encode_mouse_motion(int32_t dx, int32_t dy, uint32_t buttons, uint8_t out10[10]) {
+    rs_put_i32_le(out10 + 0, dx);
+    rs_put_i32_le(out10 + 4, dy);
+    rs_put_u16_le(out10 + 8, (uint16_t)(buttons & 0xffffu));
 }
 
 void rs_inputs_encode_mouse_position(
@@ -108,16 +112,16 @@ void rs_inputs_encode_mouse_position(
     uint32_t y,
     uint32_t buttons,
     uint8_t display_id,
-    uint8_t out13[13]) {
-    rs_put_u32_le(out13 + 0, x);
-    rs_put_u32_le(out13 + 4, y);
-    rs_put_u32_le(out13 + 8, buttons);
-    out13[12] = display_id;
+    uint8_t out11[11]) {
+    rs_put_u32_le(out11 + 0, x);
+    rs_put_u32_le(out11 + 4, y);
+    rs_put_u16_le(out11 + 8, (uint16_t)(buttons & 0xffffu));
+    out11[10] = display_id;
 }
 
-void rs_inputs_encode_mouse_button(uint8_t button, uint32_t buttons, uint8_t out5[5]) {
-    out5[0] = button;
-    rs_put_u32_le(out5 + 1, buttons);
+void rs_inputs_encode_mouse_button(uint8_t button, uint32_t buttons, uint8_t out3[3]) {
+    out3[0] = button;
+    rs_put_u16_le(out3 + 1, (uint16_t)(buttons & 0xffffu));
 }
 
 proven_err_t rs_inputs_send_key_down(
@@ -137,6 +141,7 @@ proven_err_t rs_inputs_send_key_up(
     uint32_t make_scancode,
     proven_net_deadline_t until) {
     if (ch == nullptr || make_scancode == 0u) return PROVEN_ERR_INVALID_ARG;
+    if (rs_xt_is_make_only(make_scancode)) return PROVEN_OK;
     uint8_t buf[4];
     rs_inputs_encode_key_up(make_scancode, buf);
     return rs_spice_channel_write_msg(
@@ -149,7 +154,7 @@ proven_err_t rs_inputs_send_key_modifiers(
     uint32_t modifiers,
     proven_net_deadline_t until) {
     if (ch == nullptr) return PROVEN_ERR_INVALID_ARG;
-    uint8_t buf[4];
+    uint8_t buf[2];
     rs_inputs_encode_key_modifiers(modifiers, buf);
     return rs_spice_channel_write_msg(
         ch, RS_SPICE_MSGC_INPUTS_KEY_MODIFIERS,
@@ -163,7 +168,7 @@ proven_err_t rs_inputs_send_mouse_motion(
     uint32_t buttons,
     proven_net_deadline_t until) {
     if (ch == nullptr) return PROVEN_ERR_INVALID_ARG;
-    uint8_t buf[12];
+    uint8_t buf[10];
     rs_inputs_encode_mouse_motion(dx, dy, buttons, buf);
     return rs_spice_channel_write_msg(
         ch, RS_SPICE_MSGC_INPUTS_MOUSE_MOTION,
@@ -178,7 +183,7 @@ proven_err_t rs_inputs_send_mouse_position(
     uint8_t display_id,
     proven_net_deadline_t until) {
     if (ch == nullptr) return PROVEN_ERR_INVALID_ARG;
-    uint8_t buf[13];
+    uint8_t buf[11];
     rs_inputs_encode_mouse_position(x, y, buttons, display_id, buf);
     return rs_spice_channel_write_msg(
         ch, RS_SPICE_MSGC_INPUTS_MOUSE_POSITION,
@@ -191,7 +196,7 @@ proven_err_t rs_inputs_send_mouse_press(
     uint32_t buttons,
     proven_net_deadline_t until) {
     if (ch == nullptr || button == RS_SPICE_MOUSE_BUTTON_INVALID) return PROVEN_ERR_INVALID_ARG;
-    uint8_t buf[5];
+    uint8_t buf[3];
     rs_inputs_encode_mouse_button(button, buttons, buf);
     return rs_spice_channel_write_msg(
         ch, RS_SPICE_MSGC_INPUTS_MOUSE_PRESS,
@@ -204,7 +209,7 @@ proven_err_t rs_inputs_send_mouse_release(
     uint32_t buttons,
     proven_net_deadline_t until) {
     if (ch == nullptr || button == RS_SPICE_MOUSE_BUTTON_INVALID) return PROVEN_ERR_INVALID_ARG;
-    uint8_t buf[5];
+    uint8_t buf[3];
     rs_inputs_encode_mouse_button(button, buttons, buf);
     return rs_spice_channel_write_msg(
         ch, RS_SPICE_MSGC_INPUTS_MOUSE_RELEASE,
@@ -233,7 +238,7 @@ void rs_input_tracker_init(rs_input_tracker_t *t) {
 }
 
 void rs_input_tracker_on_key(rs_input_tracker_t *t, uint32_t make_scancode, bool down) {
-    if (t == nullptr || make_scancode == 0u) return;
+    if (t == nullptr || make_scancode == 0u || rs_xt_is_make_only(make_scancode)) return;
     if (make_scancode == 0x451de1u) {
         t->pause_down = down;
         return;

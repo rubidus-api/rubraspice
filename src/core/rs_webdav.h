@@ -17,7 +17,7 @@ enum {
     RS_WEBDAV_TX_CHUNK        = 32768u,
     RS_WEBDAV_MAX_CLIENTS     = 8u,
     RS_WEBDAV_HDR_MAX         = 16384u,
-    RS_WEBDAV_LIST_CAP        = 1024u,
+    RS_WEBDAV_LIST_CAP        = 4096u,
     RS_WEBDAV_MAX_PUT_BYTES   = (2u * 1024u * 1024u * 1024u - 1u),
 };
 
@@ -94,6 +94,9 @@ typedef struct {
     proven_err_t (*stat)(void *ctx, const char *rel_path, rs_webdav_entry_t *out);
     proven_err_t (*list_dir)(void *ctx, const char *rel_path, rs_webdav_entry_t *out, size_t cap, size_t *out_count);
     proven_err_t (*read_range)(void *ctx, const char *rel_path, uint64_t offset, uint8_t *buf, size_t want, size_t *out_read);
+    proven_err_t (*get_open)(void *ctx, const char *rel_path, void **out_handle, rs_webdav_entry_t *out_stat);
+    proven_err_t (*get_read)(void *ctx, void *handle, uint64_t offset, uint8_t *buf, size_t want, size_t *out_read);
+    void         (*get_close)(void *ctx, void *handle);
     proven_err_t (*put_open)(void *ctx, const char *rel_path, void **out_handle, bool *out_existed);
     proven_err_t (*put_write)(void *ctx, void *handle, const uint8_t *data, size_t len);
     proven_err_t (*put_close)(void *ctx, void *handle, bool commit);
@@ -119,6 +122,9 @@ typedef struct {
     void    *put_handle;
     char     line_buf[64];
     size_t   line_len;
+    size_t   trailer_line_len;
+    size_t   trailer_total;
+    bool     trailer_prev_cr;
 } rs_webdav_client_t;
 
 typedef struct {
@@ -129,6 +135,8 @@ typedef struct {
     void              *tx_ctx;
     uint64_t           lock_seq;
     uint64_t           req_count;
+    uint8_t           *tx_buf;
+    uint8_t           *io_buf;
     rs_webdav_client_t clients[RS_WEBDAV_MAX_CLIENTS];
 } rs_webdav_server_t;
 
@@ -140,6 +148,7 @@ void rs_webdav_server_init(
     rs_webdav_tx_cb_t tx_cb,
     void *tx_ctx);
 
+void rs_webdav_server_close_all(rs_webdav_server_t *srv);
 void rs_webdav_server_destroy(rs_webdav_server_t *srv);
 
 [[nodiscard]] proven_err_t rs_webdav_server_on_frame(

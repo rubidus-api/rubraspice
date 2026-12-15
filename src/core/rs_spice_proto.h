@@ -250,6 +250,15 @@ enum {
 };
 
 enum {
+    RS_SPICE_MASK_FLAG_INVERS = (1u << 0),
+};
+
+enum {
+    RS_SPICE_ALPHA_FLAG_DEST_HAS_ALPHA = (1u << 0),
+    RS_SPICE_ALPHA_FLAG_SRC_SURFACE_HAS_ALPHA = (1u << 1),
+};
+
+enum {
     RS_SPICE_ROPD_INVERS_SRC = (1u << 0),
     RS_SPICE_ROPD_INVERS_BRUSH = (1u << 1),
     RS_SPICE_ROPD_INVERS_DEST = (1u << 2),

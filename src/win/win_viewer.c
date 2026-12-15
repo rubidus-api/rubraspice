@@ -535,10 +535,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             }
             rs_win_info_close();
             rs_sub_viewers_close_all(vw);
-            if (vw->captured) {
-                vw->captured = false;
-                ClipCursor(nullptr);
-            }
+            rs_viewer_release_capture(vw);
             rs_viewer_clear_kbd_hook(vw);
             if (vw->sess != nullptr) {
                 rs_win_session_stop(vw->sess);
@@ -996,6 +993,10 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 }
             }
         }
+        break;
+
+    case WM_INPUT:
+        rs_viewer_handle_raw_input(vw, lp);
         break;
 
     case WM_MOUSEMOVE:

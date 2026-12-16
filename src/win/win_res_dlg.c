@@ -22,6 +22,7 @@ enum {
     ID_RES_BTN_MESSAGES  = 7012,
     ID_RES_BTN_SETTINGS  = 7013,
     ID_RES_BTN_USB       = 7014,
+    ID_RES_BTN_RECEIVED  = 7015,
 };
 
 typedef struct {
@@ -49,6 +50,7 @@ typedef struct {
     HWND btn_msg;
     HWND btn_set;
     HWND btn_usb;
+    HWND btn_recv;
     HWND btn_ok;
     HWND btn_cancel;
 } rs_res_dlg_ui_t;
@@ -148,6 +150,7 @@ static void rs_res_apply_layout(rs_res_dlg_ui_t *ui, int dpi) {
         { ui->btn_msg,   190, 252,  80,  30 },
         { ui->btn_set,   277, 252,  80,  30 },
         { ui->btn_usb,   364, 252,  80,  30 },
+        { ui->btn_recv,   16, 300, 150,  32 },
         { ui->btn_ok,    248, 300,  94,  32 },
         { ui->btn_cancel,350, 300,  94,  32 },
     };
@@ -237,6 +240,13 @@ static LRESULT CALLBACK rs_res_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (LOWORD(wp) == ID_RES_BTN_USB) {
             rs_res_read_fields(ui);
             ui->state->action = RS_RES_ACT_USB;
+            ui->accepted = true;
+            ui->done = true;
+            return 0;
+        }
+        if (LOWORD(wp) == ID_RES_BTN_RECEIVED) {
+            rs_res_read_fields(ui);
+            ui->state->action = RS_RES_ACT_RECEIVED;
             ui->accepted = true;
             ui->done = true;
             return 0;
@@ -449,6 +459,9 @@ bool rs_win_res_dialog(
     ui.btn_usb = CreateWindowExW(0, L"BUTTON", L"USB...",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_BTN_USB, hinst, nullptr);
+    ui.btn_recv = CreateWindowExW(0, L"BUTTON", L"Received Files",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_BTN_RECEIVED, hinst, nullptr);
 
     ui.btn_ok = CreateWindowExW(0, L"BUTTON", L"Apply",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,

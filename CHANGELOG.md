@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [0.2.2] - 2026-12-16
+
+### Added
+
+- **Viewer toolbar**: **F**/**W** button toggles fullscreen (label follows the current mode), **Log** button opens the **Messages & Log** window, and **?** opens **Guest Setup**.
+- **Guest Setup window** (`win_guest_help.c`): live status of guest `vdagent`, WebDAV shared folder, audio playback and microphone, with install steps for `virtio-win` guest tools, `spice-webdavd` and the Intel HDA sound device, and buttons that open the download pages.
+- **Share button**: Replaces **Dn**. Opens the WebDAV shared folder in Explorer, offers to open **Settings** when sharing is off, and shows Off / Waiting / Read-only / Read/Write status in its tooltip. The received-files folder moved to **Res.** → **Received Files** and the window menu (*Open Received Files Folder*) and now opens directly in Explorer. While connected, **Share** opens the folder the WebDAV channel was opened with and flags Settings that need a reconnect.
+
+### Changed
+
+- **Shared folder (WebDAV)**: The WebDAV worker now serves exactly the folder and read-only flag captured when the channel connected, instead of re-reading Settings that may have changed in between.
+- **Drag-and-drop upload**: Dropped folders and unreadable files are reported, and each drop shows the result in **Messages & Log** instead of failing silently.
+
 ## [0.2.1] - 2026-12-15
 
 ### Security

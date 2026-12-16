@@ -6,18 +6,21 @@ Once authenticated, RubraSpice hides the Connections panel and opens a Per-Monit
 
 ## Top Toolbar
 
-A compact 8-control `slit_gui_lib` child toolbar sits at the top edge of the viewer window (4 checkboxes + 4 buttons, with row-by-row wheel scrolling when wrapped in narrow windows):
+A compact 11-control `slit_gui_lib` child toolbar sits at the top edge of the viewer window (4 checkboxes + 7 buttons, with row-by-row wheel scrolling when wrapped in narrow windows):
 
 | Control | Behaviour |
 |---|---|
 | **Pin** | Pinned by default (`34` DIPs top inset; disabled in Fullscreen). When unpinned, moving the pointer to the top `6` pixels reveals the centered floating bar. |
 | **Fit** | Toggles aspect-preserving scaling (`Fit`) vs unscaled `1:1` pixels with scrollbars; additional scaling modes (`Stretch`, `Integer`, `Auto-Resize Guest`) live in **Res.** |
+| **F** / **W** | Toggles fullscreen (same as `Ctrl+Alt+Enter`). The label reads **F** (Fullscreen) in a window and **W** (Window) in fullscreen. |
 | **Key** | **Passthrough Input (`Ctrl+Alt+F12`)**: locks the pointer inside the viewer and forwards `Win`, `Alt+Tab`, `Alt+Esc`, `Alt+F4`, `PrintScreen`, and all guest keys via foreground `WH_KEYBOARD_LL`. Hover for full shortcut reference. |
 | **Clip.** | Live `vdagent` clipboard indicator and toggle (disabled/unchecked when guest `vdagent` is offline; active/paused when connected, with bidirectional/one-way direction configurable in **Settings**). |
 | **Disconnect** | Sends release-all for pressed keys/buttons, stops worker threads, closes all SPICE channels, and returns to the Connections panel. |
-| **Res.** | Opens **Display & Resolution** for scaling mode, monitor selector (`1..4`), forced guest resolution (`VD_AGENT_MONITORS_CONFIG` + presets), Fullscreen (`Ctrl+Alt+Enter`), **Ctrl+Alt+Del** (`Ctrl+Alt+End`), **Session Info**, **Messages & Log**, **USB Devices...**, and **Global Settings**. |
-| **Up** | Opens the native Windows file picker (`GetOpenFileNameW`) to upload a file to the guest via `vdagent` (you can also drag-and-drop files onto the viewer). |
-| **Dn** | Opens the native Windows file browser rooted in your Downloads folder (`rubraspice.ini` `download_dir` or `<exe_dir>\downloads`). |
+| **Res.** | Opens **Display & Resolution** for scaling mode, monitor selector (`1..4`), forced guest resolution (`VD_AGENT_MONITORS_CONFIG` + presets), Fullscreen (`Ctrl+Alt+Enter`), **Ctrl+Alt+Del** (`Ctrl+Alt+End`), **Session Info**, **Messages & Log**, **USB Devices...**, **Received Files**, and **Global Settings**. |
+| **Up** | Opens the native Windows file picker (`GetOpenFileNameW`) to upload a file to the guest via `vdagent` (you can also drag-and-drop files onto the viewer; folders are skipped and the result is shown in **Messages & Log**). The guest `vdagent` chooses where the file lands: the user's Downloads folder (`~/Downloads` on Linux; on Windows since the November 2019 agent, which opens it in Explorer). Older Windows agents use the Desktop; reinstall the guest tools to update. |
+| **Share** | Opens the WebDAV shared folder (**Settings** → *Enable WebDAV folder sharing* / *Shared folder*) in Explorer. Inside the guest, `spice-webdavd` shows the same folder as a network drive (Windows) or *Spice client folder* (Linux); copy files into it to move them between guest and host. Uncheck *Read-only share* so the guest can write. If sharing is off, the button offers to open **Settings**; changes take effect on the next connection. The hover tooltip shows Off / Waiting / Read-only / Read/Write. Files the guest sends on its own are saved to `download_dir` (or `<exe_dir>\downloads`); open that folder with **Res.** → **Received Files** (also in fullscreen) or the window menu → *Open Received Files Folder*. While connected, **Share** opens the folder the guest actually sees; Settings changed since connecting are flagged and apply after reconnecting. |
+| **Log** | Opens the **Messages & Log** window. |
+| **?** | Opens **Guest Setup**: a live checklist (refreshed every second) of SPICE `vdagent`, shared folder (WebDAV), audio playback and microphone, plus step-by-step install help: `virtio-win.iso` as a VM CD-ROM → `virtio-win-guest-tools.exe` (virtio drivers, QXL, QEMU guest agent, SPICE `vdagent`), `spice-webdavd` for **Share**, and the Intel HDA sound device for audio. Buttons open the virtio-win and SPICE download pages in the host browser. Also in the window menu → *Guest Setup Help...*. |
 
 Guest resolution is displayed in the viewer window title (`RubraSpice — <profile> (WxH)`), while diagnostics and transfer/error entries open in the separate **Messages & Log** window (`[YY-MM-DD HH:MM:SS]`). Live RX/TX bandwidth rates, active renderer (`D3D11`/`WARP`/`GDI`), active auth mechanism (`SPICE Ticket` or `SASL (mech, SSF=...)`), and codec/cache counters are in **Session Info**.
 

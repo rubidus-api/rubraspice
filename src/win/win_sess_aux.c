@@ -280,8 +280,9 @@ DWORD WINAPI rs_webdav_thread_fn(LPVOID param) {
     char share_dir[RS_PROFILE_CA_CAP];
     bool readonly = true;
     EnterCriticalSection(&s->agent_lock);
-    snprintf(share_dir, sizeof(share_dir), "%s", s->settings.webdav_share_dir);
-    readonly = s->settings.webdav_readonly;
+    /* Serve exactly what the channel was opened with (see wd_active_*). */
+    snprintf(share_dir, sizeof(share_dir), "%s", s->wd_active_dir);
+    readonly = s->wd_active_ro;
     LeaveCriticalSection(&s->agent_lock);
 
     rs_win_webdav_fs_t *fs_ctx = nullptr;

@@ -185,6 +185,8 @@ struct rs_win_session {
     bool                   has_pb;
     bool                   has_rec;
     bool                   has_webdav;
+    char                   wd_active_dir[RS_PROFILE_CA_CAP]; /* agent_lock; set at connect */
+    bool                   wd_active_ro;                     /* agent_lock; set at connect */
     bool                   has_scard;
     bool                   pb_opus_cap;
     bool                   rec_opus_cap;

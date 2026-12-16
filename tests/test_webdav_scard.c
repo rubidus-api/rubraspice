@@ -775,12 +775,34 @@ static int test_smartcard_and_settings(void) {
     return 0;
 }
 
+static int test_share_state(void) {
+    /* Off: disabled, or enabled without a folder. */
+    ASSERT_TRUE(rs_share_state(false, "C:\\Share", false, false) == RS_SHARE_OFF);
+    ASSERT_TRUE(rs_share_state(true, "", false, false) == RS_SHARE_OFF);
+    ASSERT_TRUE(rs_share_state(true, nullptr, false, false) == RS_SHARE_OFF);
+    /* Waiting: configured but the channel is not up. */
+    ASSERT_TRUE(rs_share_state(true, "C:\\Share", false, true) == RS_SHARE_WAITING);
+    /* Connected: the connect-time read-only flag decides, not current Settings. */
+    ASSERT_TRUE(rs_share_state(false, "", true, true) == RS_SHARE_ACTIVE_RO);
+    ASSERT_TRUE(rs_share_state(true, "C:\\Share", true, false) == RS_SHARE_ACTIVE_RW);
+
+    /* Reconnect pending only while connected and Settings drifted. */
+    ASSERT_TRUE(!rs_share_reconnect_pending(false, "C:\\A", true, false, "", false));
+    ASSERT_TRUE(!rs_share_reconnect_pending(true, "C:\\A", true, true, "C:\\A", true));
+    ASSERT_TRUE(rs_share_reconnect_pending(true, "C:\\A", true, true, "C:\\A", false));
+    ASSERT_TRUE(rs_share_reconnect_pending(true, "C:\\A", false, true, "C:\\B", false));
+    ASSERT_TRUE(rs_share_reconnect_pending(true, "C:\\A", false, false, "C:\\A", false));
+    ASSERT_TRUE(rs_share_reconnect_pending(true, "C:\\A", false, true, "", false));
+    return 0;
+}
+
 int test_webdav_scard_run_all(void) {
     if (test_port_init_and_mux() != 0) return 1;
     if (test_webdav_path_jail() != 0) return 1;
     if (test_webdav_http_methods() != 0) return 1;
     if (test_webdav_hardening_4b() != 0) return 1;
     if (test_smartcard_and_settings() != 0) return 1;
+    if (test_share_state() != 0) return 1;
     printf("rubraspice test_webdav_scard: all WebDAV and Smartcard tests passed\n");
     return 0;
 }

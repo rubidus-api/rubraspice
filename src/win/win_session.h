@@ -238,6 +238,11 @@ bool rs_win_session_sync_cursor(
     uint32_t scale_dpi);
 bool rs_win_session_is_abs_mouse(rs_win_session_t *sess);
 bool rs_win_session_is_vdagent_connected(rs_win_session_t *sess);
+bool rs_win_session_is_webdav_connected(rs_win_session_t *sess);
+/* Folder and read-only flag the shared-folder channel was opened with.
+ * Returns false (and empty values) when the channel is not up. */
+bool rs_win_session_get_webdav_active(
+    rs_win_session_t *sess, char *out_dir, size_t dir_cap, bool *out_readonly);
 
 uint32_t rs_win_session_get_usb_slot_count(rs_win_session_t *sess);
 bool rs_win_session_get_usb_slot_device(

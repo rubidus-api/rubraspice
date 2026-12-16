@@ -215,6 +215,7 @@ void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
         vw->clip_listening = false;
     }
     rs_win_info_close();
+    rs_win_guest_help_close();
     rs_sub_viewers_close_all(vw);
     rs_viewer_release_capture(vw);
     rs_viewer_sync_kbd_hook(vw);
@@ -327,37 +328,85 @@ bool rs_viewer_do_upload(rs_viewer_win_t *vw) {
     return true;
 }
 
-bool rs_viewer_do_download_browse(rs_viewer_win_t *vw) {
+static void rs_viewer_explore_dir(rs_viewer_win_t *vw, const wchar_t *dir) {
+    HINSTANCE r = ShellExecuteW(vw->hwnd, L"explore", dir, nullptr, nullptr, SW_SHOWNORMAL);
+    if ((INT_PTR)r <= 32) {
+        rs_win_log_append_utf8("ERROR", "[Xfer] Cannot open the folder in Explorer");
+        rs_win_log_show(vw->app->hinst, nullptr);
+    }
+}
+
+bool rs_viewer_open_received_dir(rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->disconnecting) return false;
     wchar_t dl_dir[512] = { 0 };
     if (!rs_resolve_downloads_dir(vw->app, dl_dir, 512u)) {
-        rs_win_log_append_utf8("ERROR", "[Xfer] Cannot resolve downloads directory");
+        rs_win_log_append_utf8("ERROR", "[Xfer] Cannot resolve the received files folder");
+        rs_win_log_show(vw->app->hinst, nullptr);
+        return true;
+    }
+    /* Files arrive here only when the guest sends them; create it so Explorer can open it. */
+    (void)SHCreateDirectoryExW(nullptr, dl_dir, nullptr);
+    rs_viewer_explore_dir(vw, dl_dir);
+    return true;
+}
+
+bool rs_viewer_do_share(rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->disconnecting) return false;
+    const rs_global_settings_t *st = &vw->app->settings;
+    bool reconnect = false;
+    rs_share_state_t state = rs_viewer_share_state(vw, &reconnect);
+
+    if (state == RS_SHARE_OFF) {
+        rs_viewer_modal_enter(vw);
+        int ans = MessageBoxW(
+            vw->hwnd,
+            L"The shared folder is off.\r\n\r\n"
+            L"It lets you exchange files with the guest through a host folder: "
+            L"the guest sees it as a network drive (Windows) or \"Spice client folder\" (Linux). "
+            L"The VM needs a SPICE webdav port device and spice-webdavd running in the guest.\r\n\r\n"
+            L"Open Settings to check \"Enable WebDAV folder sharing\" and pick a Shared folder? "
+            L"The change takes effect on the next connection.",
+            L"Shared Folder",
+            MB_YESNO | MB_ICONINFORMATION);
+        if (!rs_viewer_modal_leave(vw)) return false;
+        if (ans == IDYES) {
+            PostMessageW(vw->hwnd, WM_SYSCOMMAND, (WPARAM)ID_SYS_SETTINGS, 0);
+        }
         return true;
     }
 
-    wchar_t path_buf[1024] = { 0 };
-    OPENFILENAMEW ofn = {
-        .lStructSize = sizeof(ofn),
-        .hwndOwner = vw->hwnd,
-        .lpstrFilter = L"All Files (*.*)\0*.*\0",
-        .lpstrFile = path_buf,
-        .nMaxFile = 1024,
-        .lpstrInitialDir = dl_dir,
-        .lpstrTitle = L"Downloaded Files (select file to reveal in Explorer)",
-        .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_NODEREFERENCELINKS,
-    };
-    rs_viewer_modal_enter(vw);
-    BOOL picked = GetOpenFileNameW(&ofn);
-    if (!rs_viewer_modal_leave(vw)) return false;
-    if (picked) {
-        PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(path_buf);
-        if (pidl != nullptr) {
-            (void)SHOpenFolderAndSelectItems(pidl, 0u, nullptr, 0u);
-            ILFree(pidl);
-        } else {
-            (void)ShellExecuteW(vw->hwnd, L"explore", dl_dir, nullptr, nullptr, SW_SHOWNORMAL);
-        }
+    /* While connected, open the folder the guest actually sees, not a newer Settings value. */
+    char dir_u8[RS_PROFILE_CA_CAP];
+    bool active_ro = true;
+    if (!rs_win_session_get_webdav_active(vw->sess, dir_u8, sizeof(dir_u8), &active_ro)) {
+        snprintf(dir_u8, sizeof(dir_u8), "%s", st->webdav_share_dir);
     }
+
+    wchar_t raw_w[512] = { 0 };
+    wchar_t dir_w[512] = { 0 };
+    rs_utf8_to_wide(dir_u8, raw_w, 512u);
+    DWORD fn = GetFullPathNameW(raw_w, 512u, dir_w, nullptr);
+    DWORD attrs = (fn > 0u && fn < 512u) ? GetFileAttributesW(dir_w) : INVALID_FILE_ATTRIBUTES;
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+        rs_win_log_append_utf8("ERROR", "[WebDAV] Shared folder does not exist; check \"Shared folder\" in Settings");
+        rs_win_log_show(vw->app->hinst, nullptr);
+        return true;
+    }
+
+    if (state == RS_SHARE_WAITING) {
+        rs_win_log_append_utf8(
+            "WARN", "[WebDAV] Shared folder is not connected to the guest "
+                    "(needs a webdav port device and spice-webdavd in the guest; Settings changes apply after reconnecting)");
+    } else if (state == RS_SHARE_ACTIVE_RO) {
+        rs_win_log_append_utf8(
+            "INFO", "[WebDAV] Shared folder is read-only: the guest cannot copy files into it "
+                    "(uncheck \"Read-only share\" in Settings, then reconnect)");
+    }
+    if (reconnect) {
+        rs_win_log_append_utf8(
+            "INFO", "[WebDAV] Shared folder Settings changed since connecting; reconnect to apply them");
+    }
+    rs_viewer_explore_dir(vw, dir_w);
     return true;
 }
 
@@ -504,6 +553,9 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
         }
         break;
     }
+    case RS_RES_ACT_RECEIVED:
+        (void)rs_viewer_open_received_dir(vw);
+        break;
     case RS_RES_ACT_USB:
         rs_viewer_modal_enter(vw);
         rs_win_usb_dialog(vw->app->hinst, vw->hwnd, vw->sess);
@@ -534,6 +586,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 vw->clip_listening = false;
             }
             rs_win_info_close();
+            rs_win_guest_help_close();
             rs_sub_viewers_close_all(vw);
             rs_viewer_release_capture(vw);
             rs_viewer_clear_kbd_hook(vw);
@@ -593,6 +646,12 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             return 0;
         case ID_SYS_CANCEL_XFER:
             if (vw->sess != nullptr) rs_win_session_cancel_xfers(vw->sess);
+            return 0;
+        case ID_SYS_GUEST_HELP:
+            rs_win_guest_help_show(vw->app->hinst, nullptr, vw->sess, &vw->app->settings);
+            return 0;
+        case ID_SYS_RECEIVED:
+            (void)rs_viewer_open_received_dir(vw);
             return 0;
         case ID_SYS_USB:
             rs_viewer_modal_enter(vw);
@@ -916,16 +975,36 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_DROPFILES: {
         HDROP hd = (HDROP)wp;
         UINT cnt = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0u);
+        UINT queued = 0u;
+        UINT failed = 0u;
         for (UINT i = 0u; i < cnt; ++i) {
             wchar_t path[1024] = { 0 };
-            if (DragQueryFileW(hd, i, path, 1024u) > 0u) {
-                DWORD attrs = GetFileAttributesW(path);
-                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
-                    (void)rs_win_session_upload_file(vw->sess, path);
-                }
+            if (DragQueryFileW(hd, i, path, 1024u) == 0u) {
+                ++failed;
+                continue;
+            }
+            DWORD attrs = GetFileAttributesW(path);
+            if (attrs == INVALID_FILE_ATTRIBUTES) {
+                ++failed;
+                rs_win_log_append_utf8("WARN", "[Xfer] Drop skipped: file not accessible");
+            } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+                ++failed;
+                rs_win_log_append_utf8("WARN", "[Xfer] Drop skipped: folders are not supported (drop files)");
+            } else if (vw->sess != nullptr && !vw->disconnecting &&
+                       rs_win_session_upload_file(vw->sess, path)) {
+                ++queued;
+            } else {
+                ++failed;
             }
         }
         DragFinish(hd);
+        if (queued > 0u) {
+            rs_win_log_appendf_utf8(
+                "INFO", "[Xfer] Drop: %u file(s) queued for upload to the guest", (unsigned)queued);
+        }
+        if (failed > 0u || queued > 0u) {
+            rs_win_log_show(vw->app->hinst, nullptr);
+        }
         return 0;
     }
 
@@ -1221,6 +1300,8 @@ bool rs_win_viewer_open(
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_FULLSCREEN, L"Toggle Fullscreen (Ctrl+Alt+Enter)");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_CAD, L"Send Ctrl+Alt+Del");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_USB, L"USB Devices...");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_GUEST_HELP, L"Guest Setup Help...");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_RECEIVED, L"Open Received Files Folder");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_CANCEL_XFER, L"Cancel Active Transfer");
     }
 
@@ -1262,6 +1343,7 @@ bool rs_win_viewer_open(
             if (vw->tb_slit != nullptr) {
                 (void)slit_gui_box_rect(vw->tb_slit, ID_TB_KEY, 0, &vw->tb_key_rect);
                 (void)slit_gui_box_rect(vw->tb_slit, ID_TB_CLIP, 0, &vw->tb_clip_rect);
+                (void)slit_gui_box_rect(vw->tb_slit, ID_TB_SHARE, 0, &vw->tb_share_rect);
             }
 
             TOOLINFOW ti_key = {
@@ -1283,6 +1365,34 @@ bool rs_win_viewer_open(
                 .lpszText = vw->tb_clip_tip,
             };
             SendMessageW(vw->tb_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti_clip);
+
+            TOOLINFOW ti_share = {
+                .cbSize = sizeof(ti_share),
+                .uFlags = TTF_SUBCLASS,
+                .hwnd = vw->tb_hwnd,
+                .uId = (UINT_PTR)ID_TB_SHARE,
+                .rect = vw->tb_share_rect,
+                .lpszText = vw->tb_share_tip,
+            };
+            SendMessageW(vw->tb_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti_share);
+
+            const struct { int id; const wchar_t *text; } static_tips[] = {
+                { ID_TB_FULL, k_full_tooltip },
+                { ID_TB_HELP, k_help_tooltip },
+            };
+            for (size_t i = 0u; i < sizeof(static_tips) / sizeof(static_tips[0]); ++i) {
+                TOOLINFOW ti = {
+                    .cbSize = sizeof(ti),
+                    .uFlags = TTF_SUBCLASS,
+                    .hwnd = vw->tb_hwnd,
+                    .uId = (UINT_PTR)static_tips[i].id,
+                    .lpszText = (LPWSTR)static_tips[i].text,
+                };
+                if (vw->tb_slit != nullptr) {
+                    (void)slit_gui_box_rect(vw->tb_slit, static_tips[i].id, 0, &ti.rect);
+                }
+                SendMessageW(vw->tb_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+            }
         }
     }
 

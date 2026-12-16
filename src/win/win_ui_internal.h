@@ -6,6 +6,7 @@
 
 #include "win_ui.h"
 #include "win_d3d11.h"
+#include "win_guest_help.h"
 #include "win_info.h"
 #include "win_log.h"
 #include "win_modal.h"
@@ -19,6 +20,7 @@
 #include "rs_inputs.h"
 #include "rs_profiles.h"
 #include "rs_settings.h"
+#include "rs_webdav.h"
 
 #include "slit_gui.h"
 
@@ -50,7 +52,10 @@ enum {
     ID_TB_DISCONNECT         = 3005,
     ID_TB_RES                = 3006,
     ID_TB_UP                 = 3007,
-    ID_TB_DN                 = 3008,
+    ID_TB_SHARE              = 3008,
+    ID_TB_FULL               = 3009,
+    ID_TB_LOG                = 3010,
+    ID_TB_HELP               = 3011,
 
     ID_SYS_INFO              = 0x0010,
     ID_SYS_MESSAGES          = 0x0020,
@@ -59,6 +64,8 @@ enum {
     ID_SYS_CAD               = 0x0050,
     ID_SYS_CANCEL_XFER       = 0x0060,
     ID_SYS_USB               = 0x0070,
+    ID_SYS_RECEIVED          = 0x0080,
+    ID_SYS_GUEST_HELP        = 0x0090,
 
     IDT_TB_AUTOHIDE          = 1,
     IDT_AUTO_RESIZE          = 2,
@@ -117,7 +124,9 @@ struct rs_viewer_win {
     bool                 tb_floating_vis;
     RECT                 tb_key_rect;
     RECT                 tb_clip_rect;
+    RECT                 tb_share_rect;
     wchar_t              tb_clip_tip[256];
+    wchar_t              tb_share_tip[320];
 
     rs_scale_mode_t      scale_mode;
     int32_t              scroll_x;
@@ -187,7 +196,11 @@ void rs_viewer_apply_guest_clipboard(rs_viewer_win_t *vw);
 
 /* win_viewer_toolbar.c */
 extern const wchar_t k_key_tooltip[];
+extern const wchar_t k_full_tooltip[];
+extern const wchar_t k_help_tooltip[];
 void rs_tb_sync_tooltips(rs_viewer_win_t *vw);
+void rs_tb_refresh_share_tip(rs_viewer_win_t *vw);
+rs_share_state_t rs_viewer_share_state(rs_viewer_win_t *vw, bool *out_reconnect);
 int rs_viewer_top_inset(const rs_viewer_win_t *vw);
 void rs_viewer_layout_toolbar(rs_viewer_win_t *vw);
 void rs_tb_describe(slit_gui_win *w, void *user);
@@ -223,7 +236,8 @@ void rs_viewer_sync_info_ctx(const rs_viewer_win_t *vw);
 void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list);
 void rs_viewer_close_to_list(rs_viewer_win_t *vw);
 bool rs_viewer_do_upload(rs_viewer_win_t *vw);
-bool rs_viewer_do_download_browse(rs_viewer_win_t *vw);
+bool rs_viewer_do_share(rs_viewer_win_t *vw);
+bool rs_viewer_open_received_dir(rs_viewer_win_t *vw);
 bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw);
 bool rs_win_viewer_open(
     rs_win_app_t *app,

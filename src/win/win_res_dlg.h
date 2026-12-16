@@ -19,6 +19,7 @@ typedef enum {
     RS_RES_ACT_MESSAGES = 3,
     RS_RES_ACT_SETTINGS = 4,
     RS_RES_ACT_USB      = 5,
+    RS_RES_ACT_RECEIVED = 6,
 } rs_res_action_t;
 
 typedef struct {

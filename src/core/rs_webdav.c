@@ -1474,3 +1474,30 @@ proven_err_t rs_webdav_server_on_frame(
 
     return rs_webdav_dispatch_request(srv, c, hdr_end, extra_ptr, extra_len);
 }
+
+rs_share_state_t rs_share_state(
+    bool cfg_enabled,
+    const char *cfg_dir,
+    bool connected,
+    bool active_readonly) {
+    if (connected) {
+        return active_readonly ? RS_SHARE_ACTIVE_RO : RS_SHARE_ACTIVE_RW;
+    }
+    if (cfg_enabled && cfg_dir != nullptr && cfg_dir[0] != '\0') {
+        return RS_SHARE_WAITING;
+    }
+    return RS_SHARE_OFF;
+}
+
+bool rs_share_reconnect_pending(
+    bool connected,
+    const char *active_dir,
+    bool active_readonly,
+    bool cfg_enabled,
+    const char *cfg_dir,
+    bool cfg_readonly) {
+    if (!connected) return false;
+    if (!cfg_enabled || cfg_dir == nullptr || cfg_dir[0] == '\0') return true;
+    if (active_readonly != cfg_readonly) return true;
+    return active_dir == nullptr || strcmp(active_dir, cfg_dir) != 0;
+}

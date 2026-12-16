@@ -6,6 +6,7 @@
 
 #include "rs_wire.h"
 
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -641,6 +642,23 @@ bool rs_win_session_is_vdagent_connected(rs_win_session_t *s) {
     bool conn = s->agent_connected;
     LeaveCriticalSection(&s->agent_lock);
     return conn;
+}
+
+bool rs_win_session_is_webdav_connected(rs_win_session_t *s) {
+    if (s == nullptr) return false;
+    return InterlockedCompareExchange(&s->webdav_up, 0, 0) != 0;
+}
+
+bool rs_win_session_get_webdav_active(
+    rs_win_session_t *s, char *out_dir, size_t dir_cap, bool *out_readonly) {
+    if (out_dir != nullptr && dir_cap > 0u) out_dir[0] = '\0';
+    if (out_readonly != nullptr) *out_readonly = true;
+    if (s == nullptr || !rs_win_session_is_webdav_connected(s)) return false;
+    EnterCriticalSection(&s->agent_lock);
+    if (out_dir != nullptr && dir_cap > 0u) snprintf(out_dir, dir_cap, "%s", s->wd_active_dir);
+    if (out_readonly != nullptr) *out_readonly = s->wd_active_ro;
+    LeaveCriticalSection(&s->agent_lock);
+    return true;
 }
 
 #endif /* _WIN32 */

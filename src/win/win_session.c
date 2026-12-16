@@ -769,6 +769,10 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         rs_spice_link_err_t wd_lerr = RS_SPICE_LINK_ERR_ERROR;
         s->has_webdav = proven_is_ok(rs_spice_channel_connect(s->alloc, &wd_opt, &s->webdav_ch, &wd_lerr));
         if (s->has_webdav) {
+            EnterCriticalSection(&s->agent_lock);
+            snprintf(s->wd_active_dir, sizeof(s->wd_active_dir), "%s", wd_dir);
+            s->wd_active_ro = wd_ro;
+            LeaveCriticalSection(&s->agent_lock);
             InterlockedExchange(&s->webdav_up, 1);
             rs_win_log_appendf_utf8("INFO", "[WebDAV] Connected (ro=%s, dir=%s)",
                                     wd_ro ? "on" : "off", wd_dir);

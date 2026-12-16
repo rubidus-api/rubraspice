@@ -156,4 +156,30 @@ void rs_webdav_server_destroy(rs_webdav_server_t *srv);
     int64_t client_id,
     proven_mem_view_t payload);
 
+/* State of the shared folder as the user sees it. `connected` and
+ * `active_readonly` describe the channel opened at connect time; the cfg_*
+ * values are the current Settings, which only apply on the next connection. */
+typedef enum rs_share_state {
+    RS_SHARE_OFF = 0,      /* not connected, and Settings have it off or no folder */
+    RS_SHARE_WAITING,      /* not connected, but Settings have it on with a folder */
+    RS_SHARE_ACTIVE_RO,    /* connected, guest can only read */
+    RS_SHARE_ACTIVE_RW,    /* connected, guest can read and write */
+} rs_share_state_t;
+
+rs_share_state_t rs_share_state(
+    bool cfg_enabled,
+    const char *cfg_dir,
+    bool connected,
+    bool active_readonly);
+
+/* True when the share is connected but Settings now differ from what the
+ * channel was opened with, so a reconnect is needed to apply them. */
+bool rs_share_reconnect_pending(
+    bool connected,
+    const char *active_dir,
+    bool active_readonly,
+    bool cfg_enabled,
+    const char *cfg_dir,
+    bool cfg_readonly);
+
 #endif /* RUBRASPICE_WEBDAV_H */

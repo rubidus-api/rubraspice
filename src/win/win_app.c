@@ -54,6 +54,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
         rs_viewer_close_to_list_ex(app.viewer, false);
     }
     rs_win_info_close();
+    rs_win_guest_help_close();
     rs_win_log_close_window();
     rs_win_log_shutdown();
     return (int)msg.wParam;

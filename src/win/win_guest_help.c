@@ -4,8 +4,11 @@
 #include "win_guest_help.h"
 #include "win_modal.h"
 #include "win_resources.h"
+#include "rs_spice_conn.h"
+#include "rs_video.h"
 #include "rs_webdav.h"
 
+#include <richedit.h>
 #include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,6 +20,7 @@ enum {
     RS_GH_ID_SPICE    = 5104,
     RS_GH_ID_COPY     = 5105,
     RS_GH_ID_CLOSE    = 5106,
+    RS_GH_ID_TOPICS   = 5107,
     RS_GH_TIMER_ID    = 1,
     RS_GH_BTN_COUNT   = 4,
 };
@@ -25,56 +29,13 @@ static const wchar_t k_gh_virtio_url[] =
     L"https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/";
 static const wchar_t k_gh_spice_url[] = L"https://www.spice-space.org/download.html";
 
-static const wchar_t k_gh_guide[] =
-    L"WHAT THE GUEST NEEDS\r\n"
-    L"====================\r\n"
-    L"RubraSpice cannot push installers into a guest that has no vdagent yet, so the\r\n"
-    L"first install goes through a virtual CD-ROM (or a USB stick via USB Devices...).\r\n"
-    L"\r\n"
-    L"1) Windows guest: drivers and agents (virtio-win)\r\n"
-    L"   a. On the host, click \"virtio-win downloads\" and download virtio-win.iso.\r\n"
-    L"   b. Attach the ISO to the VM as a CD-ROM.\r\n"
-    L"      TrueNAS: Virtual Machines > (VM) > Devices > Add > CD-ROM.\r\n"
-    L"   c. In the guest, open the CD and run virtio-win-guest-tools.exe.\r\n"
-    L"      It installs the virtio storage, network (NetKVM), serial and balloon\r\n"
-    L"      drivers, the QXL display driver, the QEMU guest agent and SPICE vdagent.\r\n"
-    L"   d. Reconnect. \"SPICE vdagent\" above should turn OK; clipboard (Clip.),\r\n"
-    L"      file upload (Up, drag and drop) and auto-resize then work.\r\n"
-    L"   Uploaded and dropped files land in the guest user's Downloads folder\r\n"
-    L"   (the guest agent picks it). Windows agents older than late 2019 use the\r\n"
-    L"   Desktop instead: reinstall the guest tools to update.\r\n"
-    L"\r\n"
-    L"2) Shared folder (Share button)\r\n"
-    L"   a. Click \"SPICE downloads\" and get spice-webdavd for Windows; install it\r\n"
-    L"      in the guest (via the shared CD/USB, or Up once vdagent works).\r\n"
-    L"   b. The VM needs a SPICE webdav port device (org.spice-space.webdav.0).\r\n"
-    L"   c. In RubraSpice Settings, check \"Enable WebDAV folder sharing\", pick a\r\n"
-    L"      Shared folder, and uncheck \"Read-only share\" so the guest can write.\r\n"
-    L"   d. Reconnect. The guest sees the folder as a network drive; copy files\r\n"
-    L"      into it to move them between guest and host.\r\n"
-    L"\r\n"
-    L"3) Audio\r\n"
-    L"   No virtio driver is involved. The VM needs an Intel HDA sound device\r\n"
-    L"   (QEMU: ich9-intel-hda + hda-duplex) with SPICE audio. Windows uses its\r\n"
-    L"   built-in \"High Definition Audio Device\" driver.\r\n"
-    L"   TrueNAS has no sound option for VMs with a SPICE display; adding one may\r\n"
-    L"   need the VM definition (libvirt XML) to be edited on the host.\r\n"
-    L"   In RubraSpice Settings, check \"Audio Playback (WASAPI)\" and, for the\r\n"
-    L"   microphone, \"Mic Recording (WASAPI)\". Reconnect.\r\n"
-    L"   \"Server has no audio playback device\" in Messages & Log means the VM\r\n"
-    L"   has no sound device.\r\n"
-    L"\r\n"
-    L"4) Graphics\r\n"
-    L"   QXL (installed by guest tools) and virtio-gpu are 2D only. Choose scaling\r\n"
-    L"   and resolution with Res.; auto-resize needs SPICE vdagent.\r\n"
-    L"\r\n"
-    L"Linux guests\r\n"
-    L"   Drivers are built into the kernel. Install the distribution packages\r\n"
-    L"   spice-vdagent (and spice-webdavd for the shared folder), then reconnect.\r\n";
 
 static HWND                         g_gh_hwnd = nullptr;
 static HWND                         g_gh_status = nullptr;
 static HWND                         g_gh_guide = nullptr;
+static HWND                         g_gh_topics = nullptr;
+static HMODULE                      g_gh_msftedit = nullptr;
+static bool                         g_gh_guide_rich = false;
 static HWND                         g_gh_btns[RS_GH_BTN_COUNT] = { nullptr };
 static HWND                         g_gh_close = nullptr;
 static HFONT                        g_gh_ui_font = nullptr;
@@ -89,7 +50,7 @@ static const char *rs_gh_mark(bool ok) {
 
 static void rs_gh_refresh_status(void) {
     if (g_gh_status == nullptr || !IsWindow(g_gh_status)) return;
-    char buf[1024];
+    char buf[1536];
     int n = 0;
     if (g_gh_sess == nullptr) {
         n = snprintf(buf, sizeof(buf), "No active session. Connect to a VM to see what its guest has.");
@@ -98,10 +59,18 @@ static void rs_gh_refresh_status(void) {
         rs_win_session_get_info(g_gh_sess, &info);
         const rs_global_settings_t *st = g_gh_settings;
         bool connected = (info.phase == RS_SESS_CONNECTED);
+        /* Known only after the server's channel list arrived; "no" here is
+         * certain, unlike a missing connection, which can also mean "not yet". */
+        bool no_pb = info.srv_chan_known &&
+            !rs_spice_channel_offered(true, info.srv_chan_mask, RS_SPICE_CH_PLAYBACK);
+        bool no_rec = info.srv_chan_known &&
+            !rs_spice_channel_offered(true, info.srv_chan_mask, RS_SPICE_CH_RECORD);
+        bool no_wd = info.srv_chan_known &&
+            !rs_spice_channel_offered(true, info.srv_chan_mask, RS_SPICE_CH_WEBDAV);
 
         const char *vd_txt = info.vdagent_connected
             ? "connected"
-            : "not running in the guest (see 1)";
+            : "not running in the guest (see Windows guest / Linux guest)";
 
         char wd_dir[RS_PROFILE_CA_CAP];
         bool wd_ro = true;
@@ -122,11 +91,13 @@ static void rs_gh_refresh_status(void) {
                                   : "channel up, read/write";
             break;
         case RS_SHARE_WAITING:
-            wd_txt = "on in Settings, but no channel (see 2; reconnect after changes)";
+            wd_txt = no_wd
+                ? "the VM has no webdav port: add it on the host (see Shared folder)"
+                : "on in Settings, but no channel (see Shared folder; reconnect after changes)";
             break;
         case RS_SHARE_OFF:
         default:
-            wd_txt = "off in Settings (see 2)";
+            wd_txt = "off in Settings (see Shared folder)";
             break;
         }
 
@@ -134,41 +105,55 @@ static void rs_gh_refresh_status(void) {
         if (info.pb_connected) {
             pb_txt = "connected";
         } else if (st == nullptr || !st->audio_playback_enabled) {
-            pb_txt = "off in Settings (see 3)";
+            pb_txt = "off in Settings (see Sound)";
+        } else if (no_pb) {
+            pb_txt = "the VM has no SPICE sound device: add one on the host (see Sound)";
         } else {
-            pb_txt = "no sound device in the VM, or not connected yet (see 3)";
+            pb_txt = "not connected yet, or the server refused it (see Sound, Messages & Log)";
         }
 
         const char *rec_txt;
         if (info.rec_connected) {
             rec_txt = "connected";
         } else if (st == nullptr || !st->audio_record_enabled) {
-            rec_txt = "off in Settings (see 3)";
+            rec_txt = "off in Settings (see Sound)";
+        } else if (no_rec) {
+            rec_txt = "the VM has no SPICE sound input: add hda-duplex on the host (see Sound)";
         } else {
-            rec_txt = "no sound input in the VM, or not connected yet (see 3)";
+            rec_txt = "not connected yet, or the server refused it (see Sound, Messages & Log)";
         }
 
+        char vid_txt[200];
+        if (info.disp_stats.streams_created > 0u) {
+            snprintf(vid_txt, sizeof(vid_txt), "%s; server %s (see Video streaming)",
+                     rs_video_codec_name(info.disp_stats.last_stream_codec),
+                     rs_video_verdict_text((rs_video_verdict_t)info.video_verdict));
+        } else {
+            snprintf(vid_txt, sizeof(vid_txt), "no stream yet: play a video; none means streaming is off on the host (see Video streaming)");
+        }
         n = snprintf(
             buf, sizeof(buf),
             "Session: %s   (status refreshes every second)\r\n"
             "%s SPICE vdagent (clipboard, file upload, auto-resize): %s\r\n"
             "%s Shared folder (WebDAV, Share button): %s\r\n"
             "%s Audio playback: %s\r\n"
-            "%s Microphone: %s",
+            "%s Microphone: %s\r\n"
+            "%s Video streams: %s",
             connected ? "connected" : "not connected",
             rs_gh_mark(info.vdagent_connected), vd_txt,
             rs_gh_mark(wd_ok), wd_txt,
             rs_gh_mark(info.pb_connected), pb_txt,
-            rs_gh_mark(info.rec_connected), rec_txt);
+            rs_gh_mark(info.rec_connected), rec_txt,
+            rs_gh_mark(info.disp_stats.streams_created > 0u), vid_txt);
     }
     if (n < 0) return;
-    wchar_t wbuf[1024];
-    if (MultiByteToWideChar(CP_UTF8, 0, buf, -1, wbuf, 1024) <= 0) return;
-    wbuf[1023] = L'\0';
+    wchar_t wbuf[1536];
+    if (MultiByteToWideChar(CP_UTF8, 0, buf, -1, wbuf, 1536) <= 0) return;
+    wbuf[1535] = L'\0';
 
     /* Skip identical text so the control does not flicker every second. */
-    wchar_t cur[1024];
-    GetWindowTextW(g_gh_status, cur, 1024);
+    wchar_t cur[1536];
+    GetWindowTextW(g_gh_status, cur, 1536);
     if (wcscmp(cur, wbuf) != 0) {
         SetWindowTextW(g_gh_status, wbuf);
     }
@@ -220,12 +205,18 @@ static void rs_gh_layout(HWND hwnd) {
     int y = pad + btn_h + pad;
     int ew = cw - pad * 2;
     if (ew < 80) ew = 80;
-    int sh = rs_win_scale_px(112, dpi);
+    int sh = rs_win_scale_px(136, dpi);
     if (g_gh_status != nullptr) MoveWindow(g_gh_status, pad, y, ew, sh, TRUE);
     y += sh + gap;
     int gh = ch - y - pad;
     if (gh < 40) gh = 40;
-    if (g_gh_guide != nullptr) MoveWindow(g_gh_guide, pad, y, ew, gh, TRUE);
+    int lw = rs_win_scale_px(170, dpi);
+    if (lw > ew / 3) lw = ew / 3;
+    if (g_gh_topics != nullptr) MoveWindow(g_gh_topics, pad, y, lw, gh, TRUE);
+    int gx = pad + lw + gap;
+    int gw = cw - pad - gx;
+    if (gw < 80) gw = 80;
+    if (g_gh_guide != nullptr) MoveWindow(g_gh_guide, gx, y, gw, gh, TRUE);
 }
 
 static void rs_gh_apply_fonts(int dpi, bool redraw) {
@@ -239,6 +230,7 @@ static void rs_gh_apply_fonts(int dpi, bool redraw) {
     }
     if (g_gh_status != nullptr) SendMessageW(g_gh_status, WM_SETFONT, (WPARAM)mono_f, redraw);
     if (g_gh_guide != nullptr) SendMessageW(g_gh_guide, WM_SETFONT, (WPARAM)mono_f, redraw);
+    if (g_gh_topics != nullptr) SendMessageW(g_gh_topics, WM_SETFONT, (WPARAM)ui_f, redraw);
     if (g_gh_ui_font != nullptr) DeleteObject(g_gh_ui_font);
     if (g_gh_mono_font != nullptr) DeleteObject(g_gh_mono_font);
     g_gh_ui_font = new_ui;
@@ -247,6 +239,43 @@ static void rs_gh_apply_fonts(int dpi, bool redraw) {
 
 static void rs_gh_open_url(HWND hwnd, const wchar_t *url) {
     (void)ShellExecuteW(hwnd, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+static void rs_gh_show_topic(int idx) {
+    if (g_gh_guide == nullptr || idx < 0 || (size_t)idx >= k_rs_gh_topic_count) return;
+    SetWindowTextW(g_gh_guide, k_rs_gh_topics[idx].body);
+    if (g_gh_guide_rich) {
+        /* Rich Edit applies the control font only to text set later. */
+        HFONT f = (g_gh_mono_font != nullptr) ? g_gh_mono_font : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        SendMessageW(g_gh_guide, WM_SETFONT, (WPARAM)f, FALSE);
+        SendMessageW(g_gh_guide, EM_SETSEL, 0, -1);
+        CHARFORMAT2W cf = { .cbSize = sizeof(cf) };
+        LOGFONTW lf = { 0 };
+        if (GetObjectW(f, sizeof(lf), &lf) != 0) {
+            HDC dc = GetDC(g_gh_guide);
+            int ppi = (dc != nullptr) ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
+            if (dc != nullptr) ReleaseDC(g_gh_guide, dc);
+            cf.dwMask = CFM_FACE | CFM_SIZE;
+            int h = lf.lfHeight < 0 ? -lf.lfHeight : lf.lfHeight;
+            cf.yHeight = (ppi > 0) ? (LONG)((h * 1440) / ppi) : 200;
+            wcsncpy(cf.szFaceName, lf.lfFaceName, LF_FACESIZE - 1);
+            SendMessageW(g_gh_guide, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+        }
+        SendMessageW(g_gh_guide, EM_SETSEL, 0, 0);
+    }
+    SendMessageW(g_gh_guide, EM_SCROLLCARET, 0, 0);
+}
+
+static void rs_gh_open_link(HWND hwnd, CHARRANGE cr) {
+    if (g_gh_guide == nullptr || cr.cpMin < 0 || cr.cpMax <= cr.cpMin || cr.cpMax - cr.cpMin > 1000) return;
+    wchar_t url[1024];
+    TEXTRANGEW tr = { .chrg = cr, .lpstrText = url };
+    if (SendMessageW(g_gh_guide, EM_GETTEXTRANGE, 0, (LPARAM)&tr) <= 0) return;
+    /* Only web links; the pages contain no other kind. */
+    if (_wcsnicmp(url, L"https://", 8) != 0 && _wcsnicmp(url, L"http://", 7) != 0) return;
+    /* http://localhost:9843/ is the guest's own WebDAV address, not ours. */
+    if (wcsstr(url, L"localhost") != nullptr) return;
+    rs_gh_open_url(hwnd, url);
 }
 
 static LRESULT CALLBACK rs_gh_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -288,10 +317,22 @@ static LRESULT CALLBACK rs_gh_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case RS_GH_ID_CLOSE:
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
             return 0;
+        case RS_GH_ID_TOPICS:
+            if (HIWORD(wp) == LBN_SELCHANGE) rs_gh_show_topic((int)SendMessageW(g_gh_topics, LB_GETCURSEL, 0, 0));
+            return 0;
         default:
             break;
         }
         break;
+
+    case WM_NOTIFY: {
+        const NMHDR *nh = (const NMHDR *)lp;
+        if (nh != nullptr && nh->idFrom == RS_GH_ID_GUIDE && nh->code == EN_LINK) {
+            const ENLINK *el = (const ENLINK *)lp;
+            if (el->msg == WM_LBUTTONUP) rs_gh_open_link(hwnd, el->chrg);
+        }
+        return 0;
+    }
 
     case WM_CLOSE:
         DestroyWindow(hwnd);
@@ -303,6 +344,7 @@ static LRESULT CALLBACK rs_gh_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_gh_sess = nullptr;
         g_gh_status = nullptr;
         g_gh_guide = nullptr;
+        g_gh_topics = nullptr;
         for (int i = 0; i < RS_GH_BTN_COUNT; ++i) g_gh_btns[i] = nullptr;
         g_gh_close = nullptr;
         return 0;
@@ -361,7 +403,7 @@ void rs_win_guest_help_show(
         0, k_cls, L"RubraSpice — Guest Setup",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT,
-        rs_win_scale_px(760, odpi), rs_win_scale_px(640, odpi),
+        rs_win_scale_px(980, odpi), rs_win_scale_px(720, odpi),
         owner, nullptr, hinst, nullptr);
     if (g_gh_hwnd == nullptr) return;
 
@@ -382,13 +424,43 @@ void rs_win_guest_help_show(
         WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
         0, 0, 10, 10, g_gh_hwnd, (HMENU)(INT_PTR)RS_GH_ID_STATUS, hinst, nullptr);
+    g_gh_topics = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+        0, 0, 10, 10, g_gh_hwnd, (HMENU)(INT_PTR)RS_GH_ID_TOPICS, hinst, nullptr);
+    for (size_t i = 0u; i < k_rs_gh_topic_count; ++i) {
+        SendMessageW(g_gh_topics, LB_ADDSTRING, 0, (LPARAM)k_rs_gh_topics[i].title);
+    }
+    /* Rich Edit marks URLs as links (click opens them, select + Ctrl+C copies);
+     * a plain EDIT still shows the text if msftedit.dll is missing. */
+    if (g_gh_msftedit == nullptr) {
+        g_gh_msftedit = LoadLibraryExW(L"msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    bool rich = (g_gh_msftedit != nullptr);
     g_gh_guide = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", k_gh_guide,
-        WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+        WS_EX_CLIENTEDGE, rich ? MSFTEDIT_CLASS : L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
+            ES_AUTOVSCROLL | ES_AUTOHSCROLL,
         0, 0, 10, 10, g_gh_hwnd, (HMENU)(INT_PTR)RS_GH_ID_GUIDE, hinst, nullptr);
+    if (g_gh_guide == nullptr && rich) {
+        rich = false;
+        g_gh_guide = CreateWindowExW(
+            WS_EX_CLIENTEDGE, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
+                ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+            0, 0, 10, 10, g_gh_hwnd, (HMENU)(INT_PTR)RS_GH_ID_GUIDE, hinst, nullptr);
+    }
+    if (rich && g_gh_guide != nullptr) {
+        SendMessageW(g_gh_guide, EM_AUTOURLDETECT, AURL_ENABLEURL, 0);
+        SendMessageW(g_gh_guide, EM_SETEVENTMASK, 0, ENM_LINK);
+        SendMessageW(g_gh_guide, EM_SETBKGNDCOLOR, 0, (LPARAM)GetSysColor(COLOR_WINDOW));
+    }
+    g_gh_guide_rich = rich;
 
     rs_gh_apply_fonts(rs_win_get_dpi(g_gh_hwnd), false);
     rs_gh_layout(g_gh_hwnd);
+    SendMessageW(g_gh_topics, LB_SETCURSEL, 0, 0);
+    rs_gh_show_topic(0);
     rs_gh_refresh_status();
     SetTimer(g_gh_hwnd, RS_GH_TIMER_ID, 1000u, nullptr);
 }

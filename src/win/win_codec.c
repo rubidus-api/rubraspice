@@ -62,6 +62,17 @@ struct rs_win_codec_ctx {
     rs_win_d3d11_nv12_conv_t  *d3d_conv;
     bool                       d3d_conv_attempted;
     rs_mf_stream_slot_t        slots[RS_DISPLAY_MAX_STREAMS];
+    uint32_t                   opened_mask;            /* codecs that opened a decoder */
+    uint32_t                   noted_mask;             /* ... already reported */
+    wchar_t                    dec_name[8][96];        /* friendly name per codec */
+};
+
+/* Not every mingw-w64 header set declares these attributes. */
+static const GUID rs_mf_low_latency = {
+    0x9c27891au, 0xed7au, 0x40e1u, { 0x88u, 0xe8u, 0xb2u, 0x27u, 0x27u, 0xa0u, 0x24u, 0xeeu }
+};
+static const GUID rs_mft_friendly_name = {
+    0x314ffbaeu, 0x5b41u, 0x4c95u, { 0x9cu, 0x19u, 0x4eu, 0x7du, 0x58u, 0x6fu, 0xacu, 0xe3u }
 };
 
 static uint8_t rs_clamp_u8(int v) {
@@ -472,6 +483,13 @@ static proven_err_t rs_mf_open_decoder(
             mft == nullptr) {
             continue;
         }
+        /* SPICE sends one frame per message and shows it at once: ask the
+         * decoder not to hold frames back for reordering. */
+        IMFAttributes *mft_attr = nullptr;
+        if (SUCCEEDED(IMFTransform_GetAttributes(mft, &mft_attr)) && mft_attr != nullptr) {
+            (void)IMFAttributes_SetUINT32(mft_attr, &rs_mf_low_latency, TRUE);
+            IMFAttributes_Release(mft_attr);
+        }
         IMFMediaType *in_mt = nullptr;
         bool in_ok = SUCCEEDED(c->pMFCreateMediaType(&in_mt)) && in_mt != nullptr &&
                      SUCCEEDED(IMFMediaType_SetGUID(in_mt, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) &&
@@ -484,6 +502,18 @@ static proven_err_t rs_mf_open_decoder(
             rs_mf_negotiate_output_type(mft, width, height, &nv12_stride, &nv12_plane_h) &&
             SUCCEEDED(IMFTransform_ProcessMessage(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0))) {
             chosen_mft = mft;
+            if (codec_type < 8u && (c->opened_mask & (1u << codec_type)) == 0u) {
+                c->opened_mask |= (1u << codec_type);
+                LPWSTR fname = nullptr;
+                UINT32 flen = 0u;
+                c->dec_name[codec_type][0] = L'\0';
+                if (SUCCEEDED(IMFActivate_GetAllocatedString(acts[ai], &rs_mft_friendly_name, &fname, &flen)) &&
+                    fname != nullptr) {
+                    wcsncpy(c->dec_name[codec_type], fname, 95);
+                    c->dec_name[codec_type][95] = L'\0';
+                    CoTaskMemFree(fname);
+                }
+            }
         } else {
             IMFTransform_Release(mft);
         }
@@ -747,6 +777,75 @@ cleanup:
     if (in_buf != nullptr) IMFMediaBuffer_Release(in_buf);
     if (in_samp != nullptr) IMFSample_Release(in_samp);
     return res;
+}
+
+
+uint32_t rs_win_codec_probe_video_decoders(void) {
+    static const uint8_t k_codecs[] = {
+        RS_SPICE_VIDEO_CODEC_H264, RS_SPICE_VIDEO_CODEC_VP8,
+        RS_SPICE_VIDEO_CODEC_VP9, RS_SPICE_VIDEO_CODEC_H265,
+    };
+    HMODULE mfplat = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (mfplat == nullptr) return 0u;
+    FARPROC fp_start = GetProcAddress(mfplat, "MFStartup");
+    FARPROC fp_stop = GetProcAddress(mfplat, "MFShutdown");
+    FARPROC fp_enum = GetProcAddress(mfplat, "MFTEnumEx");
+    uint32_t mask = 0u;
+    if (fp_start != nullptr && fp_stop != nullptr && fp_enum != nullptr) {
+        rs_mf_startup_fn p_start;
+        rs_mf_shutdown_fn p_stop;
+        rs_mf_enum_ex_fn p_enum;
+        memcpy(&p_start, &fp_start, sizeof(fp_start));
+        memcpy(&p_stop, &fp_stop, sizeof(fp_stop));
+        memcpy(&p_enum, &fp_enum, sizeof(fp_enum));
+        HRESULT chr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (SUCCEEDED(p_start(MF_VERSION, MFSTARTUP_NOSOCKET))) {
+            for (size_t i = 0u; i < sizeof(k_codecs); ++i) {
+                GUID sub;
+                if (!rs_codec_type_to_mf_guid(k_codecs[i], &sub)) continue;
+                MFT_REGISTER_TYPE_INFO in_info = { MFMediaType_Video, sub };
+                MFT_REGISTER_TYPE_INFO out_info = { MFMediaType_Video, MFVideoFormat_NV12 };
+                IMFActivate **acts = nullptr;
+                UINT32 count = 0u;
+                /* Same flags as rs_mf_open_decoder: only decoders it can use. */
+                if (SUCCEEDED(p_enum(MFT_CATEGORY_VIDEO_DECODER,
+                                     MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                                     &in_info, &out_info, &acts, &count)) &&
+                    count > 0u) {
+                    mask |= (1u << k_codecs[i]);
+                }
+                if (acts != nullptr) {
+                    for (UINT32 k = 0u; k < count; ++k) IMFActivate_Release(acts[k]);
+                    CoTaskMemFree(acts);
+                }
+            }
+            p_stop();
+        }
+        if (SUCCEEDED(chr)) CoUninitialize();
+    }
+    FreeLibrary(mfplat);
+    return mask;
+}
+
+bool rs_win_codec_take_decoder_note(void *ctx, uint8_t *out_codec, char *name, size_t name_cap) {
+    rs_win_codec_ctx_t *c = (rs_win_codec_ctx_t *)ctx;
+    if (c == nullptr || out_codec == nullptr || GetCurrentThreadId() != c->owner_tid) return false;
+    uint32_t pending = c->opened_mask & ~c->noted_mask;
+    for (uint8_t k = 0u; k < 8u; ++k) {
+        if ((pending & (1u << k)) == 0u) continue;
+        c->noted_mask |= (1u << k);
+        *out_codec = k;
+        if (name != nullptr && name_cap > 0u) {
+            name[0] = '\0';
+            if (c->dec_name[k][0] != L'\0' &&
+                WideCharToMultiByte(CP_UTF8, 0, c->dec_name[k], -1, name, (int)name_cap, nullptr, nullptr) <= 0) {
+                name[0] = '\0';
+            }
+            name[name_cap - 1u] = '\0';
+        }
+        return true;
+    }
+    return false;
 }
 
 #endif /* _WIN32 */

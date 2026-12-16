@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef RUBRASPICE_VIDEO_H
+#define RUBRASPICE_VIDEO_H
+
+/* Video stream codec negotiation: which codecs the client announces, the
+ * order it asks the server for, and what a stream's codec says about the
+ * server. Portable; the Win32 side supplies which decoders exist. */
+
+#include "rs_spice_proto.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Bit for a codec in a codec mask (bit = RS_SPICE_VIDEO_CODEC_*). */
+#define RS_VIDEO_BIT(codec) (1u << (unsigned)(codec))
+
+enum { RS_VIDEO_CODEC_SLOTS = 8u, RS_VIDEO_PREF_MAX = 5u };
+
+typedef enum {
+    RS_VIDEO_VERDICT_NONE = 0,       /* nothing learned yet */
+    RS_VIDEO_VERDICT_SERVER_GST,     /* a non-MJPEG stream: the server has GStreamer encoders */
+    RS_VIDEO_VERDICT_SERVER_MJPEG,   /* MJPEG although something else was preferred */
+    RS_VIDEO_VERDICT_MJPEG_ONLY,     /* MJPEG, and MJPEG was all the client asked for */
+} rs_video_verdict_t;
+
+/* Display channel caps announcing MULTI_CODEC and every decodable codec.
+ * MJPEG is always included: it is decoded without Media Foundation. */
+[[nodiscard]] uint32_t rs_video_display_caps(uint32_t decodable_mask);
+
+/* Preferred order sent with PREFERRED_VIDEO_CODEC_TYPE: H.264, VP9, VP8,
+ * HEVC, then MJPEG, skipping codecs not decodable or dropped after decode
+ * failures. MJPEG is never dropped. Returns the count written (<= cap). */
+[[nodiscard]] size_t rs_video_preference(
+    uint32_t decodable_mask,
+    uint32_t dropped_mask,
+    uint8_t *out,
+    size_t cap);
+
+/* What a new stream's codec says about the server, given the codec the
+ * client put first. */
+[[nodiscard]] rs_video_verdict_t rs_video_judge_stream(uint8_t stream_codec, uint8_t preferred_first);
+
+/* Drop a codec after repeated decode failures: true when `codec` failed at
+ * least `min_errors` times without one decoded frame, and is not MJPEG. */
+[[nodiscard]] bool rs_video_should_drop(uint8_t codec, uint64_t errors, uint64_t frames, uint64_t min_errors);
+
+/* "H.264", "MJPEG", ... ; "codec N" text is never returned (unknown -> "unknown"). */
+[[nodiscard]] const char *rs_video_codec_name(uint8_t codec);
+
+/* Short text for Session Info and the Guest Setup status. */
+[[nodiscard]] const char *rs_video_verdict_text(rs_video_verdict_t v);
+
+/* "MJPEG, H.264, VP9" for a mask, in preference order; returns `out`. */
+const char *rs_video_mask_text(uint32_t mask, char *out, size_t cap);
+
+#endif /* RUBRASPICE_VIDEO_H */

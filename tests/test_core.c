@@ -6,6 +6,9 @@
 
 #include "rs_codec.h"
 #include "rs_core.h"
+#include "rs_spice_conn.h"
+#include "rs_spice_proto.h"
+#include "rs_video.h"
 #include "test_p1.h"
 #include "test_p2.h"
 #include "test_p3.h"
@@ -33,13 +36,13 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.2")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.3")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.2")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.3")) == 1);
     proven_u8str_destroy(alloc, &s);
 
     /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */
@@ -169,6 +172,106 @@ static int test_proven_crypto_smoke(void) {
     return 0;
 }
 
+/* Main-channel server message numbers must match upstream spice-protocol
+ * spice/enums.h (MIGRATE_SWITCH_HOST=111, MIGRATE_END=112, NAME=113,
+ * UUID=114, AGENT_CONNECTED_TOKENS=115). They were once off by two, so an
+ * agent reconnect (115) was misread as NAME and the agent stayed "offline". */
+static int test_main_msg_numbers(void) {
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_INIT == 103);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_AGENT_CONNECTED == 107);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_AGENT_DISCONNECTED == 108);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_AGENT_DATA == 109);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_AGENT_TOKEN == 110);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_MIGRATE_SWITCH_HOST == 111);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_MIGRATE_END == 112);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_NAME == 113);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_UUID == 114);
+    ASSERT_TRUE(RS_SPICE_MSG_MAIN_AGENT_CONNECTED_TOKENS == 115);
+    return 0;
+}
+
+/* Optional channels the server did not list are skipped, not linked into a
+ * bare EOF. A VM with sound but no WebDAV port lists 1,2,3,4,5,6 only. */
+static int test_channel_offered(void) {
+    const rs_spice_channel_id_t list[] = {
+        { .type = RS_SPICE_CH_MAIN, .id = 0 },     { .type = RS_SPICE_CH_DISPLAY, .id = 0 },
+        { .type = RS_SPICE_CH_INPUTS, .id = 0 },   { .type = RS_SPICE_CH_CURSOR, .id = 0 },
+        { .type = RS_SPICE_CH_PLAYBACK, .id = 0 }, { .type = RS_SPICE_CH_RECORD, .id = 0 },
+        { .type = 200u, .id = 0 },
+    };
+    uint32_t m = rs_spice_channel_type_mask(list, sizeof(list) / sizeof(list[0]));
+    ASSERT_TRUE(m == 0x7Eu);
+    ASSERT_TRUE(rs_spice_channel_offered(true, m, RS_SPICE_CH_PLAYBACK));
+    ASSERT_TRUE(rs_spice_channel_offered(true, m, RS_SPICE_CH_RECORD));
+    ASSERT_TRUE(!rs_spice_channel_offered(true, m, RS_SPICE_CH_WEBDAV));
+    ASSERT_TRUE(!rs_spice_channel_offered(true, m, RS_SPICE_CH_SMARTCARD));
+    ASSERT_TRUE(!rs_spice_channel_offered(true, m, 200u));
+    /* No list (old server or timeout): try every channel as before. */
+    ASSERT_TRUE(rs_spice_channel_offered(false, 0u, RS_SPICE_CH_WEBDAV));
+    ASSERT_TRUE(rs_spice_channel_type_mask(nullptr, 3u) == 0u);
+    return 0;
+}
+
+/* Video codec negotiation: caps announce what can be decoded, the
+ * preference puts H.264 first and MJPEG last, a stream's codec tells whether
+ * the server has GStreamer encoders, and failing codecs are dropped. */
+static int test_video_negotiation(void) {
+    const uint32_t h264 = RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_H264);
+    const uint32_t vp9 = RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_VP9);
+    const uint32_t vp8 = RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_VP8);
+
+    /* No Media Foundation decoder: MJPEG only, still with MULTI_CODEC. */
+    uint32_t caps = rs_video_display_caps(0u);
+    ASSERT_TRUE(caps == ((1u << RS_SPICE_DISPLAY_CAP_MULTI_CODEC) | (1u << RS_SPICE_DISPLAY_CAP_CODEC_MJPEG)));
+    caps = rs_video_display_caps(h264 | vp9);
+    ASSERT_TRUE((caps & (1u << RS_SPICE_DISPLAY_CAP_CODEC_H264)) != 0u);
+    ASSERT_TRUE((caps & (1u << RS_SPICE_DISPLAY_CAP_CODEC_VP9)) != 0u);
+    ASSERT_TRUE((caps & (1u << RS_SPICE_DISPLAY_CAP_CODEC_VP8)) == 0u);
+    ASSERT_TRUE((caps & (1u << RS_SPICE_DISPLAY_CAP_CODEC_H265)) == 0u);
+
+    uint8_t pref[8] = { 0 };
+    size_t n = rs_video_preference(h264 | vp9 | vp8, 0u, pref, sizeof(pref));
+    ASSERT_TRUE(n == 4u);
+    ASSERT_TRUE(pref[0] == RS_SPICE_VIDEO_CODEC_H264 && pref[1] == RS_SPICE_VIDEO_CODEC_VP9 &&
+                pref[2] == RS_SPICE_VIDEO_CODEC_VP8 && pref[3] == RS_SPICE_VIDEO_CODEC_MJPEG);
+    n = rs_video_preference(h264 | vp9, h264, pref, sizeof(pref));
+    ASSERT_TRUE(n == 2u && pref[0] == RS_SPICE_VIDEO_CODEC_VP9 && pref[1] == RS_SPICE_VIDEO_CODEC_MJPEG);
+    n = rs_video_preference(0u, 0xffu, pref, sizeof(pref));
+    ASSERT_TRUE(n == 1u && pref[0] == RS_SPICE_VIDEO_CODEC_MJPEG);
+    ASSERT_TRUE(rs_video_preference(h264, 0u, pref, 1u) == 1u && pref[0] == RS_SPICE_VIDEO_CODEC_H264);
+
+    uint8_t body[8] = { 0 };
+    const uint8_t two[2] = { RS_SPICE_VIDEO_CODEC_H264, RS_SPICE_VIDEO_CODEC_MJPEG };
+    ASSERT_TRUE(rs_spice_encode_preferred_video_codecs(two, 2u, body, sizeof(body)) == 3u);
+    ASSERT_TRUE(body[0] == 2u && body[1] == RS_SPICE_VIDEO_CODEC_H264 && body[2] == RS_SPICE_VIDEO_CODEC_MJPEG);
+    ASSERT_TRUE(rs_spice_encode_preferred_video_codecs(two, 0u, body, sizeof(body)) == 0u);
+    ASSERT_TRUE(rs_spice_encode_preferred_video_codecs(two, 2u, body, 2u) == 0u);
+
+    ASSERT_TRUE(rs_video_judge_stream(RS_SPICE_VIDEO_CODEC_H264, RS_SPICE_VIDEO_CODEC_H264) ==
+                RS_VIDEO_VERDICT_SERVER_GST);
+    ASSERT_TRUE(rs_video_judge_stream(RS_SPICE_VIDEO_CODEC_VP8, RS_SPICE_VIDEO_CODEC_H264) ==
+                RS_VIDEO_VERDICT_SERVER_GST);
+    ASSERT_TRUE(rs_video_judge_stream(RS_SPICE_VIDEO_CODEC_MJPEG, RS_SPICE_VIDEO_CODEC_H264) ==
+                RS_VIDEO_VERDICT_SERVER_MJPEG);
+    ASSERT_TRUE(rs_video_judge_stream(RS_SPICE_VIDEO_CODEC_MJPEG, RS_SPICE_VIDEO_CODEC_MJPEG) ==
+                RS_VIDEO_VERDICT_MJPEG_ONLY);
+    ASSERT_TRUE(rs_video_judge_stream(0u, RS_SPICE_VIDEO_CODEC_H264) == RS_VIDEO_VERDICT_NONE);
+
+    ASSERT_TRUE(rs_video_should_drop(RS_SPICE_VIDEO_CODEC_H264, 3u, 0u, 3u));
+    ASSERT_TRUE(!rs_video_should_drop(RS_SPICE_VIDEO_CODEC_H264, 3u, 1u, 3u));
+    ASSERT_TRUE(!rs_video_should_drop(RS_SPICE_VIDEO_CODEC_H264, 2u, 0u, 3u));
+    ASSERT_TRUE(!rs_video_should_drop(RS_SPICE_VIDEO_CODEC_MJPEG, 9u, 0u, 3u));
+
+    char txt[64];
+    ASSERT_TRUE(strcmp(rs_video_mask_text(vp8 | h264 | RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_MJPEG), txt, sizeof(txt)),
+                       "H.264, VP8, MJPEG") == 0);
+    ASSERT_TRUE(strcmp(rs_video_mask_text(0u, txt, sizeof(txt)), "none") == 0);
+    ASSERT_TRUE(strcmp(rs_video_codec_name(RS_SPICE_VIDEO_CODEC_H265), "HEVC") == 0);
+    ASSERT_TRUE(strstr(rs_video_verdict_text(RS_VIDEO_VERDICT_SERVER_GST), "GStreamer") != nullptr);
+    ASSERT_TRUE(strstr(rs_video_verdict_text(RS_VIDEO_VERDICT_NONE), "unknown") != nullptr);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--live-p1") == 0) {
         return test_p1_run_live();
@@ -185,6 +288,9 @@ int main(int argc, char **argv) {
         return test_p3_run_live_soak(secs);
     }
     if (test_version_and_u8str() != 0) return 1;
+    if (test_main_msg_numbers() != 0) return 1;
+    if (test_channel_offered() != 0) return 1;
+    if (test_video_negotiation() != 0) return 1;
     if (test_surface_validate() != 0) return 1;
     if (test_codec_backend_selection() != 0) return 1;
     if (test_proven_crypto_smoke() != 0) return 1;

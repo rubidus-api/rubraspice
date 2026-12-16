@@ -36,6 +36,17 @@ proven_err_t rs_win_decode_video(
     uint8_t *out_bgra,
     size_t out_size);
 
+/* Codecs (bit = RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_*)) that have a Media
+ * Foundation decoder on this PC, found the same way decoding finds them.
+ * MJPEG is not included: it is decoded with WIC and always available.
+ * Self-contained: callable from any thread, before any codec context. */
+uint32_t rs_win_codec_probe_video_decoders(void);
+
+/* After a stream opened a Media Foundation decoder for a codec for the first
+ * time in this context: true, with the codec and the decoder's name (UTF-8).
+ * Call from the decoding thread; each codec is reported once. */
+bool rs_win_codec_take_decoder_note(void *ctx, uint8_t *out_codec, char *name, size_t name_cap);
+
 #endif /* _WIN32 */
 
 #endif /* RUBRASPICE_WIN_CODEC_H */

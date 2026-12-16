@@ -112,6 +112,12 @@ typedef struct {
     bool                   scard_connected;
     bool                   vdagent_connected;
     uint32_t               vdagent_peer_caps;
+    bool                   srv_chan_known;  /* server channel list received */
+    uint32_t               srv_chan_mask;   /* bit per channel type the server offers */
+    uint32_t               video_dec_mask;   /* MF decoders on this PC (RS_VIDEO_BIT) */
+    uint32_t               video_dropped;    /* codecs dropped after decode failures */
+    int                    video_verdict;    /* rs_video_verdict_t */
+    uint8_t                video_pref_first; /* first codec asked for, 0 = no preference sent */
 
     uint64_t               main_rx_bytes;
     uint64_t               main_tx_bytes;
@@ -225,6 +231,11 @@ bool rs_win_session_present_monitor_d3d11(
     int canvas_h,
     bool crisp_nearest);
 bool rs_win_session_has_frame(rs_win_session_t *sess);
+/* The UI calls this when it receives WM_APP_FRAME_READY (wparam = 0 for the
+ * primary display, else the extra display's channel id). It re-arms the
+ * "frame ready" notice so the next frame posts again, even if the repaint it
+ * schedules cannot draw yet (surface being recreated, window hidden). */
+void rs_win_session_ack_frame(rs_win_session_t *sess, uint32_t channel_id);
 rs_win_session_phase_t rs_win_session_get_status(
     rs_win_session_t *sess,
     wchar_t *out_msg,

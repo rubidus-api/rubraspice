@@ -1,4 +1,4 @@
-**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.2-ko.pdf)
+**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.3-ko.pdf)
 
 # RubraSpice
 
@@ -10,12 +10,12 @@
 
 - **가벼운 단일 네이티브 바이너리**: GTK, GLib, GStreamer, `spice-client-glib`, 외부 DLL 의존성 없이 정적 링크된 Windows x64 단일 실행 파일(`rubraspice.exe`)로 바로 실행됩니다.
 - **보안 우선 SPICE 전송**: RedLink v2.2와 1024-bit RSA-OAEP-SHA1 티켓 인증 및 SPICE `AUTH_SASL`(Windows SSPI Kerberos `GSSAPI` SSO/수동 자격 증명, RFC 4752 / RFC 4422 SSF 프레이밍, TLS 위 `PLAIN`)을 지원하며 기본값은 검증된 TLS(CA PEM 지정 지원, 평문은 체크 해제 시 명시적 허용)입니다. 실행 파일 옆 `rubraspice.ini`에는 비밀번호를 저장하지 않고, 인증 직후 `proven_mem_wipe` 및 `SecureZeroMemory`로 메모리에서 즉시 소거합니다.
-- **디스플레이·코덱·오디오 파이프라인**: 동적 `d3d11.dll` / `d3dcompiler_47.dll` 기반 Direct3D 11 / DXGI 하드웨어 스왑체인 출력(`WARP` -> Win32 `GDI` 자동 폴백 및 선택적 GPU `NV12 -> BGRA` 셰이더 변환), `BITMAP`, `LZ_RGB`, `GLZ`(멀티 서피스 사전 완전 지원), `LZ4`, `QUIC` 클린룸 MIT 소프트웨어 디코더, Windows WIC JPEG/MJPEG 디코더, 동적 `mfplat.dll` 기반 Media Foundation(`H.264` / `VP8` / `VP9`) 훅, WASAPI + 동적 Media Foundation `MSOpusDecoder` 기반 SPICE `Playback`/`Record` 오디오(Opus + PCM 폴백)를 포함합니다.
+- **디스플레이·코덱·오디오 파이프라인**: 동적 `d3d11.dll` / `d3dcompiler_47.dll` 기반 Direct3D 11 / DXGI 하드웨어 스왑체인 출력(`WARP` -> Win32 `GDI` 자동 폴백 및 선택적 GPU `NV12 -> BGRA` 셰이더 변환), `BITMAP`, `LZ_RGB`, `GLZ`(멀티 서피스 사전 완전 지원), `LZ4`, `QUIC` 클린룸 MIT 소프트웨어 디코더, Windows WIC JPEG/MJPEG 디코더, Media Foundation 스트림 디코딩(`H.264` / `VP8` / `VP9` / `HEVC`을 서버에 알리고 MJPEG보다 우선 요청, 서버의 GStreamer 인코더 여부를 알려 주는 `[Video]` 로그), WASAPI + 동적 Media Foundation `MSOpusDecoder` 기반 SPICE `Playback`/`Record` 오디오(Opus + PCM 폴백)를 포함합니다.
 - **Win32 GDI 뷰어 및 SlitGUI 인터페이스**: 전체 창 Per-Monitor DPI v2 인식 및 3모드 Host <-> Guest HiDPI 동기화(`hidpi_sync`), 멀티모니터(최대 4대), **Settings**·**Messages**가 포함된 저장 접속 목록, 마스킹 비밀번호 모달, 5가지 화면 스케일 모드(`Fit`, 스크롤 지원 `1:1`, `Stretch`, `Integer`, `Auto`), 전체 화면(`Ctrl+Alt+Enter`), 게스트 `HCURSOR` 동기화, `WH_KEYBOARD_LL` XT Set 1 입력 패스스루(**Key**, `Ctrl+Alt+F12`), 실시간 `vdagent` 클립보드(**Clip.**), Windows 기본 파일 열기 창 기반 **Up** 업로드 및 드래그 앤 드롭, 게스트가 보낸 파일 수신(선택형 `off`/`ask`/`auto` 정책 + MOTW), WebDAV 공유 폴더(`spice-webdavd`, **Share** 버튼), PC/SC 스마트카드(`winscard.dll`), USB 리디렉션(`usbredir` + 선택형 `daynix/UsbDk` Apache-2.0 런타임), 실시간 대역폭·코덱 **Session Info**, 별도 `[YY-MM-DD HH:MM:SS]` **Messages & Log** 창을 제공합니다.
 
 ## 다운로드 및 사용 방법
 
-[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.2.2-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다. USB 리디렉션을 사용하려면 오픈소스 [`daynix/UsbDk`](https://github.com/daynix/UsbDk)(Apache-2.0) 드라이버가 필요하며, **USB Devices...** 창에서 **Install UsbDk...** 버튼으로 사용자가 직접 확인하며 `winget` 설치 터미널을 열 수 있습니다.
+[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.2.3-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다. USB 리디렉션을 사용하려면 오픈소스 [`daynix/UsbDk`](https://github.com/daynix/UsbDk)(Apache-2.0) 드라이버가 필요하며, **USB Devices...** 창에서 **Install UsbDk...** 버튼으로 사용자가 직접 확인하며 `winget` 설치 터미널을 열 수 있습니다.
 
 ![RubraSpice 접속 목록 창](screenshots/connections-panel.png)
 
@@ -25,8 +25,8 @@
 
 ## 현재 지원 범위
 
-- **지원 (`v0.2.2`)**: SPICE 티켓 비밀번호(`AUTH_SPICE`) 및 SASL(`AUTH_SASL`: SSPI Kerberos `GSSAPI` + TLS 위 `PLAIN`) 인증, 검증 TLS 및 명시적 평문 TCP, Direct3D 11 / DXGI 하드웨어 출력(`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) 및 GDI 폴백, Main / Display(최대 4모니터) / Cursor / Inputs 채널, `vdagent` 클립보드·파일 전송·HiDPI/`MONITORS_CONFIG` 해상도 제어, 오디오(`Playback`/`Record`), WebDAV 공유 폴더(`spice-webdavd`), 스마트카드(PC/SC), USB 리디렉션(`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG 디코딩, 실시간 대역폭/코덱 진단 및 별도 **Messages & Log** 창.
-- **추후/계획 항목**: P5 30분 장기 스트리밍 안정화 검증, 정적 `libopus` 폴백, Virgl 3D(`GL` 스캔아웃), 실시간 H.264/VP8/VP9 비디오 스트림 실서버 검증.
+- **지원 (`v0.2.3`)**: SPICE 티켓 비밀번호(`AUTH_SPICE`) 및 SASL(`AUTH_SASL`: SSPI Kerberos `GSSAPI` + TLS 위 `PLAIN`) 인증, 검증 TLS 및 명시적 평문 TCP, Direct3D 11 / DXGI 하드웨어 출력(`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) 및 GDI 폴백, Main / Display(최대 4모니터) / Cursor / Inputs 채널, `vdagent` 클립보드·파일 전송·HiDPI/`MONITORS_CONFIG` 해상도 제어, 오디오(`Playback`/`Record`), WebDAV 공유 폴더(`spice-webdavd`), 스마트카드(PC/SC), USB 리디렉션(`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG 디코딩, 실시간 대역폭/코덱 진단 및 별도 **Messages & Log** 창.
+- **추후/계획 항목**: P5 30분 장기 스트리밍 안정화 검증, 정적 `libopus` 폴백, Virgl 3D(`GL` 스캔아웃), GStreamer SPICE 서버의 실시간 H.264 스트림 실서버 검증(디코딩 자체는 Windows 11에서 실제 H.264/VP8/VP9/HEVC 프레임으로 검증).
 
 ## 구조
 

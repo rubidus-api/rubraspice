@@ -2,6 +2,7 @@
 #ifdef _WIN32
 
 #include "win_info.h"
+#include "rs_video.h"
 #include "win_modal.h"
 #include "win_resources.h"
 #include "rs_audio.h"
@@ -145,7 +146,33 @@ static void rs_info_refresh_text(void) {
         snprintf(auth_str, sizeof(auth_str), "-");
     }
 
-    char text_u8[4096];
+    char vid_dec[96];
+    char vid_frames[160];
+    rs_video_mask_text(info.video_dec_mask | RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_MJPEG), vid_dec, sizeof(vid_dec));
+    {
+        size_t vl = 0u;
+        vid_frames[0] = '\0';
+        for (uint8_t c = 1u; c < RS_VIDEO_CODEC_SLOTS; ++c) {
+            uint64_t f = info.disp_stats.stream_frames_by_codec[c];
+            uint64_t e = info.disp_stats.stream_errors_by_codec[c];
+            if (f == 0u && e == 0u) continue;
+            int w = snprintf(vid_frames + vl, sizeof(vid_frames) - vl, "%s%s=%llu%s", vl > 0u ? "  " : "",
+                             rs_video_codec_name(c), (unsigned long long)f,
+                             e > 0u ? " (errors)" : "");
+            if (w < 0 || (size_t)w >= sizeof(vid_frames) - vl) break;
+            vl += (size_t)w;
+        }
+        if (vl == 0u) snprintf(vid_frames, sizeof(vid_frames), "none yet");
+    }
+    char vid_last[64];
+    if (info.disp_stats.streams_created > 0u) {
+        snprintf(vid_last, sizeof(vid_last), "%s %ux%u", rs_video_codec_name(info.disp_stats.last_stream_codec),
+                 (unsigned)info.disp_stats.last_stream_w, (unsigned)info.disp_stats.last_stream_h);
+    } else {
+        snprintf(vid_last, sizeof(vid_last), "-");
+    }
+
+    char text_u8[6144];
     snprintf(text_u8, sizeof(text_u8),
         "=== Connection ===\r\n"
         "Target:        %s:%u (TLS=%s, Auth=%s)\r\n"
@@ -173,6 +200,8 @@ static void rs_info_refresh_text(void) {
         "Surfaces:      %u active   |   Pixmap Cache: %zu items (%s / %s)\r\n"
         "Draw Ops:      Copy=%llu  Fill=%llu  CopyBits=%llu  StreamFrames=%llu  Msgs=%llu\r\n"
         "Codecs:        LZ=%llu  GLZ=%llu  QUIC=%llu  LZ4=%llu  BITMAP=%llu  JPEG=%llu  CacheHits=%llu\r\n"
+        "Video:         decoders=%s   asked first=%s   server %s\r\n"
+        "Video Streams: %llu started, last=%s   frames: %s\r\n"
         "\r\n"
         "=== Input, Clipboard & File Transfer ===\r\n"
         "Mouse Mode:    %s\r\n"
@@ -222,6 +251,10 @@ static void rs_info_refresh_text(void) {
         (unsigned long long)info.disp_stats.img_bitmap,
         (unsigned long long)info.disp_stats.img_jpeg,
         (unsigned long long)info.disp_stats.img_cache_hits,
+        vid_dec,
+        info.video_pref_first != 0u ? rs_video_codec_name(info.video_pref_first) : "-",
+        rs_video_verdict_text((rs_video_verdict_t)info.video_verdict),
+        (unsigned long long)info.disp_stats.streams_created, vid_last, vid_frames,
         info.abs_mouse ? "Client (absolute)" : "Server (relative)",
         info.vdagent_connected ? "Connected" : "Not connected",
         (unsigned)info.vdagent_peer_caps,
@@ -236,10 +269,10 @@ static void rs_info_refresh_text(void) {
         (unsigned)info.usb_attached_count, (unsigned)info.usb_slot_count);
     text_u8[sizeof(text_u8) - 1u] = '\0';
 
-    wchar_t wbuf[4096];
+    wchar_t wbuf[6144];
     wbuf[0] = L'\0';
-    (void)MultiByteToWideChar(CP_UTF8, 0, text_u8, -1, wbuf, 4096);
-    wbuf[4095] = L'\0';
+    (void)MultiByteToWideChar(CP_UTF8, 0, text_u8, -1, wbuf, 6144);
+    wbuf[6143] = L'\0';
     SetWindowTextW(g_info_edit, wbuf);
 }
 

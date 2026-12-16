@@ -63,6 +63,10 @@ proven_err_t rs_handle_stream_create(rs_display_state_t *st, proven_mem_view_t m
     slot->src_height = src_h;
     slot->dest = dest;
     slot->clip = clip;
+    ++st->stats.streams_created;
+    st->stats.last_stream_codec = codec_type;
+    st->stats.last_stream_w = stream_w;
+    st->stats.last_stream_h = stream_h;
     return PROVEN_OK;
 }
 
@@ -126,9 +130,11 @@ proven_err_t rs_handle_stream_data(
     rs_surface_t *dst = rs_find_surface_mut(st, vs->surface_id);
     if (dst == nullptr || w == 0 || h == 0) return PROVEN_OK;
 
+    size_t ci = (vs->codec_type < 8u) ? (size_t)vs->codec_type : 0u;
     if (st->decode_video_fn == nullptr &&
         !(vs->codec_type == RS_SPICE_VIDEO_CODEC_MJPEG && st->decode_jpeg_fn != nullptr)) {
         ++st->stats.unhandled_msgs;
+        ++st->stats.stream_errors_by_codec[ci];
         return PROVEN_OK;
     }
 
@@ -167,8 +173,10 @@ proven_err_t rs_handle_stream_data(
             st, dst, dest, &vs->clip, nullptr, frame_mem.value.ptr, w, h, src_area,
             RS_SPICE_ROPD_OP_PUT, false, false, false, 255u, false, 0u);
         ++st->stats.stream_frames;
+        ++st->stats.stream_frames_by_codec[ci];
     } else if (err != PROVEN_ERR_AGAIN) {
         ++st->stats.unhandled_msgs;
+        ++st->stats.stream_errors_by_codec[ci];
     }
     st->alloc.free_fn(st->alloc.ctx, frame_mem.value.ptr);
     return PROVEN_OK;

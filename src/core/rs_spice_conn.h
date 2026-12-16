@@ -284,6 +284,23 @@ typedef proven_err_t (*rs_spice_submsg_cb_t)(
     size_t *out_count);
 
 /**
+ * @brief Bit mask of the channel types in a parsed CHANNELS_LIST
+ *        (bit `type` set for every type below 32).
+ */
+[[nodiscard]] uint32_t rs_spice_channel_type_mask(
+    const rs_spice_channel_id_t *list,
+    size_t count);
+
+/**
+ * @brief Whether an optional channel is worth linking.
+ *
+ * True when no CHANNELS_LIST arrived (unknown: try it) or the list has the
+ * type. A server closes the link of a type it does not have, which otherwise
+ * shows up only as a bare EOF in the log.
+ */
+[[nodiscard]] bool rs_spice_channel_offered(bool have_list, uint32_t type_mask, uint8_t type);
+
+/**
  * @brief Send SPICE_MSGC_MAIN_ATTACH_CHANNELS.
  */
 [[nodiscard]] proven_err_t rs_spice_main_send_attach_channels(
@@ -333,6 +350,26 @@ const char *rs_spice_msg_name(uint8_t ch_type, uint16_t msg_type);
  * @brief Symbolic SPICE image encoding name (BITMAP, QUIC, LZ_RGB, ...).
  */
 const char *rs_spice_image_type_name(uint8_t img_type);
+
+/**
+ * @brief Send SPICE_MSGC_DISPLAY_PREFERRED_VIDEO_CODEC_TYPE
+ *        (u8 count + one u8 codec type each, most preferred first).
+ */
+[[nodiscard]] proven_err_t rs_spice_display_send_preferred_video_codecs(
+    rs_spice_channel_t *ch,
+    const uint8_t *codecs,
+    size_t count,
+    proven_net_deadline_t until);
+
+/**
+ * @brief Encode the PREFERRED_VIDEO_CODEC_TYPE body; returns bytes written,
+ *        or 0 when `count` is 0, above 255, or does not fit.
+ */
+[[nodiscard]] size_t rs_spice_encode_preferred_video_codecs(
+    const uint8_t *codecs,
+    size_t count,
+    uint8_t *out,
+    size_t cap);
 
 /**
  * @brief Format a stage-accurate diagnostic message explaining where and why a connect/handshake failed.

@@ -120,6 +120,12 @@ typedef struct {
     uint64_t draw_fill;
     uint64_t copy_bits;
     uint64_t stream_frames;
+    uint64_t streams_created;
+    uint8_t  last_stream_codec;      /* RS_SPICE_VIDEO_CODEC_*, 0 = none yet */
+    uint32_t last_stream_w;
+    uint32_t last_stream_h;
+    uint64_t stream_frames_by_codec[8];   /* index = codec type */
+    uint64_t stream_errors_by_codec[8];   /* frames that failed to decode */
     uint64_t img_bitmap;
     uint64_t img_quic;
     uint64_t img_lz;

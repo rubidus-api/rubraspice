@@ -525,6 +525,34 @@ proven_err_t rs_spice_display_send_preferred_compression(
         until);
 }
 
+size_t rs_spice_encode_preferred_video_codecs(
+    const uint8_t *codecs,
+    size_t count,
+    uint8_t *out,
+    size_t cap) {
+    if (codecs == nullptr || out == nullptr || count == 0u || count > 255u || cap < count + 1u) {
+        return 0u;
+    }
+    out[0] = (uint8_t)count;
+    memcpy(out + 1, codecs, count);
+    return count + 1u;
+}
+
+proven_err_t rs_spice_display_send_preferred_video_codecs(
+    rs_spice_channel_t *ch,
+    const uint8_t *codecs,
+    size_t count,
+    proven_net_deadline_t until) {
+    uint8_t buf[16];
+    size_t n = rs_spice_encode_preferred_video_codecs(codecs, count, buf, sizeof(buf));
+    if (n == 0u) return PROVEN_ERR_INVALID_ARG;
+    return rs_spice_channel_write_msg(
+        ch,
+        RS_SPICE_MSGC_DISPLAY_PREFERRED_VIDEO_CODEC_TYPE,
+        (proven_mem_view_t){ .ptr = buf, .size = n },
+        until);
+}
+
 void rs_spice_channel_get_stats(
     const rs_spice_channel_t *ch,
     uint64_t *rx_bytes,
@@ -557,4 +585,19 @@ void rs_spice_channel_shutdown_io(const rs_spice_channel_t *ch) {
         (void)shutdown(fd, SHUT_RDWR);
     }
 #endif
+}
+
+uint32_t rs_spice_channel_type_mask(const rs_spice_channel_id_t *list, size_t count) {
+    uint32_t mask = 0u;
+    if (list == nullptr) return 0u;
+    for (size_t i = 0u; i < count; ++i) {
+        if (list[i].type < 32u) mask |= (1u << list[i].type);
+    }
+    return mask;
+}
+
+bool rs_spice_channel_offered(bool have_list, uint32_t type_mask, uint8_t type) {
+    if (!have_list) return true;
+    if (type >= 32u) return false;
+    return (type_mask & (1u << type)) != 0u;
 }

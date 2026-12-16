@@ -13,6 +13,8 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include "rs_video.h"
+#include "test_video_samples.h"
 #include "win_codec.h"
 #endif
 
@@ -566,12 +568,76 @@ static int test_win_wic_jpeg_decode(void) {
 }
 #endif
 
+#ifdef _WIN32
+/* Decode real H.264 / VP8 / VP9 frames (one per STREAM_DATA, as SPICE sends
+ * them) through Media Foundation. A codec without a decoder on this PC is
+ * reported and skipped; one the probe announces must decode. */
+static int p3_decode_sample(
+    rs_win_codec_ctx_t *codec, uint32_t stream_id, uint8_t codec_type,
+    const rs_vid_sample_frame_t *frames, size_t n) {
+    static uint8_t bgra[RS_VID_SAMPLE_W * RS_VID_SAMPLE_H * 4u];
+    size_t ok = 0u;
+    for (size_t i = 0u; i < n; ++i) {
+        memset(bgra, 0, sizeof(bgra));
+        proven_err_t err = rs_win_decode_video(
+            codec, stream_id, codec_type,
+            (proven_mem_view_t){ .ptr = frames[i].data, .size = frames[i].size },
+            RS_VID_SAMPLE_W, RS_VID_SAMPLE_H, bgra, sizeof(bgra));
+        printf("  %s frame %zu: %s\n", rs_video_codec_name(codec_type), i, proven_err_name(err));
+        if (err == PROVEN_ERR_AGAIN) continue;
+        P3_ASSERT(err == PROVEN_OK);
+        /* Centre pixel ~ (B,G,R) = (0xC0,0x40,0x20) after YUV round trip. */
+        const uint8_t *px = bgra + ((size_t)(RS_VID_SAMPLE_H / 2u) * RS_VID_SAMPLE_W + RS_VID_SAMPLE_W / 2u) * 4u;
+        printf("  %s centre BGRA = %02x %02x %02x %02x\n", rs_video_codec_name(codec_type), px[0], px[1], px[2], px[3]);
+        P3_ASSERT(px[0] > 0xa8u && px[1] > 0x28u && px[1] < 0x58u && px[2] < 0x38u && px[3] == 0xffu);
+        ++ok;
+    }
+    P3_ASSERT(ok >= 1u);
+    return 0;
+}
+
+static int test_win_mf_video_decode(void) {
+    uint32_t mask = rs_win_codec_probe_video_decoders();
+    char txt[96];
+    printf("  Media Foundation video decoders: %s\n", rs_video_mask_text(mask, txt, sizeof(txt)));
+    rs_win_codec_ctx_t *codec = nullptr;
+    P3_ASSERT(rs_win_codec_create(&codec) == PROVEN_OK && codec != nullptr);
+    static const struct {
+        uint8_t codec;
+        const rs_vid_sample_frame_t *frames;
+        size_t n;
+    } k_cases[] = {
+        { RS_SPICE_VIDEO_CODEC_H264, k_vid_h264, sizeof(k_vid_h264) / sizeof(k_vid_h264[0]) },
+        { RS_SPICE_VIDEO_CODEC_VP8, k_vid_vp8, sizeof(k_vid_vp8) / sizeof(k_vid_vp8[0]) },
+        { RS_SPICE_VIDEO_CODEC_VP9, k_vid_vp9, sizeof(k_vid_vp9) / sizeof(k_vid_vp9[0]) },
+        { RS_SPICE_VIDEO_CODEC_H265, k_vid_h265, sizeof(k_vid_h265) / sizeof(k_vid_h265[0]) },
+    };
+    for (size_t i = 0u; i < sizeof(k_cases) / sizeof(k_cases[0]); ++i) {
+        if ((mask & RS_VIDEO_BIT(k_cases[i].codec)) == 0u) {
+            printf("  %s: no decoder on this PC, skipped\n", rs_video_codec_name(k_cases[i].codec));
+            continue;
+        }
+        if (p3_decode_sample(codec, 100u + (uint32_t)i, k_cases[i].codec, k_cases[i].frames, k_cases[i].n) != 0) {
+            rs_win_codec_destroy(codec);
+            return 1;
+        }
+        uint8_t nc = 0u;
+        char name[128];
+        P3_ASSERT(rs_win_codec_take_decoder_note(codec, &nc, name, sizeof(name)) && nc == k_cases[i].codec);
+        printf("  %s decoder: %s\n", rs_video_codec_name(nc), name);
+    }
+    rs_win_codec_destroy(codec);
+    return 0;
+}
+#endif
+
 int test_p3_run_all(void) {
     if (test_inputs_wire_scancodes_and_tracker() != 0) return 1;
     if (test_cursor_decode_cache_and_bounds() != 0) return 1;
     if (test_profiles_roundtrip_and_privacy() != 0) return 1;
 #ifdef _WIN32
     if (test_win_wic_jpeg_decode() != 0) return 1;
+    if (test_win_mf_video_decode() != 0) return 1;
 #endif
     printf("rubraspice test_p3: all Inputs, Cursor, and Profiles tests passed\n");
     return 0;

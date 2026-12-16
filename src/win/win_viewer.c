@@ -870,6 +870,9 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     }
 
     case WM_APP_FRAME_READY: {
+        /* Re-arm first: the notice is edge-triggered, and if only a successful
+         * paint re-armed it, one skipped paint would freeze the picture. */
+        rs_win_session_ack_frame(vw->sess, (uint32_t)wp);
         if (wp > 0) {
             rs_sub_viewers_invalidate(vw, wp);
             return 0;

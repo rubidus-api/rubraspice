@@ -7,6 +7,15 @@
 #include "win_session.h"
 #include "rs_settings.h"
 
+/* One help page of the Guest Setup window (win_guest_help_text.c). */
+typedef struct {
+    const wchar_t *title;
+    const wchar_t *body;
+} rs_gh_topic_t;
+
+extern const rs_gh_topic_t k_rs_gh_topics[];
+extern const size_t        k_rs_gh_topic_count;
+
 /* Guest Setup window: live status of the guest-side pieces (vdagent, WebDAV,
  * audio) plus how to install them. `settings` must outlive the window. */
 void rs_win_guest_help_show(

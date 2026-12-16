@@ -124,6 +124,7 @@ typedef struct {
     uint8_t usb_ids[RS_WIN_MAX_USB_SLOTS];
     size_t  usb_id_count;
     bool    have_channels_list;
+    uint32_t type_mask;
 } rs_win_chan_discovery_t;
 
 typedef struct {
@@ -141,6 +142,7 @@ static void rs_main_record_channels_list(
         return;
     }
     disc->have_channels_list = true;
+    disc->type_mask = rs_spice_channel_type_mask(clist, clist_n < 64u ? clist_n : 64u);
     for (size_t ci = 0u; ci < clist_n; ++ci) {
         if (clist[ci].type == RS_SPICE_CH_DISPLAY && clist[ci].id > 0u &&
             disc->extra_id_count < (RS_WIN_MAX_MONITORS - 1u)) {
@@ -340,6 +342,8 @@ static void rs_sess_clear_all_worker_up(rs_win_session_t *s) {
     InterlockedExchange(&s->rec_up, 0);
     InterlockedExchange(&s->webdav_up, 0);
     InterlockedExchange(&s->scard_up, 0);
+    InterlockedExchange(&s->srv_chan_known, 0);
+    InterlockedExchange(&s->srv_chan_mask, 0);
     for (uint32_t uk = 0u; uk < RS_WIN_MAX_USB_SLOTS; ++uk) {
         InterlockedExchange(&s->usb_slots[uk].up, 0);
     }
@@ -589,6 +593,9 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     uint8_t *usb_ids = disc.usb_ids;
     size_t usb_id_count = disc.usb_id_count;
     bool have_channels_list = disc.have_channels_list;
+    uint32_t chan_mask = disc.type_mask;
+    InterlockedExchange(&s->srv_chan_mask, (LONG)chan_mask);
+    InterlockedExchange(&s->srv_chan_known, have_channels_list ? 1 : 0);
     for (size_t i = 0u; i + 1u < extra_id_count; ++i) {
         for (size_t j = i + 1u; j < extra_id_count; ++j) {
             if (extra_disp_ids[j] < extra_disp_ids[i]) {
@@ -610,9 +617,22 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     rs_spice_connect_options_t disp_opt = opt;
     disp_opt.connection_id = minit.session_id;
     disp_opt.channel_type = RS_SPICE_CH_DISPLAY;
+    /* Announce every stream codec this PC can decode (MULTI_CODEC); without
+     * it a server assumes MJPEG only. Extra displays copy these options. */
+    s->video_dec_mask = rs_win_codec_probe_video_decoders();
+    InterlockedExchange(&s->video_dropped, 0);
+    InterlockedExchange(&s->video_verdict, RS_VIDEO_VERDICT_NONE);
+    InterlockedExchange(&s->video_pref_first, 0);
+    {
+        char dec_txt[96];
+        rs_video_mask_text(s->video_dec_mask | RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_MJPEG), dec_txt, sizeof(dec_txt));
+        rs_win_log_appendf_utf8("INFO", "[Video] Client decoders: %s (MJPEG by WIC, the rest by Media Foundation)",
+                                dec_txt);
+    }
     disp_opt.channel_caps = (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION) |
                             (1u << RS_SPICE_DISPLAY_CAP_MONITORS_CONFIG) |
-                            (1u << RS_SPICE_DISPLAY_CAP_LZ4_COMPRESSION);
+                            (1u << RS_SPICE_DISPLAY_CAP_LZ4_COMPRESSION) |
+                            rs_video_display_caps(s->video_dec_mask);
     disp_opt.diag = &disp_diag;
     err = rs_spice_channel_connect(s->alloc, &disp_opt, &s->disp_ch, &lerr);
     if (!proven_is_ok(err)) {
@@ -708,6 +728,18 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     sc_en = s->settings.smartcard_enabled;
     LeaveCriticalSection(&s->agent_lock);
 
+    if (pb_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_PLAYBACK)) {
+        rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (? > Guest Setup, 3 and 5)");
+        pb_en = false;
+    }
+    if (rec_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_RECORD)) {
+        rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (? > Guest Setup, 3 and 5)");
+        rec_en = false;
+    }
+    if (wd_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_WEBDAV)) {
+        rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (? > Guest Setup, 2 and 5)");
+        wd_en = false;
+    }
     if (pb_en && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
         s->pb_opus_cap = rs_win_audio_probe_opus_decoder();
         rs_spice_diag_t pb_diag = { 0 };
@@ -725,7 +757,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
             rs_win_log_appendf_utf8(
                 "INFO", "[Playback] Connected (opus_cap=%s)", s->pb_opus_cap ? "on" : "off");
         } else if (pb_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[Playback] Server has no audio playback device");
+            rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (? > Guest Setup, 3 and 5)");
         } else {
             char wmsg[384];
             rs_spice_format_diag(&pb_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
@@ -751,7 +783,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
                 s->rec_opus_cap ? "on" : "off",
                 srv_opus ? "on" : "off");
         } else if (rec_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[Record] Server has no microphone capture device");
+            rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (? > Guest Setup, 3 and 5)");
         } else {
             char wmsg[384];
             rs_spice_format_diag(&rec_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
@@ -777,7 +809,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
             rs_win_log_appendf_utf8("INFO", "[WebDAV] Connected (ro=%s, dir=%s)",
                                     wd_ro ? "on" : "off", wd_dir);
         } else if (wd_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[WebDAV] Server has no org.spice-space.webdav.0 channel");
+            rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (? > Guest Setup, 2 and 5)");
         } else {
             char wmsg[384];
             rs_spice_format_diag(&wd_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
@@ -1268,6 +1300,23 @@ bool rs_win_session_get_surface_size(rs_win_session_t *s, uint32_t *out_w, uint3
     return ok;
 }
 
+void rs_win_session_ack_frame(rs_win_session_t *s, uint32_t channel_id) {
+    if (s == nullptr) return;
+    if (channel_id == 0u) {
+        InterlockedExchange(&s->frame_pending, 0);
+        return;
+    }
+    EnterCriticalSection(&s->display_lock);
+    uint32_t ex = s->extra_disp_count;
+    LeaveCriticalSection(&s->display_lock);
+    if (ex > RS_WIN_MAX_MONITORS - 1u) ex = RS_WIN_MAX_MONITORS - 1u;
+    for (uint32_t k = 0u; k < ex; ++k) {
+        if (s->extra_disp[k].channel_id == (uint8_t)channel_id) {
+            InterlockedExchange(&s->extra_disp[k].frame_pending, 0);
+        }
+    }
+}
+
 bool rs_win_session_has_frame(rs_win_session_t *s) {
     if (s == nullptr) return false;
     EnterCriticalSection(&s->display_lock);
@@ -1322,6 +1371,12 @@ void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
     out->rec_connected    = (InterlockedCompareExchange(&s->rec_up, 0, 0) != 0);
     out->webdav_connected = (InterlockedCompareExchange(&s->webdav_up, 0, 0) != 0);
     out->scard_connected  = (InterlockedCompareExchange(&s->scard_up, 0, 0) != 0);
+    out->srv_chan_known   = (InterlockedCompareExchange(&s->srv_chan_known, 0, 0) != 0);
+    out->srv_chan_mask    = (uint32_t)InterlockedCompareExchange(&s->srv_chan_mask, 0, 0);
+    out->video_dec_mask   = s->video_dec_mask;
+    out->video_dropped    = (uint32_t)InterlockedCompareExchange(&s->video_dropped, 0, 0);
+    out->video_verdict    = (int)InterlockedCompareExchange(&s->video_verdict, 0, 0);
+    out->video_pref_first = (uint8_t)InterlockedCompareExchange(&s->video_pref_first, 0, 0);
     out->webdav_reqs      = (uint32_t)InterlockedCompareExchange(&s->webdav_reqs, 0, 0);
     out->scard_readers    = (uint32_t)InterlockedCompareExchange(&s->scard_readers, 0, 0);
     out->usb_slot_count   = (uint32_t)InterlockedCompareExchange(&s->usb_slot_count, 0, 0);

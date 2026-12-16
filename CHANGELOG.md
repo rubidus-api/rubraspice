@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [Unreleased]
+
+### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [0.2.3] - 2026-12-16
+
+### Fixed
+
+- **Viewer freeze / no picture**: The picture could stay at "Connected" from the start, or stop updating later, while sound, clicks and the session kept working and nothing was logged (D3D11 and GDI alike). The frame-ready notice was re-armed only by a successful paint, so one skipped paint (for example while the guest surface was being recreated on a resolution change, or with an extra monitor window closed) stopped all later repaints. The UI now re-arms it as soon as it receives the notice.
+- **vdagent reconnect**: Main-channel message numbers for `NAME`, `UUID` and `AGENT_CONNECTED_TOKENS` were off by two (115/116/117 instead of upstream 113/114/115), so when the guest agent restarted (guest logon/logoff, session switch, agent update) its reconnect notice was misread and clipboard, file transfer and resolution sync stayed off until reconnecting. Numbers now match spice-protocol, pinned by a test.
+
+### Changed
+
+- **Viewer screenshot**: `screenshots/viewer-toolbar.png` re-captured on Windows 11 with the 11-control toolbar.
+- **Missing sound / shared-folder devices are named**: RubraSpice no longer links Playback, Record or WebDAV when the server's channel list lacks them; it logs "The VM has no SPICE sound device" (or sound input / webdav port) instead of a bare `server closed connection` EOF, and the **?** checklist says the same.
+- **Guest Setup window reorganized**: a topic list (Overview, Downloads, Windows guest, Linux guest, Shared folder, Sound, Video streaming, Host, Messages & Log) with clickable, copyable links, including direct download links for virtio-win, SPICE guest tools, vdagent, QXL, spice-webdavd and UsbDk. Manual chapter 5 gains the same downloads, Windows and Linux guest setup, and codec negotiation.
+
+### Added
+
+- **Guest and Host Setup chapter and help**: the **?** window and a new manual chapter now cover the host side: adding a SPICE sound device (`ich9-intel-hda` + `hda-duplex` at a fixed PCI address) and the `org.spice-space.webdav.0` port on TrueNAS SCALE 25.10 (`command_line_args`) or plain libvirt, how to undo it, and what each log line means.
+- **H.264 / VP8 / VP9 / HEVC video streams**: RubraSpice now announces every stream codec this PC can decode (Media Foundation decoders found at connect, MJPEG always) and asks the server for H.264 > VP9 > VP8 > HEVC > MJPEG. Before, it announced none, so servers sent MJPEG only. Decoders run in low-latency mode; a codec that keeps failing is dropped and the next one asked for. Verified on Windows 11 with real H.264, VP8, VP9 and HEVC frames.
+- **Video log and server GStreamer check**: `[Video]` log lines show this PC's decoders, the preference sent, each stream's codec and size, the decoder used, and whether the server has GStreamer encoders (a non-MJPEG stream) or likely not (MJPEG although H.264 was preferred). Session Info and the Guest Setup status show the same.
+
 ## [0.2.2] - 2026-12-16
 
 ### Added

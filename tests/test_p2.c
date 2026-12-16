@@ -610,6 +610,21 @@ static int test_stream_v2_create_clip_and_crop(void) {
         &st, RS_SPICE_MSG_DISPLAY_STREAM_DATA,
         (proven_mem_view_t){ .ptr = sdata, .size = sizeof(sdata) }) == PROVEN_OK);
     P2_ASSERT(st.stats.stream_frames == 1u);
+    /* Stream bookkeeping feeds the "[Video]" log and Session Info. */
+    P2_ASSERT(st.stats.streams_created == 1u);
+    P2_ASSERT(st.stats.last_stream_codec == RS_SPICE_VIDEO_CODEC_H264);
+    P2_ASSERT(st.stats.last_stream_w == 4u && st.stats.last_stream_h == 4u);
+    P2_ASSERT(st.stats.stream_frames_by_codec[RS_SPICE_VIDEO_CODEC_H264] == 1u);
+    P2_ASSERT(st.stats.stream_errors_by_codec[RS_SPICE_VIDEO_CODEC_H264] == 0u);
+    /* A frame the decoder rejects (empty payload) counts as a codec error. */
+    uint8_t sbad[12] = { 0 };
+    rs_put_u32_le(sbad + 0, 7u);
+    rs_put_u32_le(sbad + 8, 0u);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_STREAM_DATA,
+        (proven_mem_view_t){ .ptr = sbad, .size = sizeof(sbad) }) == PROVEN_OK);
+    P2_ASSERT(st.stats.stream_errors_by_codec[RS_SPICE_VIDEO_CODEC_H264] == 1u);
+    P2_ASSERT(st.stats.stream_frames_by_codec[RS_SPICE_VIDEO_CODEC_H264] == 1u);
 
     const rs_surface_t *prim = rs_display_primary(&st);
     P2_ASSERT(prim != nullptr);

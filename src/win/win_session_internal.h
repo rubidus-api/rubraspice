@@ -18,6 +18,7 @@
 #include "rs_spice_conn.h"
 #include "rs_usbredir.h"
 #include "rs_vdagent.h"
+#include "rs_video.h"
 
 enum {
     RS_WIN_INP_Q_CAP      = 256u,
@@ -175,6 +176,12 @@ struct rs_win_session {
     volatile LONG          cur_up;
     volatile LONG          inp_up;
     volatile LONG          pb_up;
+    volatile LONG          srv_chan_known;  /* 1 once CHANNELS_LIST arrived */
+    uint32_t               video_dec_mask;   /* MF decoders found at connect (RS_VIDEO_BIT) */
+    volatile LONG          video_dropped;    /* codecs given up after decode failures */
+    volatile LONG          video_verdict;    /* rs_video_verdict_t from the first stream */
+    volatile LONG          video_pref_first; /* codec put first in the last preference, 0 = none sent */
+    volatile LONG          srv_chan_mask;   /* rs_spice_channel_type_mask() of it */
     volatile LONG          rec_up;
     volatile LONG          webdav_up;
     volatile LONG          scard_up;

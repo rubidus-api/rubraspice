@@ -11,7 +11,7 @@ enum { SLIT__WF_UNICODE_GLYPHS = 1, SLIT__WF_UNOWNED = 2, SLIT__WF_COMPACT = 4, 
        SLIT__WF_DOCKED_EDIT = 1024 };
 
 #define SLIT__WIN_FLAGS_MASK  0x7FFu
-#define SLIT__BOX_FLAGS_MASK  0x7FFu
+#define SLIT__BOX_FLAGS_MASK  0xFFFu
 #define SLIT__MAX_FONT_DIP    256
 #define SLIT__MAX_DIM_DIP     16384
 #define SLIT__MAX_BOXES       65536
@@ -49,6 +49,10 @@ void *slit__win_arena_bind(slit__arena *a, size_t win_sz, const slit__win_arena_
 int slit__box_validate(int behaviour, int form, int style, unsigned flags,
                        int min_v, int max_v, int has_choices, int has_buf,
                        int cap, int width);
+
+/* Commits an active EDIT box if a rebuild removed it from p->box[]. Returns 1 if e is populated. */
+int slit__edit_commit_if_gone(const slit__panel *p, const slit__box *was, int was_open,
+                              const slit__port *port, slit__event *e);
 
 /* Reference-counted window lifetime (prevents CreateWindowExW double-free and callback UAF). */
 void slit__life_init(slit__life *l);

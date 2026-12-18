@@ -44,6 +44,8 @@ enum {
     ID_CONN_BTN_DEL          = 2013,
     ID_CONN_BTN_SETTINGS     = 2014,
     ID_CONN_BTN_LOG          = 2015,
+    ID_CONN_BTN_WG_IMPORT    = 2016,
+    ID_CONN_BTN_WG_REMOVE    = 2017,
 
     ID_TB_PIN                = 3001,
     ID_TB_FIT                = 3002,
@@ -91,6 +93,8 @@ struct rs_win_app {
     wchar_t              edit_port[16];
     wchar_t              edit_ca[RS_PROFILE_CA_CAP];
     bool                 edit_tls;
+    char                 edit_wg[RS_PROFILE_WG_CAP];   /* sealed WireGuard .conf, Base64; empty: none */
+    wchar_t              edit_wg_summary[200];
 
     slit_gui_win        *conn_win;
     rs_viewer_win_t     *viewer;

@@ -18,6 +18,11 @@
 #include "test_sasl.h"
 #include "test_security.h"
 #include "test_usbredir.h"
+#include "test_tunnel.h"
+#include "test_utcp.h"
+#include "test_wg.h"
+#include "test_wg_live.h"
+#include "test_wg_conf.h"
 #include "test_webdav_scard.h"
 
 #include <limits.h>
@@ -276,6 +281,9 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--live-p1") == 0) {
         return test_p1_run_live();
     }
+    if (argc > 1 && strcmp(argv[1], "--live-wg") == 0) {
+        return test_wg_run_live(argc, argv);
+    }
     if (argc > 1 && strcmp(argv[1], "--live-p2") == 0) {
         return test_p2_run_live();
     }
@@ -291,6 +299,10 @@ int main(int argc, char **argv) {
     if (test_main_msg_numbers() != 0) return 1;
     if (test_channel_offered() != 0) return 1;
     if (test_video_negotiation() != 0) return 1;
+    if (test_utcp_run_all() != 0) return 1;
+    if (test_tunnel_run_all() != 0) return 1;
+    if (test_wg_conf_run_all() != 0) return 1;
+    if (test_wg_run_all() != 0) return 1;
     if (test_surface_validate() != 0) return 1;
     if (test_codec_backend_selection() != 0) return 1;
     if (test_proven_crypto_smoke() != 0) return 1;
@@ -304,6 +316,6 @@ int main(int argc, char **argv) {
     if (test_usbredir_run_all() != 0) return 1;
     if (test_sasl_run_all() != 0) return 1;
     if (test_security_run_all() != 0) return 1;
-    printf("rubraspice test_core: all 11 test groups passed\n");
+    printf("rubraspice test_core: all test groups passed\n");
     return 0;
 }

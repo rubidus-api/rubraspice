@@ -25,6 +25,21 @@ ca_path=C:\certs\spice-ca.pem
 - **Plaintext Opt-In**: Plaintext TCP is only attempted when **Verify TLS** is explicitly unchecked in the profile.
 - **Bounds Before Allocation**: All RedLink replies, SPICE messages (`max_msg_bytes`), surface dimensions (`rs_surface_validate` with `PROVEN_CKD_*` checked arithmetic), and cursor dimensions (`1..256`) are validated before heap allocation or surface copy.
 
+## WireGuard Tunnel
+
+A profile can reach its SPICE server through RubraSpice's own WireGuard client, for example the VMs behind a home router's WireGuard. Only that profile's SPICE connections go through the tunnel: RubraSpice installs no network adapter or route, opens no listening port and needs no administrator rights, and other programs on the PC cannot use the tunnel.
+
+1. Ask the router (or other WireGuard server) for a client configuration: a `.conf` file in the usual `wg-quick` format, with one `[Peer]`.
+2. In **Connections**, select or create the profile, click **Import .conf...** on the **Tunnel** row and pick the file. The row then shows the peer, the tunnel address and whether a preshared key is set; keys are never shown.
+3. Set **Host** to the SPICE server's IPv4 address inside the tunnel (it must be covered by the `.conf`'s `AllowedIPs`; names are not resolved through the tunnel yet), then **Save Profile**.
+4. **Connect**: RubraSpice first completes the WireGuard handshake (up to 15 s), then opens the SPICE channels through it. **Verify TLS** still applies inside the tunnel.
+
+- **Storage**: the `.conf` is stored only sealed with Windows DPAPI for the current Windows user (`wg_conf_sealed=` in `rubraspice.ini`). Another Windows user, or another PC, cannot use it: import the `.conf` again there. Keys that configure a host (`PostUp`, `ListenPort`, `Table`, ...) are dropped and never run; IPv6 entries are skipped.
+- **No direct fallback**: if the `.conf` cannot be unsealed, **Host** is not inside `AllowedIPs`, or the handshake gets no answer, the profile does not connect at all.
+- **Keepalive**: while connected, RubraSpice sends a small keepalive every 25 s (or every `PersistentKeepalive` seconds if the `.conf` sets it), so the server can still reach it through NAT after a quiet spell.
+- **Security**: the router is authenticated by its public key from the `.conf` (WireGuard's Noise handshake); someone in between can block the connection but not read or change it. **Remove tunnel** (then **Save Profile**) deletes the sealed settings.
+- **Log and Session Info**: `[Tunnel]` lines record the handshake (round trip), session renewals every two minutes, and failures; the Session Info **Tunnel** line shows the tunnel address, handshakes, packets and dropped packets. Neither shows keys or the endpoint.
+
 ## Current Scope and Limitations
 
 - **Authentication**: Supports RedLink v2.2 with SPICE ticket password (`RSA-OAEP-SHA1`) and `AUTH_SASL` (dynamic `secur32.dll` Windows SSPI Kerberos `GSSAPI` for `spice/<host>` SPN with RFC 4752 security-layer wrap and RFC 4422 SSF transport framing, plus RFC 4616 `PLAIN` over verified TLS).

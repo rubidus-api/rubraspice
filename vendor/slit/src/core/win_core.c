@@ -84,9 +84,9 @@ void *slit__win_arena_bind(slit__arena *a, size_t win_sz, const slit__win_arena_
 int slit__box_validate(int behaviour, int form, int style, unsigned flags,
                        int min_v, int max_v, int has_choices, int has_buf,
                        int cap, int width) {
-    if (behaviour < SLIT__B_NONE || behaviour > SLIT__B_EDIT) return -1;
+    if (behaviour < SLIT__B_NONE || behaviour > SLIT__B_CAPTURE) return -1;
     int base_style = style & ~SLIT__S_BOLD;
-    if (base_style < SLIT__S_NORMAL || base_style > SLIT__S_KEY) return -1;
+    if (base_style < SLIT__S_NORMAL || base_style > SLIT__S_WARN) return -1;
     if (flags & ~SLIT__BOX_FLAGS_MASK) return -1;
     unsigned al = flags & (SLIT__BF_ALIGN_LEFT | SLIT__BF_ALIGN_CENTER | SLIT__BF_ALIGN_RIGHT);
     if (al && (al & (al - 1u))) return -1;
@@ -97,6 +97,23 @@ int slit__box_validate(int behaviour, int form, int style, unsigned flags,
     if (behaviour == SLIT__B_RANGE && min_v > max_v) return -1;
     if (behaviour == SLIT__B_EDIT && (cap < 0 || (cap > 0 && !has_buf))) return -1;
     if (width < 0) return -1;
+    return 0;
+}
+
+int slit__edit_commit_if_gone(const slit__panel *p, const slit__box *was, int was_open,
+                              const slit__port *port, slit__event *e) {
+    if (!e) return 0;
+    *e = (slit__event){ 0, 0, 0, 0, 0 };
+    if (!was_open || !p || !was) return 0;
+    for (int i = 0; i < p->n; i++) {
+        if (p->box[i].behaviour == SLIT__B_EDIT && p->box[i].id == was->id && p->box[i].index == was->index)
+            return 0;
+    }
+    if (was->buf && was->cap > 0 && port && port->edit_text) {
+        port->edit_text(port->ctx, was->buf, was->cap);
+        *e = (slit__event){ SLIT__B_EDIT, was->id, was->index, 0, was->buf };
+        return 1;
+    }
     return 0;
 }
 

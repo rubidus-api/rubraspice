@@ -25,6 +25,21 @@ ca_path=C:\certs\spice-ca.pem
 - **명시적 평문 허용**: 프로필에서 **Verify TLS** 체크를 직접 끈 경우에만 평문 TCP 접속을 허용합니다.
 - **할당 전 경계 검증**: 모든 RedLink 응답, SPICE 메시지 크기(`max_msg_bytes`), 서피스 크기·스트라이드(`rs_surface_validate`의 `PROVEN_CKD_*` 오버플로 검사), 커서 크기(`1..256`)를 힙 할당 및 복사 이전에 검사합니다.
 
+## WireGuard 터널
+
+프로필은 RubraSpice에 내장된 WireGuard 클라이언트를 거쳐 SPICE 서버에 접속할 수 있습니다. 예를 들어 집 공유기의 WireGuard 뒤에 있는 VM에 접속할 때 씁니다. 터널로 나가는 것은 그 프로필의 SPICE 연결뿐입니다. RubraSpice는 네트워크 어댑터나 경로를 설치하지 않고, 수신 포트를 열지 않으며, 관리자 권한이 필요 없습니다. PC의 다른 프로그램은 이 터널을 쓸 수 없습니다.
+
+1. 공유기(또는 다른 WireGuard 서버)에서 클라이언트 설정을 받습니다. 흔히 쓰는 `wg-quick` 형식의 `.conf` 파일이며, `[Peer]`가 하나여야 합니다.
+2. **Connections**에서 프로필을 고르거나 새로 만들고, **Tunnel** 줄의 **Import .conf...**를 눌러 파일을 고릅니다. 그러면 그 줄에 피어, 터널 주소, 사전 공유 키 설정 여부가 표시됩니다. 키는 표시되지 않습니다.
+3. **Host**에 터널 안쪽 SPICE 서버의 IPv4 주소를 넣고 **Save Profile**을 누릅니다. 이 주소는 `.conf`의 `AllowedIPs` 안에 있어야 합니다. 터널을 통한 이름 조회는 아직 지원하지 않습니다.
+4. **Connect**를 누르면 먼저 WireGuard 핸드셰이크를 마치고(최대 15초), 그 위로 SPICE 채널을 엽니다. 터널 안에서도 **Verify TLS**는 그대로 적용됩니다.
+
+- **저장**: `.conf`는 현재 Windows 사용자용으로 DPAPI 봉인된 형태로만 `rubraspice.ini`에 저장됩니다(`wg_conf_sealed=`). 다른 Windows 사용자나 다른 PC에서는 풀 수 없으므로, 거기서는 `.conf`를 다시 가져오세요. 호스트를 설정하는 키(`PostUp`, `ListenPort`, `Table` 등)는 버리고 실행하지 않습니다. IPv6 항목은 건너뜁니다.
+- **직접 연결로 넘어가지 않음**: `.conf`를 풀 수 없거나, **Host**가 `AllowedIPs` 밖이거나, 핸드셰이크에 응답이 없으면 프로필은 아예 접속하지 않습니다.
+- **Keepalive**: 접속해 있는 동안 25초마다(`.conf`에 `PersistentKeepalive`가 있으면 그 간격으로) 작은 keepalive를 보내므로, 한동안 조용했어도 NAT 너머의 서버가 계속 화면을 보낼 수 있습니다.
+- **보안**: 공유기는 `.conf`에 있는 공개 키로 인증됩니다(WireGuard의 Noise 핸드셰이크). 중간에 있는 사람은 연결을 막을 수는 있어도 내용을 읽거나 바꿀 수는 없습니다. **Remove tunnel**을 누르고 **Save Profile**을 누르면 봉인된 설정이 지워집니다.
+- **로그와 Session Info**: `[Tunnel]` 줄에 핸드셰이크(왕복 시간), 2분마다의 세션 갱신, 실패가 기록됩니다. Session Info의 **Tunnel** 줄은 터널 주소, 핸드셰이크 수, 패킷 수, 버린 패킷 수를 보여 줍니다. 어느 쪽에도 키나 엔드포인트는 나오지 않습니다.
+
 ## 현재 지원 범위 및 제한사항
 
 - **인증**: RedLink v2.2의 SPICE 티켓 비밀번호(`RSA-OAEP-SHA1`)와 `AUTH_SASL`(동적 `secur32.dll` Windows SSPI Kerberos `GSSAPI` — `spice/<host>` SPN·RFC 4752 보안 계층·RFC 4422 SSF 프레이밍, 그리고 검증 TLS 위 RFC 4616 `PLAIN`)을 지원합니다.

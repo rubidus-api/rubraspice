@@ -8,13 +8,22 @@ This project follows Keep a Changelog.
 
 ### Added
 
+- **Built-in WireGuard tunnel (per profile)**: **Import .conf...** in the Connections window attaches a WireGuard client `.conf` to a profile; RubraSpice then reaches that SPICE server through its own WireGuard connection, without a network adapter, routes or admin rights, and without opening the LAN to other programs. The `.conf` is sealed with Windows DPAPI for the current user; keys are never logged. The profile's Host must be an IPv4 address inside the `.conf`'s `AllowedIPs`; a tunnelled profile never falls back to a direct connection. Session Info shows a `Tunnel:` line (address, handshakes, round trip, drops). Checked against WireGuard for Windows and a router's WireGuard.
+
 ### Changed
+
+- **Compact Connections and Global Settings layout**: the Connections buttons sit side by side and **Port** / **Browse...** follow their fields directly (no tab-stop gaps). **Global Settings** is rebuilt on `slit_gui_lib` like the Connections window, grouped under headings with each label and its choice on one line, and stays inside the screen.
+- **`slit_gui_lib` re-vendored**: `v0.0.12` (`09542ea`), from `v0.0.10`.
+- **`proven_c_lib` re-vendored**: `v0.139.0` (`998fd19a`), from `v0.137.0`: adds BLAKE2s, HMAC/HKDF-BLAKE2s and XChaCha20-Poly1305 (for the WireGuard tunnel) and the new `fs/` library that `io/` now uses.
+- **Connections screenshot**: `screenshots/connections-panel.png` re-captured with the compact layout and the **Tunnel** row.
 
 ### Deprecated
 
 ### Removed
 
 ### Fixed
+
+- **Esc deleted the selected profile**: in the Connections window, `Esc` pressed the **Delete** button (it was marked as the cancel button), removing the profile without a question. **Delete** is no longer bound to `Esc` and now asks before deleting.
 
 ### Security
 

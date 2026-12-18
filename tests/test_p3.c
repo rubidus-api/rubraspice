@@ -699,6 +699,13 @@ static void p3_live_sess_close(p3_live_sess_t *s) {
     rs_spice_channel_close(&s->main_ch);
 }
 
+/* Non-null: the live soak connects every channel through this tunnel (--live-wg ... spice). */
+static rs_tunnel_t *p3_live_tunnel;
+
+void test_p3_live_set_tunnel(rs_tunnel_t *t) {
+    p3_live_tunnel = t;
+}
+
 static int p3_live_sess_connect(
     proven_allocator_t alloc,
     const char *host,
@@ -720,6 +727,7 @@ static int p3_live_sess_connect(
         .timeout_ms = 5000u,
         .use_tls = false,
         .allow_insecure_plaintext = true,
+        .tunnel = p3_live_tunnel,
     };
 
     rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;

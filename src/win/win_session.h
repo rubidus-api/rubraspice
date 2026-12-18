@@ -165,6 +165,7 @@ typedef struct {
     uint8_t                preferred_compression;
 
     rs_win_xfer_info_t     xfer;
+    char                   tunnel[224];   /* "none (direct)" or the WireGuard state; no key, no endpoint */
 } rs_win_session_info_t;
 
 typedef struct rs_win_session rs_win_session_t;

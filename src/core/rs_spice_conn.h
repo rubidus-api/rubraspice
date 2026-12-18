@@ -7,6 +7,7 @@
 #include "proven_net.h"
 
 #include "rs_sasl.h"
+#include "rs_tunnel.h"
 #include "rs_spice_proto.h"
 
 #include <stdatomic.h>
@@ -88,11 +89,13 @@ typedef struct {
     rs_spice_auth_mode_t       auth_mode;
     bool                       allow_insecure_sasl_plain;
     const rs_sasl_provider_t  *sasl_provider;
+    rs_tunnel_t               *tunnel;                  /* non-null: connect through it; host must be an IPv4 literal */
 } rs_spice_connect_options_t;
 
 typedef struct {
     proven_net_conn_t    tcp;
     proven_transport_t   transport;
+    proven_transport_t   tunnel_conn;   /* the plain tunnel connection under `transport`, for shutdown_io */
     proven_cert_store_t *tls_store;
     proven_tls_config_t *tls_config;
     bool                 owns_transport;

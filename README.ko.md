@@ -33,7 +33,7 @@
 - **코어 (`src/core/`)**: 이식 가능한 C23 SPICE 프로토콜, RedLink/RSA-OAEP-SHA1/TLS 전송·대역폭 계측(`rs_spice_conn`), SASL/RFC 4422 SSF 엔진(`rs_sasl`), Display 상태·픽스맵 캐시(`rs_display`), Inputs·뷰포트 스케일링(`rs_inputs`), Cursor 상태(`rs_cursor`), Audio/WebDAV/Smartcard/USBRedir 코덱(`rs_audio`, `rs_webdav`, `rs_smartcard`, `rs_usbredir`), INI 프로필·전역 설정(`rs_profiles`, `rs_settings`), `vdagent` 프레이밍(`rs_vdagent`) — Linux ASan/UBSan 및 Windows 11 x64 네이티브 11개 시험군 검증.
 - **소프트웨어 디코더 (`src/codec/`)**: 클린룸 BITMAP/LZ/GLZ/QUIC 디코더 및 코덱 라우팅(`rs_codec.h`).
 - **Windows 프론트엔드 (`src/win/`)**: Direct3D 11 / DXGI 출력(`win_d3d11.c`), Per-Monitor v2 DPI 뷰어·멀티모니터 창(`win_viewer_sub.c`), SSPI Kerberos/SASL 공급자(`win_sasl.c`), WIC/MF/D3D11 디코더(`win_codec.c`), WASAPI + MF Opus 오디오(`win_audio.c`), WebDAV 재일 서버(`win_webdav.c`), PC/SC 스마트카드(`win_smartcard.c`), 동적 `UsbDkHelper.dll` USB 리디렉션(`win_usbdk.c`, `win_usb_dlg.c`), 워커 엔진(`win_session.c`), **Res.** / **Settings** / **Info** / **Messages & Log** 창, 컴팩트 SlitGUI 인터페이스(`win_ui.c`).
-- **기반 라이브러리 (`vendor/proven/`, `vendor/slit/`)**: `proven_c_lib` `v0.137.0` (`854be2fb`) 및 `slit_gui_lib` `v0.0.10` (`7f08620`).
+- **기반 라이브러리 (`vendor/proven/`, `vendor/slit/`)**: `proven_c_lib` `v0.139.0` (`998fd19a`) 및 `slit_gui_lib` `v0.0.12` (`09542ea`).
 
 ## 빌드 및 테스트
 

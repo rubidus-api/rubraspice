@@ -96,7 +96,7 @@ static int test_rsa_oaep_kat_and_bounds(void) {
     return 0;
 }
 
-static size_t build_link_reply(
+size_t build_link_reply(
     uint8_t *out,
     size_t cap,
     uint32_t err_code,

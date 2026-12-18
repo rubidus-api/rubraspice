@@ -21,8 +21,11 @@ RubraSpice는 `proven_c_lib`, `slit_gui_lib`, 직접적인 Win32/WinAPI만을 �
    - **Port**: SPICE TCP/TLS 포트 (`1..65535`, 기본 `5900`).
    - **CA PEM**: **Verify TLS** 사용 시 검증할 CA PEM 인증서 파일 경로(선택).
    - **Verify TLS**: 기본 선택 상태입니다. 암묵적 평문 접속을 거부하므로 신뢰된 내부망 평문 서버에 접속할 때만 직접 체크를 해제하세요.
+   - **Tunnel**: 선택 사항입니다. **Import .conf...**를 누르면 이 프로필이 RubraSpice 내장 WireGuard 클라이언트를 거쳐 접속합니다(프로필과 보안, WireGuard 터널 참고).
 2. **Save Profile**을 누르면 실행 파일 옆의 `rubraspice.ini`에 저장됩니다. 비밀번호는 디스크에 절대 저장되지 않습니다.
 3. **Connect**를 눌러 자격 증명 및 SASL 인증 대화상자를 엽니다.
+
+**Delete**는 선택한 프로필을 지우기 전에 확인을 받습니다. **Settings**는 **Global Settings** 창(새 프로필 기본값, 화면, 클립보드·파일, 공유 폴더, 장치, 로그)을 엽니다. 두 창 모두 입력 중인 칸 밖을 클릭하면 먼저 입력이 확정되므로, 입력한 뒤에는 버튼을 한 번 더 누르십시오. `Esc`는 입력을 취소하고, 한 번 더 누르면 창을 닫습니다.
 
 ## 자격 증명 및 SASL 인증
 

@@ -23,6 +23,16 @@ static bool rs_has_bad_host_char(const char *s) {
     return false;
 }
 
+static bool rs_is_base64_text(const char *s) {
+    for (size_t i = 0; s[i] != '\0'; ++i) {
+        char ch = s[i];
+        bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+                  ch == '+' || ch == '/' || ch == '=';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 static bool rs_has_ctrl_char(const char *s) {
     for (size_t i = 0; s[i] != '\0'; ++i) {
         unsigned char ch = (unsigned char)s[i];
@@ -58,6 +68,10 @@ proven_err_t rs_profile_validate(const rs_profile_t *p) {
     }
     if (clen >= sizeof(p->ca_path) || rs_has_ctrl_char(p->ca_path) ||
         (clen > 0u && (p->ca_path[0] == ' ' || p->ca_path[clen - 1u] == ' '))) {
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    if (strnlen(p->wg_conf_sealed, sizeof(p->wg_conf_sealed)) >= sizeof(p->wg_conf_sealed) ||
+        !rs_is_base64_text(p->wg_conf_sealed)) {
         return PROVEN_ERR_INVALID_ARG;
     }
     return PROVEN_OK;
@@ -160,7 +174,10 @@ proven_err_t rs_profiles_format(
             !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "host=", p->host, "\n")) ||
             !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "port=", port_buf, "\n")) ||
             !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "tls=", p->use_tls ? "1" : "0", "\n")) ||
-            !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "ca_path=", p->ca_path, "\n\n"))) {
+            !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "ca_path=", p->ca_path, "\n")) ||
+            (p->wg_conf_sealed[0] != '\0' &&
+             !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "wg_conf_sealed=", p->wg_conf_sealed, "\n"))) ||
+            !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\n")))) {
             proven_u8str_destroy(alloc, &s);
             return err;
         }

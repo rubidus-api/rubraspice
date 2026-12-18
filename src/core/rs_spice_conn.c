@@ -19,6 +19,7 @@ void rs_spice_channel_reset_fields(rs_spice_channel_t *ch, bool init_atomics) {
     if (ch == nullptr) return;
     ch->tcp = (proven_net_conn_t){ 0 };
     ch->transport = (proven_transport_t){ 0 };
+    ch->tunnel_conn = (proven_transport_t){ 0 };
     ch->tls_store = nullptr;
     ch->tls_config = nullptr;
     ch->owns_transport = false;
@@ -573,7 +574,12 @@ void rs_spice_channel_get_stats(
 }
 
 void rs_spice_channel_shutdown_io(const rs_spice_channel_t *ch) {
-    if (ch == nullptr || !proven_net_conn_is_open(&ch->tcp)) return;
+    if (ch == nullptr) return;
+    if (proven_transport_is_valid(ch->tunnel_conn)) {
+        (void)proven_transport_shutdown(ch->tunnel_conn);   /* wakes blocked reads and writes */
+        return;
+    }
+    if (!proven_net_conn_is_open(&ch->tcp)) return;
 #ifdef _WIN32
     SOCKET sock = (SOCKET)ch->tcp.internal.handle;
     if (sock != INVALID_SOCKET) {

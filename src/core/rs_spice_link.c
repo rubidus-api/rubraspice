@@ -470,6 +470,16 @@ proven_err_t rs_spice_channel_handshake_transport(
     return rs_spice_channel_handshake_internal(t, opts, until, out, out_link_err);
 }
 
+/* Closes the plain connection before TLS owns it: the tunnel's, or the socket. */
+static void rs_close_plain(rs_spice_channel_t *ch) {
+    if (proven_transport_is_valid(ch->tunnel_conn)) {
+        (void)proven_transport_close(ch->tunnel_conn);
+        ch->tunnel_conn = (proven_transport_t){ 0 };
+    } else {
+        (void)proven_net_close(&ch->tcp);
+    }
+}
+
 proven_err_t rs_spice_channel_connect(
     proven_allocator_t alloc,
     const rs_spice_connect_options_t *opts,
@@ -516,50 +526,68 @@ proven_err_t rs_spice_channel_connect(
 
     uint32_t timeout_ms = opts->timeout_ms > 0 ? opts->timeout_ms : 5000u;
 
-    proven_net_addr_t addrs[8];
-    proven_size_t addr_count = 0;
-    proven_err_t err = proven_net_resolve(opts->host, opts->port, addrs, 8u, &addr_count);
-    if (!proven_is_ok(err)) {
-        rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, err, RS_SPICE_LINK_ERR_ERROR);
-        return err;
-    }
-    if (addr_count == 0) {
-        rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, PROVEN_ERR_NOT_FOUND, RS_SPICE_LINK_ERR_ERROR);
-        return PROVEN_ERR_NOT_FOUND;
-    }
-    if (diag != nullptr) {
-        diag->resolved_addrs = addr_count;
-    }
-
+    proven_transport_t transport = { 0 };
     proven_net_deadline_t until = proven_net_deadline_in(timeout_ms);
-    proven_err_t conn_err = PROVEN_ERR_REFUSED;
-    bool connected = false;
-    for (proven_size_t i = 0; i < addr_count; ++i) {
-        uint32_t per_ms = (addr_count > 1u) ? (timeout_ms / (uint32_t)addr_count) : timeout_ms;
-        if (per_ms < 1000u && timeout_ms >= 1000u) per_ms = 1000u;
-        if (per_ms > timeout_ms || per_ms == 0u) per_ms = timeout_ms;
-        proven_net_deadline_t addr_dl = proven_net_deadline_in(per_ms);
-        if (addr_dl > until) addr_dl = until;
-        conn_err = proven_net_connect(addrs[i], addr_dl, &out->tcp);
-        if (proven_is_ok(conn_err)) {
-            connected = true;
-            break;
+    proven_err_t err = PROVEN_OK;
+    if (opts->tunnel != nullptr) {
+        uint32_t ip = 0;
+        err = rs_tunnel_parse_ipv4(opts->host, &ip);
+        if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, err, RS_SPICE_LINK_ERR_ERROR);
+            return err;
         }
-    }
-    if (!connected) {
-        rs_diag_fail(diag, RS_SPICE_STAGE_TCP_CONNECT, conn_err, RS_SPICE_LINK_ERR_ERROR);
-        return conn_err;
-    }
+        if (diag != nullptr) diag->resolved_addrs = 1u;
+        err = rs_tunnel_dial(opts->tunnel, ip, opts->port, until, &out->tunnel_conn);
+        if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_TCP_CONNECT, err, RS_SPICE_LINK_ERR_ERROR);
+            return err;
+        }
+        transport = out->tunnel_conn;
+    } else {
+        proven_net_addr_t addrs[8];
+        proven_size_t addr_count = 0;
+        err = proven_net_resolve(opts->host, opts->port, addrs, 8u, &addr_count);
+        if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, err, RS_SPICE_LINK_ERR_ERROR);
+            return err;
+        }
+        if (addr_count == 0) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, PROVEN_ERR_NOT_FOUND, RS_SPICE_LINK_ERR_ERROR);
+            return PROVEN_ERR_NOT_FOUND;
+        }
+        if (diag != nullptr) {
+            diag->resolved_addrs = addr_count;
+        }
 
-    (void)proven_net_conn_set_nodelay(&out->tcp, true);
-    proven_transport_t transport = proven_net_conn_transport(&out->tcp);
+        proven_err_t conn_err = PROVEN_ERR_REFUSED;
+        bool connected = false;
+        for (proven_size_t i = 0; i < addr_count; ++i) {
+            uint32_t per_ms = (addr_count > 1u) ? (timeout_ms / (uint32_t)addr_count) : timeout_ms;
+            if (per_ms < 1000u && timeout_ms >= 1000u) per_ms = 1000u;
+            if (per_ms > timeout_ms || per_ms == 0u) per_ms = timeout_ms;
+            proven_net_deadline_t addr_dl = proven_net_deadline_in(per_ms);
+            if (addr_dl > until) addr_dl = until;
+            conn_err = proven_net_connect(addrs[i], addr_dl, &out->tcp);
+            if (proven_is_ok(conn_err)) {
+                connected = true;
+                break;
+            }
+        }
+        if (!connected) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_TCP_CONNECT, conn_err, RS_SPICE_LINK_ERR_ERROR);
+            return conn_err;
+        }
+
+        (void)proven_net_conn_set_nodelay(&out->tcp, true);
+        transport = proven_net_conn_transport(&out->tcp);
+    }
 
     proven_cert_store_t *store = nullptr;
     proven_tls_config_t *tls_cfg = nullptr;
     if (opts->use_tls) {
         err = proven_cert_store_create(alloc, &store);
         if (!proven_is_ok(err)) {
-            (void)proven_net_close(&out->tcp);
+            rs_close_plain(out);
             rs_diag_fail(diag, RS_SPICE_STAGE_TLS_STORE, err, RS_SPICE_LINK_ERR_ERROR);
             return err;
         }
@@ -572,7 +600,7 @@ proven_err_t rs_spice_channel_connect(
         if (!proven_is_ok(err) || added == 0) {
             proven_err_t store_err = proven_is_ok(err) ? PROVEN_ERR_UNTRUSTED : err;
             proven_cert_store_destroy(store);
-            (void)proven_net_close(&out->tcp);
+            rs_close_plain(out);
             rs_diag_fail(diag, RS_SPICE_STAGE_TLS_STORE, store_err, RS_SPICE_LINK_ERR_ERROR);
             return store_err;
         }
@@ -587,7 +615,7 @@ proven_err_t rs_spice_channel_connect(
         err = proven_tls_config_create(&tls_opts, &tls_cfg);
         if (!proven_is_ok(err)) {
             proven_cert_store_destroy(store);
-            (void)proven_net_close(&out->tcp);
+            rs_close_plain(out);
             rs_diag_fail(diag, RS_SPICE_STAGE_TLS_CONFIG, err, RS_SPICE_LINK_ERR_ERROR);
             return err;
         }
@@ -598,7 +626,7 @@ proven_err_t rs_spice_channel_connect(
         if (!proven_is_ok(err)) {
             proven_tls_config_destroy(tls_cfg);
             proven_cert_store_destroy(store);
-            (void)proven_net_close(&out->tcp);
+            rs_close_plain(out);
             rs_diag_fail(diag, RS_SPICE_STAGE_TLS_HANDSHAKE, err, RS_SPICE_LINK_ERR_ERROR);
             return err;
         }

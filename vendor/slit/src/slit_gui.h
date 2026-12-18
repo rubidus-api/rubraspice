@@ -18,14 +18,15 @@ typedef enum { SLIT_GUI_OK, SLIT_GUI_E_ARG, SLIT_GUI_E_THREAD, SLIT_GUI_E_STATE,
 
 /* What a box does. NONE is text: a label, a heading, a note. */
 typedef enum { SLIT_GUI_B_NONE, SLIT_GUI_B_PRESS, SLIT_GUI_B_TOGGLE, SLIT_GUI_B_PICK,
-               SLIT_GUI_B_RANGE, SLIT_GUI_B_EDIT } slit_gui_behaviour;
+               SLIT_GUI_B_RANGE, SLIT_GUI_B_EDIT, SLIT_GUI_B_METER, SLIT_GUI_B_CAPTURE } slit_gui_behaviour;
 enum { SLIT_GUI_RADIO, SLIT_GUI_CHOICE, SLIT_GUI_TAB };                       /* PICK's form */
 enum { SLIT_GUI_NORMAL, SLIT_GUI_MUTED, SLIT_GUI_HEADING, SLIT_GUI_ERROR, SLIT_GUI_KEY,
-       SLIT_GUI_BOLD = 0x10 };                                                /* style */
+       SLIT_GUI_SUCCESS, SLIT_GUI_WARN, SLIT_GUI_BOLD = 0x10 };               /* style */
 enum { SLIT_GUI_DISABLED = 1, SLIT_GUI_DEFAULT = 2, SLIT_GUI_CANCEL = 4,      /* box flags */
        SLIT_GUI_MULTILINE = 8, SLIT_GUI_SWATCH = 16,
        SLIT_GUI_ALIGN_LEFT = 32, SLIT_GUI_ALIGN_CENTER = 64, SLIT_GUI_ALIGN_RIGHT = 128,
-       SLIT_GUI_EDIT_INLINE = 256, SLIT_GUI_EDIT_NOWRAP = 512, SLIT_GUI_EDIT_DOCKED = 1024 };
+       SLIT_GUI_EDIT_INLINE = 256, SLIT_GUI_EDIT_NOWRAP = 512, SLIT_GUI_EDIT_DOCKED = 1024,
+       SLIT_GUI_EDIT_LIVE = 2048 };
 
 typedef struct slit_gui_box {
     int id, index;                  /* identity across rebuilds; plain text may leave both 0 */
@@ -45,8 +46,8 @@ typedef struct slit_gui_box {
 typedef struct slit_gui_event {
     int id, index;
     int kind;                       /* the box's behaviour */
-    int value;                      /* TOGGLE, PICK, RANGE: the new value */
-    const wchar_t *text;            /* EDIT: the buffer after commit */
+    int value;                      /* TOGGLE, PICK, RANGE: the new value; EDIT: 0 commit, 1 live */
+    const wchar_t *text;            /* EDIT: the buffer after commit or live change */
 } slit_gui_event;
 
 enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, SLIT_GUI_TOUCH = 8,
@@ -54,6 +55,10 @@ enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, 
        SLIT_GUI_TIGHT = 128, SLIT_GUI_HIDDEN = 256, SLIT_GUI_INLINE_EDIT = 512,
        SLIT_GUI_DOCKED_EDIT = 1024 };
 typedef enum { SLIT_GUI_THEME_SYSTEM, SLIT_GUI_THEME_LIGHT, SLIT_GUI_THEME_DARK } slit_gui_theme;
+/* Key-code modifier masks for SLIT_GUI_B_CAPTURE / slit_gui_key_name (low 16 bits hold Win32 VK). */
+enum { SLIT_GUI_MOD_SHIFT = 0x00010000u, SLIT_GUI_MOD_CTRL = 0x00020000u,
+       SLIT_GUI_MOD_ALT   = 0x00040000u, SLIT_GUI_MOD_WIN  = 0x00080000u };
+#define SLIT_GUI_KEY_CODE(vk, mods) (((unsigned)(vk) & 0xFFFFu) | ((unsigned)(mods) & 0xFFFF0000u))
 typedef struct slit_gui_desc {
     slit_gui_kind kind;
     const wchar_t *title;
@@ -176,5 +181,13 @@ static inline slit_gui_status slit_gui_range(slit_gui_win *w, int id, int value,
 static inline slit_gui_status slit_gui_edit(slit_gui_win *w, int id, wchar_t *buf, int cap, unsigned flags) {
     slit_gui_box b = { .id = id, .behaviour = SLIT_GUI_B_EDIT, .buf = buf, .cap = cap, .flags = flags }; return slit_gui_put(w, &b);
 }
+static inline slit_gui_status slit_gui_meter(slit_gui_win *w, const wchar_t *text, int value, int max, int width_dip) {
+    slit_gui_box b = { .text = text, .len = -1, .behaviour = SLIT_GUI_B_METER, .value = value, .max = max, .width = width_dip };
+    return slit_gui_put(w, &b);
+}
+
+/* ---- capture module (src/mod/capture.c; linked only when called) ---- */
+slit_gui_status slit_gui_capture(slit_gui_win *w, int id, unsigned vk_mods, unsigned flags);
+int             slit_gui_key_name(unsigned vk_mods, wchar_t *out, int cap);
 
 #endif

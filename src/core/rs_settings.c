@@ -440,6 +440,10 @@ proven_err_t rs_config_parse(
                 if (!proven_is_ok(rs_copy_section_cstr(cur.ca_path, sizeof(cur.ca_path), val))) {
                     return PROVEN_ERR_INVALID_FORMAT;
                 }
+            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("wg_conf_sealed")) != 0) {
+                if (!proven_is_ok(rs_copy_section_cstr(cur.wg_conf_sealed, sizeof(cur.wg_conf_sealed), val))) {
+                    return PROVEN_ERR_INVALID_FORMAT;
+                }
             }
         }
     }

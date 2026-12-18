@@ -18,6 +18,7 @@
 static const char *proven_dirs[] = {
     "vendor/proven/src/proven", "vendor/proven/platform",
     "vendor/proven/io/src",
+    "vendor/proven/fs/src", "vendor/proven/fs/platform",
     "vendor/proven/fmt/src",
     "vendor/proven/float/src",
     "vendor/proven/crypto/src", "vendor/proven/crypto/platform",
@@ -28,6 +29,7 @@ static const char *proven_dirs[] = {
 static const char *include_dirs[] = {
     "-Ivendor/proven/include", "-Ivendor/proven/platform",
     "-Ivendor/proven/io/include",
+    "-Ivendor/proven/fs/include", "-Ivendor/proven/fs/platform",
     "-Ivendor/proven/fmt/include",
     "-Ivendor/proven/float/include",
     "-Ivendor/proven/crypto/include", "-Ivendor/proven/crypto/platform",

@@ -15,6 +15,7 @@ enum {
     RS_PROFILE_NAME_CAP = 64u,
     RS_PROFILE_HOST_CAP = 128u,
     RS_PROFILE_CA_CAP = 260u,
+    RS_PROFILE_WG_CAP = 2048u,
 };
 
 typedef struct {
@@ -23,6 +24,9 @@ typedef struct {
     uint16_t port;
     bool     use_tls;
     char     ca_path[RS_PROFILE_CA_CAP];
+    /* WireGuard tunnel: the .conf text sealed for the current Windows user (rs_secret_seal),
+     * in Base64; empty: no tunnel. Never the plain text. */
+    char     wg_conf_sealed[RS_PROFILE_WG_CAP];
 } rs_profile_t;
 
 typedef struct {

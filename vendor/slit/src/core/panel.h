@@ -11,13 +11,21 @@ enum { SLIT__K_TAB = 0x09, SLIT__K_ENTER = 0x0D, SLIT__K_ESC = 0x1B, SLIT__K_SPA
        SLIT__K_PGUP = 0x21, SLIT__K_PGDN = 0x22, SLIT__K_END = 0x23, SLIT__K_HOME = 0x24,
        SLIT__K_LEFT = 0x25, SLIT__K_UP = 0x26, SLIT__K_RIGHT = 0x27, SLIT__K_DOWN = 0x28,
        SLIT__K_F2 = 0x71 };
-enum { SLIT__M_SHIFT = 1, SLIT__M_CTRL = 2, SLIT__M_ALT = 4 };
+enum { SLIT__M_SHIFT = 1, SLIT__M_CTRL = 2, SLIT__M_ALT = 4, SLIT__M_WIN = 8 };
 
 /* What reaches the program (RFC-0001 D3's on_event). kind is the box's behaviour; for EDIT,
  * text is the box's buffer after commit. */
 typedef struct { int kind, id, index, value; const wchar_t *text; } slit__event;
 
+typedef struct slit__panel slit__panel;
 typedef struct {
+    int  (*label)(const slit__box *b, int active, wchar_t *out, int cap);
+    int  (*key)(slit__panel *p, unsigned vk, unsigned mods, int is_up, int extended, slit__event *e);
+    int  (*activate)(slit__panel *p, int box);
+    void (*cancel)(slit__panel *p);
+} slit__capture_ops;
+
+struct slit__panel {
     slit__box *box; int n;                  /* the described boxes (the caller's arena) */
     slit__item *items; wchar_t *labels; int label_cap;  /* n items; labels hold their text */
     slit__frag *frags; int frag_cap, nfrag, lines;
@@ -52,7 +60,11 @@ typedef struct {
     int pressed, press_inside;              /* held box (-1: none) while pointer is down */
     int press_sb, press_hsb;                /* held scrollbar arrow button */
     int show_keys;                          /* 1 while Alt is held to reveal access keys */
-} slit__panel;
+    const slit__capture_ops *cap_ops;       /* optional module hook (src/mod/capture.c) */
+    int capturing, cid, cindex;             /* active capture box (-1: none) */
+    unsigned cap_pending_mod;
+    wchar_t cap_text[64];
+};
 
 /* Zeroes the state: no focus, no edit, top line 0. Call once before the first layout. */
 void slit__panel_init(slit__panel *p);
@@ -86,7 +98,10 @@ int slit__panel_alt(slit__panel *p, int on);
 /* The edit area (RFC-0002). Open on an EDIT box: L1 shows the native box with its text. While
  * it is open the native box sends Enter, Ctrl+Enter, Esc and Tab here (slit__panel_key does). */
 int slit__panel_edit_open(slit__panel *p, const slit__port *port, int box);
+int slit__panel_edit_live(slit__panel *p, const wchar_t *text, int len, slit__event *e);
 int slit__panel_edit_end(slit__panel *p, const slit__port *port, int commit, slit__event *e);
+int slit__panel_capture_key(slit__panel *p, unsigned vk, unsigned mods, int is_up, int extended, slit__event *e);
+void slit__panel_capture_cancel(slit__panel *p);
 
 /* Scroll so box b's lines and horizontal span are visible. */
 void slit__panel_reveal(slit__panel *p, int b);

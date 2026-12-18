@@ -178,6 +178,7 @@ static void rs_info_refresh_text(void) {
         "Target:        %s:%u (TLS=%s, Auth=%s)\r\n"
         "Status:        %s (session_id=0x%x, uptime=%02u:%02u:%02u)\r\n"
         "Channels:      Main[%s] Display[%s] Cursor[%s] Inputs[%s] Playback[%s] Record[%s] WebDAV[%s] Smartcard[%s] USB[%u]\r\n"
+        "Tunnel:        %s\r\n"
         "\r\n"
         "=== Bandwidth & Traffic ===\r\n"
         "Live Rate:     RX %s   |   TX %s\r\n"
@@ -220,6 +221,7 @@ static void rs_info_refresh_text(void) {
         info.webdav_connected ? "up" : "down",
         info.scard_connected ? "up" : "down",
         (unsigned)info.usb_slot_count,
+        info.tunnel,
         rx_rate, tx_rate,
         tot_rx, (unsigned long long)info.total_rx_msgs,
         tot_tx, (unsigned long long)info.total_tx_msgs,

@@ -26,7 +26,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
         .on_event = rs_conn_on_event,
         .on_close = rs_conn_on_close,
         .user = &app,
-        .flags = SLIT_GUI_UNICODE_GLYPHS,
+        .flags = SLIT_GUI_UNICODE_GLYPHS | SLIT_GUI_TIGHT,
         .width_dip = 540,
         .height_dip = 420,
         .edit_lines = 1,

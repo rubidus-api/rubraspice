@@ -33,7 +33,7 @@ Download the single standalone executable (`rubraspice-0.2.3-win-x64.exe`, or `r
 - **Core (`src/core/`)**: Portable C23 SPICE protocol, RedLink/RSA-OAEP-SHA1/TLS transport + bandwidth meter (`rs_spice_conn`), SASL/RFC 4422 SSF engine (`rs_sasl`), Display state & pixmap cache (`rs_display`), Inputs/XT scancodes & viewport scaling (`rs_inputs`), Cursor state (`rs_cursor`), Audio/WebDAV/Smartcard/USBRedir codecs (`rs_audio`, `rs_webdav`, `rs_smartcard`, `rs_usbredir`), INI profiles & global settings (`rs_profiles`, `rs_settings`), and `vdagent` framing (`rs_vdagent`) — 11 test groups passing under Linux ASan/UBSan and native Windows 11 x64.
 - **Software codecs (`src/codec/`)**: Clean-room BITMAP, LZ/GLZ, and QUIC decoders plus codec routing (`rs_codec.h`).
 - **Windows frontend (`src/win/`)**: Direct3D 11 / DXGI presenter (`win_d3d11.c`), Win32 Per-Monitor v2 DPI viewer & multi-monitor windows (`win_viewer_sub.c`), SSPI Kerberos/SASL provider (`win_sasl.c`), WIC/MF/D3D11 decoders (`win_codec.c`), WASAPI + MF Opus audio (`win_audio.c`), WebDAV jail server (`win_webdav.c`), PC/SC Smartcard (`win_smartcard.c`), dynamic `UsbDkHelper.dll` loader & picker (`win_usbdk.c`, `win_usb_dlg.c`), worker engine (`win_session.c`), **Res.** / **Settings** / **Info** / **Messages & Log** windows, and compact SlitGUI interface (`win_ui.c`).
-- **Base stack (`vendor/proven/`, `vendor/slit/`)**: Vendored `proven_c_lib` `v0.137.0` (`854be2fb`) and `slit_gui_lib` `v0.0.10` (`7f08620`).
+- **Base stack (`vendor/proven/`, `vendor/slit/`)**: Vendored `proven_c_lib` `v0.139.0` (`998fd19a`) and `slit_gui_lib` `v0.0.12` (`09542ea`).
 
 ## Build and Test
 

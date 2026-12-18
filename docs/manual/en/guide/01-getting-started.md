@@ -21,8 +21,11 @@ When launched, RubraSpice opens the **RubraSpice — Connections** window built 
    - **Port**: SPICE TCP or TLS port (`1..65535`, default `5900`).
    - **CA PEM**: Optional path to the server CA PEM file used when **Verify TLS** is enabled.
    - **Verify TLS**: Checked by default. RubraSpice refuses implicit plaintext connections; uncheck this box explicitly only for trusted plaintext LAN endpoints.
+   - **Tunnel**: Optional. **Import .conf...** connects this profile through RubraSpice's own WireGuard client (see Profiles and Security, WireGuard Tunnel).
 2. Click **Save Profile** to persist the profile to `rubraspice.ini` next to the executable. Passwords are never saved to disk.
 3. Click **Connect** to open the **SPICE Authentication** credential & SASL prompt.
+
+**Delete** asks before removing the selected profile. **Settings** opens **Global Settings** (defaults for new profiles, display, clipboard and files, shared folder, devices, log). In both windows, a click outside a field being edited first confirms the text, so click a button again after typing; `Esc` cancels the edit, and a second `Esc` closes the window.
 
 ## Credential & SASL Authentication
 

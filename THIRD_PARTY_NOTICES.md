@@ -4,7 +4,7 @@ RubraSpice itself is licensed under the [MIT License](LICENSE). It statically bu
 
 ## Vendored Libraries (Included in Source & Binaries)
 
-- **`proven_c_lib`** (`v0.137.0`, commit `854be2fb`, [vendor/proven/](vendor/proven/VENDORED.md))
+- **`proven_c_lib`** (`v0.139.0`, commit `998fd19a`, [vendor/proven/](vendor/proven/VENDORED.md))
   - License: MIT (`vendor/proven/LICENSE`)
   - Upstream notices (including `nob.h` MIT/Unlicense and RFC 7932 Brotli dictionary BGP-78 notice): [`vendor/proven/THIRD_PARTY_NOTICES.md`](vendor/proven/THIRD_PARTY_NOTICES.md)
 

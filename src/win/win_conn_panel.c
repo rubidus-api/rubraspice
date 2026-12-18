@@ -3,9 +3,38 @@
 
 #include "win_ui_internal.h"
 
+#include "rs_tunnel.h"
+#include "rs_wg_conf.h"
+
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+
+/* The Tunnel row (Import .conf / Remove tunnel). 0 hides it for a profile
+ * without a tunnel (D12); a profile that holds a sealed .conf always shows it. */
+#define RS_WG_TUNNEL_UI 1
+
+/* One line about the profile's tunnel, for the editor. Keys never appear. */
+static void rs_wg_summarize(rs_win_app_t *app) {
+    if (app->edit_wg[0] == '\0') {
+        wcscpy(app->edit_wg_summary, L"none (direct connection)");
+        return;
+    }
+    rs_wg_conf_t c;
+    rs_wg_conf_diag_t d;
+    if (!proven_is_ok(rs_wg_conf_unseal(app->edit_wg, &c, &d))) {
+        wcscpy(app->edit_wg_summary, L"sealed for another Windows user \u2014 import the .conf again");
+        return;
+    }
+    wchar_t ep[RS_WG_HOST_CAP];
+    rs_utf8_to_wide(c.endpoint_host, ep, RS_WG_HOST_CAP);
+    uint32_t a = c.address.ip;
+    _snwprintf(app->edit_wg_summary, 200u, L"WireGuard, peer %ls:%u, address %u.%u.%u.%u%ls",
+               ep, (unsigned)c.endpoint_port, a >> 24, (a >> 16) & 255u, (a >> 8) & 255u, a & 255u,
+               c.has_preshared_key ? L", preshared key" : L"");
+    app->edit_wg_summary[199] = L'\0';
+    rs_wg_conf_wipe(&c);
+}
 
 void rs_load_editor_from_selected(rs_win_app_t *app) {
     if (app->selected_idx >= 0 && (size_t)app->selected_idx < app->profiles.count) {
@@ -16,13 +45,16 @@ void rs_load_editor_from_selected(rs_win_app_t *app) {
         app->edit_port[15] = L'\0';
         app->edit_tls = p->use_tls;
         rs_utf8_to_wide(p->ca_path, app->edit_ca, RS_PROFILE_CA_CAP);
+        memcpy(app->edit_wg, p->wg_conf_sealed, sizeof(app->edit_wg));
     } else {
         app->edit_name[0] = L'\0';
         app->edit_host[0] = L'\0';
         wcscpy(app->edit_port, L"5900");
         app->edit_tls = app->settings.default_tls;
         app->edit_ca[0] = L'\0';
+        app->edit_wg[0] = '\0';
     }
+    rs_wg_summarize(app);
 }
 
 static bool rs_build_profile_from_editor(const rs_win_app_t *app, rs_profile_t *out) {
@@ -34,6 +66,7 @@ static bool rs_build_profile_from_editor(const rs_win_app_t *app, rs_profile_t *
     if (!rs_win_parse_u32_strict(app->edit_port, 1u, 65535u, &p)) return false;
     out->port = (uint16_t)p;
     out->use_tls = app->edit_tls;
+    memcpy(out->wg_conf_sealed, app->edit_wg, sizeof(out->wg_conf_sealed));
     return proven_is_ok(rs_profile_validate(out));
 }
 
@@ -53,8 +86,9 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
             rs_utf8_to_wide(p->name, wname, RS_PROFILE_NAME_CAP);
             rs_utf8_to_wide(p->host, whost, RS_PROFILE_HOST_CAP);
             wchar_t row[256];
-            _snwprintf(row, 256u, L"%ls  (%ls:%u, %ls)",
-                       wname, whost, (unsigned)p->port, p->use_tls ? L"TLS" : L"Plain");
+            _snwprintf(row, 256u, L"%ls  (%ls:%u, %ls%ls)",
+                       wname, whost, (unsigned)p->port, p->use_tls ? L"TLS" : L"Plain",
+                       p->wg_conf_sealed[0] != '\0' ? L", WireGuard" : L"");
             row[255] = L'\0';
             slit_gui_box b = {
                 .id = ID_CONN_ROW_BASE,
@@ -113,12 +147,24 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
 
     (void)slit_gui_check(w, ID_CONN_CHK_TLS, L"Verify TLS (uncheck for plaintext)", app->edit_tls);
     (void)slit_gui_break(w);
+
+    if (RS_WG_TUNNEL_UI || app->edit_wg[0] != '\0') {
+        slit_gui_box lbl_wg = { .text = L"Tunnel:", .len = -1, .style = SLIT_GUI_MUTED, .width = 64 };
+        (void)slit_gui_put(w, &lbl_wg);
+        (void)slit_gui_text(w, app->edit_wg_summary, 0u);
+        (void)slit_gui_break(w);
+        slit_gui_box wg_pad = { .text = L"", .len = 0, .width = 64 };
+        (void)slit_gui_put(w, &wg_pad);
+        if (RS_WG_TUNNEL_UI) (void)slit_gui_button(w, ID_CONN_BTN_WG_IMPORT, L"Import .conf...", 0u);
+        if (app->edit_wg[0] != '\0') (void)slit_gui_button(w, ID_CONN_BTN_WG_REMOVE, L"Remove tunnel", 0u);
+        (void)slit_gui_break(w);
+    }
     (void)slit_gui_break(w);
 
     (void)slit_gui_button(w, ID_CONN_BTN_CONN, L"Connect", SLIT_GUI_DEFAULT);
     (void)slit_gui_button(w, ID_CONN_BTN_SAVE, L"Save Profile", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_NEW, L"New", 0u);
-    (void)slit_gui_button(w, ID_CONN_BTN_DEL, L"Delete", SLIT_GUI_CANCEL);
+    (void)slit_gui_button(w, ID_CONN_BTN_DEL, L"Delete", 0u);  /* never Esc: it deleted the profile */
     (void)slit_gui_button(w, ID_CONN_BTN_SETTINGS, L"Settings", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_LOG, L"Messages", 0u);
 }
@@ -170,6 +216,62 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
         return false;
     }
 
+    case ID_CONN_BTN_WG_IMPORT: {
+        wchar_t path_buf[MAX_PATH] = { 0 };
+        OPENFILENAMEW ofn = {
+            .lStructSize = sizeof(ofn),
+            .hwndOwner = slit_gui_hwnd(w),
+            .lpstrFilter = L"WireGuard configuration (*.conf)\0*.conf\0All Files (*.*)\0*.*\0",
+            .lpstrFile = path_buf,
+            .nMaxFile = MAX_PATH,
+            .lpstrTitle = L"Import a WireGuard .conf",
+            .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        };
+        if (!GetOpenFileNameW(&ofn)) return false;
+        HANDLE hf = CreateFileW(path_buf, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) {
+            (void)slit_gui_set_status(w, L"Cannot open the .conf file");
+            return false;
+        }
+        static uint8_t text[16384];
+        DWORD got = 0u;
+        BOOL rd = ReadFile(hf, text, sizeof(text), &got, nullptr);
+        CloseHandle(hf);
+        rs_wg_conf_diag_t d;
+        char sealed[RS_PROFILE_WG_CAP];
+        proven_err_t err = (!rd || got == sizeof(text)) ? PROVEN_ERR_LIMIT
+            : rs_wg_conf_seal((proven_u8str_view_t){ .ptr = text, .size = got }, sealed, sizeof(sealed), &d);
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = text, .size = sizeof(text) });
+        if (!proven_is_ok(err)) {
+            wchar_t msg[200];
+            wchar_t wkey[32];
+            rs_utf8_to_wide(err == PROVEN_ERR_LIMIT ? "" : d.key, wkey, 32);
+            const wchar_t *why = err == PROVEN_ERR_NOT_FOUND ? L"missing"
+                               : err == PROVEN_ERR_UNSUPPORTED ? L"not supported (one [Peer], IPv4 Address)"
+                               : err == PROVEN_ERR_LIMIT ? L"too large or too many entries"
+                               : L"not valid";
+            if (d.line > 0u) _snwprintf(msg, 200u, L"WireGuard .conf line %zu: %ls %ls", d.line, wkey, why);
+            else _snwprintf(msg, 200u, L"WireGuard .conf: %ls %ls", wkey, why);
+            msg[199] = L'\0';
+            (void)slit_gui_set_status(w, msg);
+            char m8[256];
+            (void)rs_wide_to_utf8(msg, m8, sizeof(m8));
+            rs_win_log_append_utf8("WARN", m8);
+            return false;
+        }
+        memcpy(app->edit_wg, sealed, sizeof(app->edit_wg));
+        rs_wg_summarize(app);
+        (void)slit_gui_set_status(w, L"WireGuard .conf imported and sealed for this Windows user \u2014 Save Profile to keep it");
+        rs_win_log_append_utf8("INFO", "[Tunnel] WireGuard .conf imported (keys sealed with DPAPI, not logged)");
+        return true;
+    }
+
+    case ID_CONN_BTN_WG_REMOVE:
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)app->edit_wg, .size = sizeof(app->edit_wg) });
+        rs_wg_summarize(app);
+        (void)slit_gui_set_status(w, L"Tunnel removed \u2014 Save Profile to keep the change");
+        return true;
+
     case ID_CONN_BTN_NEW:
         app->selected_idx = -1;
         rs_load_editor_from_selected(app);
@@ -197,6 +299,14 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
 
     case ID_CONN_BTN_DEL:
         if (app->selected_idx >= 0 && (size_t)app->selected_idx < app->profiles.count) {
+            wchar_t ask[160] = { 0 }, wname[96] = { 0 };
+            (void)MultiByteToWideChar(CP_UTF8, 0, app->profiles.items[app->selected_idx].name, -1, wname, 96);
+            wname[95] = L'\0';
+            _snwprintf(ask, 160u, L"Delete the profile \"%ls\"?", wname);
+            ask[159] = L'\0';
+            if (MessageBoxW(slit_gui_hwnd(w), ask, L"RubraSpice", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+                return false;
+            }
             proven_u8str_view_t nm = proven_u8str_view_from_cstr(
                 app->profiles.items[app->selected_idx].name);
             (void)rs_profile_list_remove(&app->profiles, nm);
@@ -238,6 +348,28 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             (void)slit_gui_set_status(w, L"Enter valid Host and Port (1..65535)");
             rs_win_log_append_utf8("WARN", "[Connect] Invalid Host or Port (must be non-empty Host and Port 1..65535)");
             return false;
+        }
+        if (p.wg_conf_sealed[0] != '\0') {
+            /* A tunnelled profile never falls back to a direct connection. */
+            rs_wg_conf_t wc;
+            rs_wg_conf_diag_t wd;
+            uint32_t hip = 0u;
+            const wchar_t *why = nullptr;
+            if (!proven_is_ok(rs_wg_conf_unseal(p.wg_conf_sealed, &wc, &wd))) {
+                why = L"The WireGuard settings cannot be unsealed by this Windows user: import the .conf again";
+            } else if (!proven_is_ok(rs_tunnel_parse_ipv4(proven_u8str_view_from_cstr(p.host), &hip))) {
+                why = L"With WireGuard, Host must be an IPv4 address inside the tunnel";
+            } else if (!rs_wg_conf_allows(&wc, hip)) {
+                why = L"Host is outside the tunnel's AllowedIPs";
+            }
+            rs_wg_conf_wipe(&wc);
+            if (why != nullptr) {
+                (void)slit_gui_set_status(w, why);
+                char m8[256];
+                (void)rs_wide_to_utf8(why, m8, sizeof(m8));
+                rs_win_log_appendf_utf8("ERROR", "[Tunnel] %s", m8);
+                return false;
+            }
         }
         char user_utf8[129] = { 0 };
         char pw_utf8[256] = { 0 };

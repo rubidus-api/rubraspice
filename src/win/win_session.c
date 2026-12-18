@@ -387,6 +387,69 @@ static void rs_sess_shutdown_all_io(rs_win_session_t *s, bool include_main) {
     }
 }
 
+static void rs_tunnel_log(void *ctx, const char *level, const char *msg) {
+    (void)ctx;
+    rs_win_log_append_utf8(level, msg);
+}
+
+static bool rs_tunnel_cancelled(void *ctx) {
+    rs_win_session_t *s = (rs_win_session_t *)ctx;
+    return InterlockedCompareExchange(&s->stop_req, 0, 0) != 0;
+}
+
+/* Starts the profile's WireGuard tunnel (R5.3, R5.4). On failure the error is logged and shown and
+ * false comes back: the profile is then not connected at all, never directly. Keys are not logged. */
+static bool rs_sess_start_tunnel(rs_win_session_t *s) {
+    rs_wg_conf_t c;
+    rs_wg_conf_diag_t d;
+    const char *why = nullptr;
+    uint32_t hip = 0u;
+    if (!proven_is_ok(rs_wg_conf_unseal(s->profile.wg_conf_sealed, &c, &d))) {
+        rs_wg_conf_wipe(&c);
+        why = "[Tunnel] The WireGuard settings cannot be unsealed by this Windows user: import the .conf again";
+    } else if (!proven_is_ok(rs_tunnel_parse_ipv4(proven_u8str_view_from_cstr(s->profile.host), &hip))) {
+        why = "[Tunnel] With WireGuard, Host must be an IPv4 address inside the tunnel";
+    } else if (!rs_wg_conf_allows(&c, hip)) {
+        why = "[Tunnel] Host is outside the tunnel's AllowedIPs";
+    }
+    proven_net_addr_t ep[4];
+    size_t n_ep = 0u, i_ep = 0u;
+    if (why == nullptr) {
+        if (proven_is_ok(proven_net_resolve(proven_u8str_view_from_cstr(c.endpoint_host), c.endpoint_port, ep, 4u, &n_ep))) {
+            while (i_ep < n_ep && ep[i_ep].family != PROVEN_NET_FAMILY_IPV4) ++i_ep;
+        }
+        if (i_ep >= n_ep) why = "[Tunnel] The WireGuard endpoint has no IPv4 address (name not resolved?)";
+    }
+    if (why == nullptr) {
+        rs_wg_link_options_t o = { .conf = &c, .endpoint = ep[i_ep], .log = rs_tunnel_log };
+        if (!proven_is_ok(rs_wg_link_open(s->alloc, &o, &s->wg_link))) why = "[Tunnel] Could not open a UDP socket for WireGuard";
+    }
+    bool cancelled = false;
+    if (why == nullptr) {
+        uint32_t a = c.address.ip;
+        s->wg_addr = a;
+        rs_win_log_appendf_utf8("INFO", "[Tunnel] WireGuard handshake (tunnel address %u.%u.%u.%u, MTU %u)",
+                                a >> 24, (a >> 16) & 255u, (a >> 8) & 255u, a & 255u, (unsigned)c.mtu);
+        rs_sess_set_status(s, RS_SESS_CONNECTING, L"WireGuard handshake...");
+        proven_err_t e = rs_wg_link_handshake(s->wg_link, proven_net_deadline_in(15000u), rs_tunnel_cancelled, s);
+        if (e == PROVEN_ERR_CANCELLED) {
+            cancelled = true;
+        } else if (!proven_is_ok(e)) {
+            why = "[Tunnel] No WireGuard handshake response within 15 s: check the endpoint, the keys, and that the peer has this client";
+        } else if (!proven_is_ok(rs_tunnel_start(s->alloc, c.address.ip, c.mtu, rs_wg_link_as_tunnel(s->wg_link), &s->tunnel))) {
+            why = "[Tunnel] Could not start the tunnel";
+        }
+    }
+    rs_wg_conf_wipe(&c);
+    if (why != nullptr) {
+        rs_win_log_append_utf8("ERROR", why);
+        rs_sess_set_utf8_status(s, RS_SESS_ERROR, why);
+        return false;
+    }
+    if (!cancelled) rs_sess_set_status(s, RS_SESS_CONNECTING, L"Connecting through WireGuard...");
+    return !cancelled;
+}
+
 static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     rs_win_session_t *s = (rs_win_session_t *)param;
     rs_win_log_appendf_utf8(
@@ -396,6 +459,11 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         (unsigned)s->profile.port,
         s->profile.use_tls ? "on" : "off",
         (s->profile.ca_path[0] != '\0') ? s->profile.ca_path : "<system>");
+
+    if (s->profile.wg_conf_sealed[0] != '\0' && !rs_sess_start_tunnel(s)) {
+        rs_main_cleanup_creds(s, nullptr);              /* never connect a tunnelled profile directly */
+        return 0u;
+    }
 
     proven_mem_t ca_pem = { 0 };
     if (s->profile.use_tls && s->profile.ca_path[0] != '\0') {
@@ -432,6 +500,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         .auth_mode = s->auth_mode,
         .allow_insecure_sasl_plain = false,
         .sasl_provider = rs_win_sasl_provider(),
+        .tunnel = s->tunnel,                            /* null: direct; set: every channel goes through it */
     };
 
     rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
@@ -1168,6 +1237,15 @@ void rs_win_session_stop(rs_win_session_t *s) {
     }
     rs_spice_channel_close(&s->disp_ch);
     rs_spice_channel_close(&s->main_ch);
+    /* after every channel is closed: the tunnel's last RSTs still need the link */
+    if (s->tunnel != nullptr) {
+        rs_tunnel_stop(s->tunnel);
+        s->tunnel = nullptr;
+    }
+    if (s->wg_link != nullptr) {
+        rs_wg_link_close(s->wg_link);
+        s->wg_link = nullptr;
+    }
 
     EnterCriticalSection(&s->agent_lock);
     rs_close_upload_locked(s, "Stopped");
@@ -1380,6 +1458,28 @@ void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
     out->webdav_reqs      = (uint32_t)InterlockedCompareExchange(&s->webdav_reqs, 0, 0);
     out->scard_readers    = (uint32_t)InterlockedCompareExchange(&s->scard_readers, 0, 0);
     out->usb_slot_count   = (uint32_t)InterlockedCompareExchange(&s->usb_slot_count, 0, 0);
+
+    if (s->wg_link == nullptr) {
+        snprintf(out->tunnel, sizeof(out->tunnel), "none (direct)");
+    } else {
+        rs_wg_link_stats_t ws;
+        rs_wg_link_stats(s->wg_link, &ws);
+        rs_utcp_stats_t ts = { 0 };
+        if (s->tunnel != nullptr) rs_tunnel_stats(s->tunnel, &ts);
+        uint64_t drops = 0u;
+        for (int i = 0; i < RS_WG_DROP__COUNT; ++i) drops += ws.wg.drops[i];
+        int64_t ago = ws.wg.last_handshake ? ((int64_t)proven_time_monotonic_now() - ws.wg.last_handshake) / RS_WG_SEC : -1;
+        uint32_t a = s->wg_addr;
+        snprintf(out->tunnel, sizeof(out->tunnel),
+                 "WireGuard %u.%u.%u.%u %s, handshakes %llu (last %llds ago, RTT %ums), packets out %llu in %llu, "
+                 "drops %llu (auth %llu, replay %llu, foreign %llu), TCP retransmits %llu",
+                 a >> 24, (a >> 16) & 255u, (a >> 8) & 255u, a & 255u, ws.ready ? "up" : "down",
+                 (unsigned long long)ws.wg.handshakes, (long long)ago, (unsigned)(ws.last_rtt_ns / 1000000),
+                 (unsigned long long)ws.wg.tx_packets, (unsigned long long)ws.wg.rx_packets,
+                 (unsigned long long)drops, (unsigned long long)ws.wg.drops[RS_WG_DROP_AUTH],
+                 (unsigned long long)ws.wg.drops[RS_WG_DROP_REPLAY], (unsigned long long)ws.foreign,
+                 (unsigned long long)(ts.retransmits + ts.fast_retransmits));
+    }
 
     uint64_t rmsg = 0u, tmsg = 0u;
     if (out->main_connected) {

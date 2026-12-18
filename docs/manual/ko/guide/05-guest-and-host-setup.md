@@ -1,11 +1,11 @@
 # 게스트·호스트 설정
 
-RubraSpice의 부가 기능은 VM 쪽 준비가 필요합니다. 클립보드·파일 업로드·자동 해상도는 **게스트**에 설치하는 에이전트가, 소리와 공유 폴더는 **호스트**가 VM에 붙여 주는 장치가 필요합니다. 뷰어 툴바의 **?** 버튼(**Guest Setup** 창)은 현재 접속에서 무엇이 동작하고 무엇이 빠졌는지를 매초 보여 주며, 이 장과 같은 안내를 주제별 목록(개요, 내려받기, Windows 게스트, Linux 게스트, 공유 폴더, 소리, 동영상 스트리밍, 호스트, 로그)으로 담고 있습니다. 창 안의 링크는 클릭하면 브라우저로 열리고, 선택한 뒤 `Ctrl+C`로 복사할 수 있습니다.
+RubraSpice의 부가 기능은 VM 쪽 준비가 필요합니다. 클립보드·파일 업로드·자동 해상도는 **게스트**에 설치하는 에이전트가, 소리와 공유 폴더는 **호스트**가 VM에 붙여 주는 장치가 필요합니다. 뷰어 툴바의 **M** → *Help: Guest Setup...*(**Guest Setup** 창)은 현재 접속에서 무엇이 동작하고 무엇이 빠졌는지를 매초 보여 주며, 이 장과 같은 안내를 주제별 목록(개요, 내려받기, Windows 게스트, Linux 게스트, 공유 폴더, 소리, 동영상 스트리밍, 호스트, 로그)으로 담고 있습니다. 창 안의 링크는 클릭하면 브라우저로 열리고, 선택한 뒤 `Ctrl+C`로 복사할 수 있습니다.
 
 | 기능 | 필요한 것 | 어디서 |
 |---|---|---|
-| 클립보드(**Clip.**), 파일 업로드(**Up**, 끌어 놓기), 자동 해상도 | SPICE `vdagent` | 게스트 (virtio-win guest tools) |
-| 공유 폴더(**Share**) | `spice-webdavd` 서비스 + `org.spice-space.webdav.0` 포트 | 게스트 + 호스트 |
+| 클립보드(*Clipboard Sync*), 파일 업로드(*Upload Files*, 끌어 놓기), 자동 해상도(**Fit** 메뉴) | SPICE `vdagent` | 게스트 (virtio-win guest tools) |
+| 공유 폴더(*Open the Shared Folder*) | `spice-webdavd` 서비스 + `org.spice-space.webdav.0` 포트 | 게스트 + 호스트 |
 | 소리 재생 / 마이크 | Intel HDA 사운드 장치(SPICE 오디오 백엔드) | 호스트 |
 | 화면 | QXL 또는 virtio-gpu (2D) | 게스트 드라이버 |
 | 부드러운 동영상 전송 | SPICE `streaming-video=filter` (+ H.264 등은 서버의 GStreamer) | 호스트 |
@@ -61,7 +61,7 @@ SATA(AHCI) 디스크와 e1000 네트워크를 쓰면 이 단계는 필요 없습
 ### 2. 설치 후
 
 1. 탐색기에서 virtio CD를 열고 `virtio-win-guest-tools.exe`를 실행합니다(또는 게스트에서 위 링크로 내려받음). virtio 드라이버(저장장치, NetKVM, 시리얼, 벌룬, 입력, GPU), QXL 화면 드라이버, QEMU 게스트 에이전트, SPICE vdagent가 설치됩니다. 드라이버 설치 확인 창은 모두 허용하고, 요청하면 다시 시작합니다.
-2. RubraSpice로 다시 접속합니다. **Guest Setup**의 *SPICE vdagent*가 `[ OK ]`가 되고 **Clip.**이 켜집니다.
+2. RubraSpice로 다시 접속합니다. **Guest Setup**의 *SPICE vdagent*가 `[ OK ]`가 되고 **M** → *Clipboard Sync*를 쓸 수 있게 됩니다.
 
 ### 3. 확인 (관리자 PowerShell)
 
@@ -73,15 +73,15 @@ SPICE 에이전트 서비스가 *Running*이어야 합니다. 장치 관리자�
 
 ### 4. 되는 것
 
-- 양방향 클립보드(**Clip.**): UTF-8 텍스트와 PNG 그림.
-- **Up**과 끌어 놓기: 파일이 게스트 사용자의 **다운로드** 폴더에 저장됩니다(2019년 말 이전의 오래된 에이전트는 바탕 화면).
-- 창 크기에 맞춘 자동 해상도와 **Res.**의 해상도 지정. QXL과 virtio-gpu는 2D 전용입니다.
-- 게스트 → 이 PC 파일 이동은 공유 폴더(**Share**)를 씁니다.
+- 양방향 클립보드(**M** → *Clipboard Sync*): UTF-8 텍스트와 PNG 그림.
+- **M** → *Upload Files to the Guest...*와 끌어 놓기: 파일이 게스트 사용자의 **다운로드** 폴더에 저장됩니다(2019년 말 이전의 오래된 에이전트는 바탕 화면).
+- 창 크기에 맞춘 자동 해상도(**Fit** → *Guest Resolution Follows the Window*)와 **Res.**의 고정 해상도. QXL과 virtio-gpu는 2D 전용입니다.
+- 게스트 → 이 PC 파일 이동은 공유 폴더(**M** → *Open the Shared Folder*)를 씁니다.
 
 ### 5. 문제 해결
 
-- **Clip.**이 회색: 에이전트가 동작하지 않습니다. SPICE 에이전트 서비스를 다시 시작하거나 로그아웃 후 다시 로그인하십시오. 로그인 직후 로그의 `[vdagent] Disconnected` → `[vdagent] Connected`는 정상입니다.
-- 해상도가 창을 따라가지 않음: 장치 관리자에서 QXL/virtio-gpu 드라이버를 확인하고 **Fit**을 켭니다.
+- **M** → *Clipboard Sync*가 회색: 에이전트가 동작하지 않습니다. SPICE 에이전트 서비스를 다시 시작하거나 로그아웃 후 다시 로그인하십시오. 로그인 직후 로그의 `[vdagent] Disconnected` → `[vdagent] Connected`는 정상입니다.
+- 해상도가 창을 따라가지 않음: 장치 관리자에서 QXL/virtio-gpu 드라이버를 확인하고 **Fit** → *Guest Resolution Follows the Window*를 고릅니다.
 - 노란 표시 장치: *드라이버 업데이트 → 컴퓨터에서 찾아보기 → virtio CD*.
 
 ## Linux 게스트
@@ -120,8 +120,8 @@ systemctl status spice-vdagentd
 
 ### 4. 데스크톱 참고
 
-- 클립보드와 자동 해상도는 X11(Xorg) 세션에서 가장 확실합니다. Wayland에서는 데스크톱 종류·버전에 따라 다르며, **Clip.**은 켜졌는데 붙여 넣기가 안 되면 로그인 화면에서 Xorg 세션을 골라 보십시오.
-- **Up**과 끌어 놓기로 보낸 파일은 사용자의 다운로드 폴더(XDG download 디렉터리)에 저장됩니다.
+- 클립보드와 자동 해상도는 X11(Xorg) 세션에서 가장 확실합니다. Wayland에서는 데스크톱 종류·버전에 따라 다르며, 클립보드 연동은 켜졌는데 붙여 넣기가 안 되면 로그인 화면에서 Xorg 세션을 골라 보십시오.
+- *Upload Files*와 끌어 놓기로 보낸 파일은 사용자의 다운로드 폴더(XDG download 디렉터리)에 저장됩니다.
 - 공유 폴더: GNOME 파일의 *다른 위치*에 "Spice client folder"가 보이며, 파일 관리자에서 `dav://localhost:9843/`을 열거나 `gio mount dav://localhost:9843/`으로 연결할 수 있습니다.
 - 소리: PipeWire나 PulseAudio가 HDA 장치를 알아서 잡습니다.
 
@@ -186,7 +186,7 @@ midclt call vm.start "$VM_ID"
 소리는 게스트 드라이버 문제가 아니라 VM 정의에 사운드 장치가 있어야 합니다. 장치가 없으면 RubraSpice는 연결 시 다음을 기록하고, **Guest Setup** 점검 목록에도 같은 내용이 표시됩니다.
 
 ```text
-[Playback] The VM has no SPICE sound device; add one on the host (? > Guest Setup, 3 and 5)
+[Playback] The VM has no SPICE sound device; add one on the host (M > Help: Guest Setup, 3 and 5)
 ```
 
 Q35 머신(`pc-q35-*`)용 인수:
@@ -230,10 +230,10 @@ TrueNAS가 아니라면 XML로 정의합니다. 인수 방식과 XML 방식을 �
 
 ## 호스트: 공유 폴더 포트 추가
 
-**Share**는 RubraSpice를 실행하는 PC의 폴더를 게스트에 네트워크 드라이브로 보여 줍니다(TrueNAS 데이터셋 공유가 아닙니다. 단순한 호스트–VM 파일 공유라면 SMB가 더 간단합니다). VM에는 `org.spice-space.webdav.0` 포트가, 게스트에는 `spice-webdavd`가 필요합니다. 포트가 없으면 다음이 기록됩니다.
+공유 폴더(**M** → *Open the Shared Folder*)는 RubraSpice를 실행하는 PC의 폴더를 게스트에 네트워크 드라이브로 보여 줍니다(TrueNAS 데이터셋 공유가 아닙니다. 단순한 호스트–VM 파일 공유라면 SMB가 더 간단합니다). VM에는 `org.spice-space.webdav.0` 포트가, 게스트에는 `spice-webdavd`가 필요합니다. 포트가 없으면 다음이 기록됩니다.
 
 ```text
-[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (? > Guest Setup, 2 and 5)
+[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (M > Help: Guest Setup, 2 and 5)
 ```
 
 libvirt XML(`<devices>` 안, virtio-serial 컨트롤러 필요):

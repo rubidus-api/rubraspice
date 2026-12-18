@@ -129,7 +129,7 @@ void rs_tb_sync_tooltips(rs_viewer_win_t *vw) {
         _snwprintf(vw->tb_clip_tip, 256u,
                    L"Clipboard Sync (Paused)\r\n\r\n"
                    L"Guest vdagent is connected, but clipboard sharing is currently toggled OFF. "
-                   L"Click Clip. to resume text sync.");
+                   L"Use M > Clipboard Sync to resume text sync.");
     } else {
         const char *mname = rs_clipboard_mode_name(vw->app->settings.clipboard_mode);
         wchar_t wm[64] = { 0 };
@@ -137,7 +137,7 @@ void rs_tb_sync_tooltips(rs_viewer_win_t *vw) {
         _snwprintf(vw->tb_clip_tip, 256u,
                    L"Clipboard Sync (Active: %ls)\r\n\r\n"
                    L"Guest vdagent is connected and UTF-8 clipboard synchronization is active. "
-                   L"Click Clip. to pause or resume.",
+                   L"Use M > Clipboard Sync to pause or resume.",
                    wm);
     }
     vw->tb_clip_tip[255] = L'\0';

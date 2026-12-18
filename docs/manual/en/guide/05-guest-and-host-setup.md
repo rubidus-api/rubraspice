@@ -1,11 +1,11 @@
 # Guest and Host Setup
 
-RubraSpice's extra features need the VM to be prepared. Clipboard, file upload and auto-resize need an agent installed in the **guest**. Sound and the shared folder need devices that the **host** attaches to the VM. The viewer toolbar's **?** button opens the **Guest Setup** window, which shows every second what works in the current session and what is missing, and carries the same instructions as this chapter as a topic list (Overview, Downloads, Windows guest, Linux guest, Shared folder, Sound, Video streaming, Host, Messages & Log). Links in the window open in the browser when clicked and can be copied by selecting them and pressing `Ctrl+C`.
+RubraSpice's extra features need the VM to be prepared. Clipboard, file upload and auto-resize need an agent installed in the **guest**. Sound and the shared folder need devices that the **host** attaches to the VM. **M** → *Help: Guest Setup...* on the viewer toolbar opens the **Guest Setup** window, which shows every second what works in the current session and what is missing, and carries the same instructions as this chapter as a topic list (Overview, Downloads, Windows guest, Linux guest, Shared folder, Sound, Video streaming, Host, Messages & Log). Links in the window open in the browser when clicked and can be copied by selecting them and pressing `Ctrl+C`.
 
 | Feature | Needs | Where |
 |---|---|---|
-| Clipboard (**Clip.**), file upload (**Up**, drag and drop), auto-resize | SPICE `vdagent` | guest (virtio-win guest tools) |
-| Shared folder (**Share**) | `spice-webdavd` service + `org.spice-space.webdav.0` port | guest + host |
+| Clipboard (*Clipboard Sync*), file upload (*Upload Files*, drag and drop), auto-resize (**Fit** menu) | SPICE `vdagent` | guest (virtio-win guest tools) |
+| Shared folder (*Open the Shared Folder*) | `spice-webdavd` service + `org.spice-space.webdav.0` port | guest + host |
 | Sound playback / microphone | Intel HDA sound device (SPICE audio backend) | host |
 | Display | QXL or virtio-gpu (2D) | guest driver |
 | Smoother video transfer | SPICE `streaming-video=filter` (+ GStreamer on the server for H.264 etc.) | host |
@@ -61,7 +61,7 @@ With a SATA (AHCI) disk and e1000 network, skip this step.
 ### 2. After installation
 
 1. Open the virtio CD in Explorer and run `virtio-win-guest-tools.exe` (or download it inside the guest from the link above). It installs the virtio drivers (storage, NetKVM, serial, balloon, input, GPU), the QXL display driver, the QEMU guest agent and SPICE vdagent. Accept the driver prompts and reboot if asked.
-2. Reconnect RubraSpice. *SPICE vdagent* in **Guest Setup** turns `[ OK ]` and **Clip.** becomes available.
+2. Reconnect RubraSpice. *SPICE vdagent* in **Guest Setup** turns `[ OK ]` and **M** → *Clipboard Sync* becomes available.
 
 ### 3. Check (administrator PowerShell)
 
@@ -73,15 +73,15 @@ The SPICE agent service must be *Running*. Device Manager should show no yellow 
 
 ### 4. What you get
 
-- Clipboard both ways (**Clip.**): UTF-8 text and PNG pictures.
-- **Up** and drag and drop: files are saved to the guest user's **Downloads** folder (agents older than late 2019 use the Desktop).
-- Auto-resize to the window and resolutions from **Res.**. QXL and virtio-gpu are 2D only.
-- Guest-to-host files go through the shared folder (**Share**).
+- Clipboard both ways (**M** → *Clipboard Sync*): UTF-8 text and PNG pictures.
+- **M** → *Upload Files to the Guest...* and drag and drop: files are saved to the guest user's **Downloads** folder (agents older than late 2019 use the Desktop).
+- The guest resolution following the window (**Fit** → *Guest Resolution Follows the Window*) or a fixed one (**Res.**). QXL and virtio-gpu are 2D only.
+- Guest-to-host files go through the shared folder (**M** → *Open the Shared Folder*).
 
 ### 5. Troubleshooting
 
-- **Clip.** stays grey: the agent is not running. Restart the SPICE agent service, or sign out and in. `[vdagent] Disconnected` then `[vdagent] Connected` in the log right after a sign-in is normal.
-- The resolution does not follow the window: check the QXL/virtio-gpu driver in Device Manager and turn **Fit** on.
+- **M** → *Clipboard Sync* stays grey: the agent is not running. Restart the SPICE agent service, or sign out and in. `[vdagent] Disconnected` then `[vdagent] Connected` in the log right after a sign-in is normal.
+- The resolution does not follow the window: check the QXL/virtio-gpu driver in Device Manager and choose **Fit** → *Guest Resolution Follows the Window*.
 - A device with a yellow mark: *Update driver → Browse my computer → the virtio CD*.
 
 ## Linux guest
@@ -120,8 +120,8 @@ systemctl status spice-vdagentd
 
 ### 4. Desktop notes
 
-- Clipboard and auto-resize are most reliable in an X11 (Xorg) session. On Wayland they depend on the desktop and its version; if **Clip.** is on but pasting fails, pick the Xorg session at the login screen.
-- Files sent with **Up** or drag and drop go to the user's Downloads folder (the XDG download directory).
+- Clipboard and auto-resize are most reliable in an X11 (Xorg) session. On Wayland they depend on the desktop and its version; if clipboard sync is on but pasting fails, pick the Xorg session at the login screen.
+- Files sent with *Upload Files* or drag and drop go to the user's Downloads folder (the XDG download directory).
 - Shared folder: GNOME Files lists "Spice client folder" under *Other Locations*; or open `dav://localhost:9843/` in the file manager, or run `gio mount dav://localhost:9843/`.
 - Sound: PipeWire or PulseAudio picks up the HDA device by itself.
 
@@ -186,7 +186,7 @@ midclt call vm.start "$VM_ID"
 Sound is not a guest driver problem: the VM definition must contain a sound device. Without one, RubraSpice logs the following at connect, and the **Guest Setup** checklist says the same:
 
 ```text
-[Playback] The VM has no SPICE sound device; add one on the host (? > Guest Setup, 3 and 5)
+[Playback] The VM has no SPICE sound device; add one on the host (M > Help: Guest Setup, 3 and 5)
 ```
 
 Arguments for a Q35 machine (`pc-q35-*`):
@@ -230,10 +230,10 @@ Outside TrueNAS, define it in XML. Do not use the arguments and the XML together
 
 ## Host: adding the shared-folder port
 
-**Share** shows a folder of the PC running RubraSpice to the guest as a network drive. It is not a TrueNAS dataset share; for plain host–VM file sharing, SMB is simpler. The VM needs an `org.spice-space.webdav.0` port and the guest needs `spice-webdavd`. Without the port, RubraSpice logs:
+The shared folder (**M** → *Open the Shared Folder*) shows a folder of the PC running RubraSpice to the guest as a network drive. It is not a TrueNAS dataset share; for plain host–VM file sharing, SMB is simpler. The VM needs an `org.spice-space.webdav.0` port and the guest needs `spice-webdavd`. Without the port, RubraSpice logs:
 
 ```text
-[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (? > Guest Setup, 2 and 5)
+[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (M > Help: Guest Setup, 2 and 5)
 ```
 
 libvirt XML (inside `<devices>`, needs a virtio-serial controller):

@@ -812,15 +812,15 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     LeaveCriticalSection(&s->agent_lock);
 
     if (pb_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_PLAYBACK)) {
-        rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (? > Guest Setup, 3 and 5)");
+        rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (M > Help: Guest Setup, 3 and 5)");
         pb_en = false;
     }
     if (rec_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_RECORD)) {
-        rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (? > Guest Setup, 3 and 5)");
+        rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (M > Help: Guest Setup, 3 and 5)");
         rec_en = false;
     }
     if (wd_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_WEBDAV)) {
-        rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (? > Guest Setup, 2 and 5)");
+        rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (M > Help: Guest Setup, 2 and 5)");
         wd_en = false;
     }
     if (pb_en && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
@@ -840,7 +840,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
             rs_win_log_appendf_utf8(
                 "INFO", "[Playback] Connected (opus_cap=%s)", s->pb_opus_cap ? "on" : "off");
         } else if (pb_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (? > Guest Setup, 3 and 5)");
+            rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (M > Help: Guest Setup, 3 and 5)");
         } else {
             char wmsg[384];
             rs_spice_format_diag(&pb_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
@@ -866,7 +866,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
                 s->rec_opus_cap ? "on" : "off",
                 srv_opus ? "on" : "off");
         } else if (rec_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (? > Guest Setup, 3 and 5)");
+            rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (M > Help: Guest Setup, 3 and 5)");
         } else {
             char wmsg[384];
             rs_spice_format_diag(&rec_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
@@ -892,7 +892,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
             rs_win_log_appendf_utf8("INFO", "[WebDAV] Connected (ro=%s, dir=%s)",
                                     wd_ro ? "on" : "off", wd_dir);
         } else if (wd_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (? > Guest Setup, 2 and 5)");
+            rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (M > Help: Guest Setup, 2 and 5)");
         } else {
             char wmsg[384];
             rs_spice_format_diag(&wd_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));

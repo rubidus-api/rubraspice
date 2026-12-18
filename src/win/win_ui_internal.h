@@ -266,6 +266,7 @@ LRESULT CALLBACK rs_tb_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 /* win_viewer_input.c */
 void rs_viewer_sync_kbd_hook(rs_viewer_win_t *vw);
 void rs_viewer_clear_kbd_hook(rs_viewer_win_t *vw);
+void rs_viewer_detach_host_ime(HWND hwnd);
 void rs_viewer_send_ctrl_alt_del(rs_viewer_win_t *vw);
 void rs_viewer_release_capture(rs_viewer_win_t *vw);
 void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable);

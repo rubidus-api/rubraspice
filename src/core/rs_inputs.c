@@ -74,8 +74,12 @@ uint32_t rs_win_lparam_to_xt_scancode(uint32_t vk, uint32_t lparam) {
 }
 
 uint32_t rs_win_llhook_to_xt_scancode(uint32_t vk, uint32_t scan_code, bool is_extended) {
-    if (vk == 0x15u) return 0xf2u; /* VK_HANGUL / VK_KANA */
-    if (vk == 0x19u) return 0xf1u; /* VK_HANJA / VK_KANJI */
+    /* VK_HANGUL / VK_HANJA go out as right Alt (E0 38) and right Ctrl (E0 1D), the scancodes a
+     * Korean Windows keyboard layout turns into these keys (in the guest too), each with a normal
+     * break code. The bare set 1 bytes F2/F1 are no use here: a SPICE server reads the top bit of a
+     * key byte as "released", so F2 arrives as the release of 0x72 and the press is never seen. */
+    if (vk == 0x15u) return 0x38e0u; /* VK_HANGUL / VK_KANA */
+    if (vk == 0x19u) return 0x1de0u; /* VK_HANJA / VK_KANJI */
     if (vk == 0x90u) return 0x45u; /* VK_NUMLOCK (non-extended XT 0x45) */
     if (vk == 0xa1u) return 0x36u; /* VK_RSHIFT (non-extended XT 0x36) */
     if (vk == 0x5bu) return 0x5be0u; /* VK_LWIN */

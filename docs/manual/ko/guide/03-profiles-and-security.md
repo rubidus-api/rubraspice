@@ -41,6 +41,7 @@ ca_path=C:\certs\spice-ca.pem
 - **Keepalive**: 접속해 있는 동안 25초마다(`.conf`에 `PersistentKeepalive`가 있으면 그 간격으로) 작은 keepalive를 보내므로, 한동안 조용했어도 NAT 너머의 서버가 계속 화면을 보낼 수 있습니다.
 - **보안**: 공유기는 `.conf`에 있는 공개 키로 인증됩니다(WireGuard의 Noise 핸드셰이크). 중간에 있는 사람은 연결을 막을 수는 있어도 내용을 읽거나 바꿀 수는 없습니다. **Remove tunnel**을 누르고 **Save Profile**을 누르면 암호화된 설정이 지워집니다.
 - **로그와 Session Info**: `[Tunnel]` 줄에 핸드셰이크(왕복 시간), 2분마다의 세션 갱신, 실패가 기록됩니다. Session Info의 **Tunnel** 줄은 터널 주소, 핸드셰이크 수, 패킷 수, 버린 패킷 수를 보여 줍니다. 어느 쪽에도 키나 엔드포인트는 나오지 않습니다.
+- **상표**: "WireGuard" and the "WireGuard" logo are registered trademarks of Jason A. Donenfeld. ("WireGuard"와 "WireGuard" 로고는 Jason A. Donenfeld의 등록 상표입니다.) RubraSpice의 터널은 공개된 프로토콜 설명을 보고 따로 구현한 것으로, WireGuard 프로젝트([wireguard.com](https://www.wireguard.com/))가 만들거나 보증하거나 관련된 것이 아닙니다.
 
 ## 현재 지원 범위 및 제한사항
 

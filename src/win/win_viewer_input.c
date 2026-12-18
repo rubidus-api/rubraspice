@@ -3,6 +3,9 @@
 
 #include "win_ui_internal.h"
 
+#include <imm.h>
+#include <string.h>
+
 static rs_viewer_win_t *g_hook_viewer = nullptr;
 
 static LRESULT CALLBACK rs_ll_kbd_proc(int code, WPARAM wp, LPARAM lp) {
@@ -64,6 +67,24 @@ static LRESULT CALLBACK rs_ll_kbd_proc(int code, WPARAM wp, LPARAM lp) {
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+/* Keeps the host's input method out of a viewer window: keys typed there belong to the guest,
+ * whose own input method handles them. Without this a host input method takes the Hangul key and
+ * right Alt for itself (switching the host's layout) and the viewer never sees them unless input is
+ * captured. imm32 is loaded at run time so the import list stays as THIRD_PARTY_NOTICES.md gives it. */
+void rs_viewer_detach_host_ime(HWND hwnd) {
+    if (hwnd == nullptr) return;
+    typedef BOOL (WINAPI *rs_imm_assoc_ex_fn)(HWND, HIMC, DWORD);
+    static rs_imm_assoc_ex_fn fn = nullptr;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        HMODULE imm = LoadLibraryExW(L"imm32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        FARPROC fp = (imm != nullptr) ? GetProcAddress(imm, "ImmAssociateContextEx") : nullptr;
+        if (fp != nullptr) memcpy(&fn, &fp, sizeof(fn));
+    }
+    if (fn != nullptr) (void)fn(hwnd, nullptr, IACE_CHILDREN);
 }
 
 void rs_viewer_clear_kbd_hook(rs_viewer_win_t *vw) {

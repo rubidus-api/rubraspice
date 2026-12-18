@@ -1558,6 +1558,7 @@ bool rs_win_viewer_open(
     app->viewer = vw;
     rs_viewer_layout_toolbar(vw);
     if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
+    rs_viewer_detach_host_ime(vw->hwnd);   /* after the children exist: IACE_CHILDREN covers them */
     ShowWindow(vw->hwnd, SW_SHOW);
     UpdateWindow(vw->hwnd);
     if (app->settings.capture_on_connect) {

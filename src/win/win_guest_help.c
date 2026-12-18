@@ -136,7 +136,7 @@ static void rs_gh_refresh_status(void) {
             buf, sizeof(buf),
             "Session: %s   (status refreshes every second)\r\n"
             "%s SPICE vdagent (clipboard, file upload, auto-resize): %s\r\n"
-            "%s Shared folder (WebDAV, Share button): %s\r\n"
+            "%s Shared folder (WebDAV, M > Open the Shared Folder): %s\r\n"
             "%s Audio playback: %s\r\n"
             "%s Microphone: %s\r\n"
             "%s Video streams: %s",

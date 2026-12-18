@@ -38,8 +38,25 @@ static int test_inputs_wire_scancodes_and_tracker(void) {
     P3_ASSERT(rs_win_lparam_to_xt_scancode('A', 0x001e0001u) == 0x1eu);
     P3_ASSERT(rs_win_lparam_to_xt_scancode(0x2eu, 0x01530001u) == 0x53e0u); /* VK_DELETE */
     P3_ASSERT(rs_win_lparam_to_xt_scancode(0x90u, 0x01450001u) == 0x45u);   /* VK_NUMLOCK */
-    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x15u, 0x00000001u) == 0xf2u);   /* Hangul */
-    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x19u, 0x00000001u) == 0xf1u);   /* Hanja */
+    /* Hangul/Hanja: right Alt / right Ctrl scancodes with a break code, whatever key made them
+     * (a dedicated key reports 0x72/0x71, right Alt on a Korean layout reports E0 38). */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x15u, 0x00000001u) == 0x38e0u); /* Hangul */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x15u, 0x01380001u) == 0x38e0u); /* Hangul from right Alt */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x15u, 0x72u, false) == 0x38e0u); /* dedicated Hangul key */
+    P3_ASSERT(rs_win_lparam_to_xt_scancode(0x19u, 0x00000001u) == 0x1de0u); /* Hanja */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x19u, 0x71u, false) == 0x1de0u); /* dedicated Hanja key */
+    P3_ASSERT(!rs_xt_is_make_only(0x38e0u) && !rs_xt_is_make_only(0x1de0u));
+    P3_ASSERT(rs_xt_make_to_break(0x38e0u) == 0xb8e0u);   /* E0 B8: the release is sent */
+    P3_ASSERT(rs_xt_make_to_break(0x1de0u) == 0x9de0u);
+    {   /* a held Hangul key is let go by release-all like any other key */
+        rs_input_tracker_t trk;
+        rs_input_tracker_init(&trk);
+        rs_input_tracker_on_key(&trk, rs_win_llhook_to_xt_scancode(0x15u, 0x38u, true), true);
+        uint32_t held[2] = { 0u, 0u };
+        uint32_t bmask = 0u;
+        P3_ASSERT(rs_input_tracker_drain(&trk, held, 2u, &bmask) == 1u);
+        P3_ASSERT(held[0] == 0x38e0u);
+    }
     P3_ASSERT(rs_win_lparam_to_xt_scancode('A', 0u) == 0u);
 
     /* WH_KEYBOARD_LL scancode mapper (Win/Apps/PrintScreen/RightShift/NumLock/Extended) */
@@ -50,8 +67,8 @@ static int test_inputs_wire_scancodes_and_tracker(void) {
     P3_ASSERT(rs_win_llhook_to_xt_scancode(0x90u, 0x45u, true) == 0x45u);    /* VK_NUMLOCK */
     P3_ASSERT(rs_win_llhook_to_xt_scancode(0x2cu, 0x37u, true) == 0x37e0u);  /* VK_SNAPSHOT */
     P3_ASSERT(rs_win_llhook_to_xt_scancode(0x2eu, 0x53u, true) == 0x53e0u);  /* VK_DELETE */
-    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x15u, 0x00u, false) == 0xf2u);   /* VK_HANGUL */
-    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x19u, 0x00u, false) == 0xf1u);   /* VK_HANJA */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x15u, 0x00u, false) == 0x38e0u); /* VK_HANGUL */
+    P3_ASSERT(rs_win_llhook_to_xt_scancode(0x19u, 0x00u, false) == 0x1de0u); /* VK_HANJA */
     P3_ASSERT(rs_win_llhook_to_xt_scancode(0xa1u, 0x36u, false) == 0x36u);   /* VK_RSHIFT */
 
     /* Wire encoders (SPICE v2 flags16 sizes) */

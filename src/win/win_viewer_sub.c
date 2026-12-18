@@ -321,6 +321,7 @@ void rs_sub_viewers_sync(rs_viewer_win_t *vw) {
                     nullptr, nullptr, hinst, sv);
                 if (sh != nullptr) {
                     sv->hwnd = sh;
+                    rs_viewer_detach_host_ime(sh);
                     sv->last_w = mi.width;
                     sv->last_h = mi.height;
                     rs_win_apply_window_icon(sh, hinst);

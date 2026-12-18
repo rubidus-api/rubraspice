@@ -41,6 +41,7 @@ A profile can reach its SPICE server through RubraSpice's own WireGuard client, 
 - **Keepalive**: while connected, RubraSpice sends a small keepalive every 25 s (or every `PersistentKeepalive` seconds if the `.conf` sets it), so the server can still reach it through NAT after a quiet spell.
 - **Security**: the router is authenticated by its public key from the `.conf` (WireGuard's Noise handshake); someone in between can block the connection but not read or change it. **Remove tunnel** (then **Save Profile**) deletes the encrypted settings.
 - **Log and Session Info**: `[Tunnel]` lines record the handshake (round trip), session renewals every two minutes, and failures; the Session Info **Tunnel** line shows the tunnel address, handshakes, packets and dropped packets. Neither shows keys or the endpoint.
+- **Trademark**: "WireGuard" and the "WireGuard" logo are registered trademarks of Jason A. Donenfeld. RubraSpice's tunnel is an independent implementation of the protocol, written from the published protocol description; it is not made by, endorsed by, or affiliated with the WireGuard project ([wireguard.com](https://www.wireguard.com/)).
 
 ## Current Scope and Limitations
 

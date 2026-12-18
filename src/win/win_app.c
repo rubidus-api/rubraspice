@@ -11,7 +11,8 @@ int rs_win_app_run(HINSTANCE hInstance) {
     (void)InitCommonControlsEx(&icc);
 
     rs_win_log_init();
-    rs_win_app_t app = { 0 };
+    static rs_win_app_t app;   /* large (kept config sections): not on the stack */
+    memset(&app, 0, sizeof(app));
     app.hinst = hInstance;
     app.alloc = proven_heap_allocator();
     rs_init_ini_path(&app);
@@ -29,7 +30,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
         .flags = SLIT_GUI_UNICODE_GLYPHS | SLIT_GUI_TIGHT,
         .width_dip = 540,
         /* The details, then one 26 DIP row per saved connection (up to 10; more scroll). */
-        .height_dip = 350 + 26 * (int)(app.profiles.count < 1u ? 1u : (app.profiles.count > 10u ? 10u : app.profiles.count)),
+        .height_dip = 350 + 26 * (int)(rs_conn_row_count(&app) < 1u ? 1u : (rs_conn_row_count(&app) > 10u ? 10u : rs_conn_row_count(&app))),
         .edit_lines = 1,
     };
     if (slit_gui_create(&desc, &app.conn_win) != SLIT_GUI_OK || app.conn_win == nullptr) {
@@ -40,6 +41,16 @@ int rs_win_app_run(HINSTANCE hInstance) {
     rs_win_title_with_version(title, 64u, L"Connections");
     SetWindowTextW(slit_gui_hwnd(app.conn_win), title);
     rs_win_apply_window_icon(slit_gui_hwnd(app.conn_win), hInstance);
+    if (app.cfg_unread) {
+        wchar_t msgt[400];
+        _snwprintf(msgt, 400u,
+                   L"rubraspice.ini could not be read: %ls.\n\n"
+                   L"RubraSpice starts without its saved connections and settings, and will not save "
+                   L"changes until the file is fixed or moved away, so the file is not overwritten.",
+                   app.cfg_problem);
+        msgt[399] = L'\0';
+        (void)MessageBoxW(slit_gui_hwnd(app.conn_win), msgt, title, MB_OK | MB_ICONWARNING);
+    }
 
     MSG msg = { 0 };
     for (;;) {
@@ -59,6 +70,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
     rs_win_info_close();
     rs_win_guest_help_close();
     rs_win_log_close_window();
+    rs_config_keep_clear(&app.cfg_keep, app.alloc);
     rs_win_log_shutdown();
     return (int)msg.wParam;
 }

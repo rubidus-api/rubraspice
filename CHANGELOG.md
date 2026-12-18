@@ -6,20 +6,24 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-18
+
+### Fixed
+
+- **`rubraspice.ini` keeps what this version cannot read.** One line this version did not accept (for example a tunnel value written by a newer RubraSpice) made it start with no profiles, and the next save erased them all. Now the readable profiles load, a profile it cannot read is kept as it is and shown grey in Saved Connections (its ✕ removes it), unknown keys are written back, and a file that cannot be read at all is never overwritten: RubraSpice says so at start. A `password=` line typed into the file is still never written back.
+- The connection error shown in the session window said "See the Messages _Log window": the `&` was drawn as an underline prefix.
+
 ## [0.2.7] - 2026-12-18
 
 ### Fixed
 
 - **Old button names in messages and help**: the log hints for a missing sound device or shared-folder port pointed to the removed `?` button; they now say *M > Help: Guest Setup*. Guest Setup Help, its status line and the clipboard tooltip named **Clip.**, **Up**, **Share** and "turn Fit on"; they now name the **M** menu items and **Fit** → *Guest Resolution Follows the Window*. The manual and README say the same.
+- **The Hangul key (한/영) and the Hanja key reach the guest.** They were sent as the one-byte codes F2/F1, which a SPICE server reads as key releases, so the guest never saw them; on a Korean keyboard layout this also took right Alt (which Windows turns into the Hangul key) and right Ctrl. They are now sent as right Alt and right Ctrl, which a Korean Windows guest turns back into Hangul and Hanja.
+- **The host's input method stays out of the session window.** A Korean input method on the host (for example RubraKey or the Microsoft IME) took the Hangul key and right Alt to switch the host's own input mode when input was not captured; the session window no longer has an input method, so these keys go to the guest.
 
 ### Changed
 
 - **Tunnel wording and trademark notice**: the README describes the tunnel as a VPN tunnel that imports the router's `.conf`; the manual's tunnel section carries the WireGuard trademark notice and says RubraSpice's tunnel is an independent implementation, not affiliated with the WireGuard project.
-
-### Fixed
-
-- **The Hangul key (한/영) and the Hanja key reach the guest.** They were sent as the one-byte codes F2/F1, which a SPICE server reads as key releases, so the guest never saw them; on a Korean keyboard layout this also took right Alt (which Windows turns into the Hangul key) and right Ctrl. They are now sent as right Alt and right Ctrl, which a Korean Windows guest turns back into Hangul and Hanja.
-- **The host's input method stays out of the session window.** A Korean input method on the host (for example RubraKey or the Microsoft IME) took the Hangul key and right Alt to switch the host's own input mode when input was not captured; the session window no longer has an input method, so these keys go to the guest.
 
 ## [0.2.6] - 2026-12-18
 

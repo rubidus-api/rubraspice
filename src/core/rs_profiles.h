@@ -41,6 +41,8 @@ proven_err_t rs_profile_list_remove(rs_profile_list_t *list, proven_u8str_view_t
 const rs_profile_t *rs_profile_list_find(const rs_profile_list_t *list, proven_u8str_view_t name);
 
 proven_err_t rs_profiles_parse(rs_profile_list_t *list, proven_u8str_view_t text);
+/* Appends one profile's section (header and keys, no blank line after); validates it first. */
+proven_err_t rs_profile_format_one(const rs_profile_t *p, proven_allocator_t alloc, proven_u8str_t *out);
 proven_err_t rs_profiles_format(
     const rs_profile_list_t *list,
     proven_allocator_t alloc,

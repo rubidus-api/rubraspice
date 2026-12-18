@@ -162,7 +162,10 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
     (void)slit_gui_text(w, L"Saved Connections", SLIT_GUI_HEADING | SLIT_GUI_BOLD);
     (void)slit_gui_break(w);
 
-    if (app->profiles.count == 0u) {
+    if (app->cfg_unread) {
+        (void)slit_gui_text(w, L"(rubraspice.ini could not be read: changes are not saved; see Messages)", SLIT_GUI_ERROR);
+        (void)slit_gui_break(w);
+    } else if (rs_conn_row_count(app) == 0u) {
         (void)slit_gui_text(w, L"(no saved connections yet: enter the details above and Save Profile)", SLIT_GUI_MUTED);
         (void)slit_gui_break(w);
     } else {
@@ -202,8 +205,60 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
             (void)slit_gui_break(w);
         }
     }
+    /* Sections this version cannot read stay in the file; shown grey so they can be removed. */
+    size_t kept = rs_config_keep_sections(&app->cfg_keep);
+    for (size_t k = 0u; k < kept; ++k) {
+        const rs_config_kept_t *ks = rs_config_keep_section_at(&app->cfg_keep, k);
+        wchar_t wname[RS_PROFILE_NAME_CAP];
+        rs_utf8_to_wide(ks->name, wname, RS_PROFILE_NAME_CAP);
+        wchar_t row[256];
+        _snwprintf(row, 256u, L"%ls%ls  (cannot be read: a newer RubraSpice or damaged; kept)",
+                   wname[0] != L'\0' ? wname : L"(no name)", ks->name_cut && wname[0] != L'\0' ? L"\u2026" : L"");
+        row[255] = L'\0';
+        slit_gui_box b = {
+            .id = 0,
+            .text = row,
+            .len = -1,
+            .style = SLIT_GUI_MUTED,
+            .width = RS_CONN_ROW_W,
+        };
+        (void)slit_gui_put(w, &b);
+        slit_gui_box del = {
+            .id = ID_CONN_KEPT_DEL_BASE,
+            .index = (int)k,
+            .text = L"\u2715",
+            .len = -1,
+            .behaviour = SLIT_GUI_B_PRESS,
+            .flags = SLIT_GUI_ALIGN_CENTER,
+            .width = 28,
+        };
+        (void)slit_gui_put(w, &del);
+        (void)slit_gui_break(w);
+    }
 
     (void)slit_gui_break(w);
+}
+
+size_t rs_conn_row_count(const rs_win_app_t *app) {
+    return app->profiles.count + rs_config_keep_sections(&app->cfg_keep);
+}
+
+/* Removes kept section `k` from the file after asking (No is the default). */
+static bool rs_conn_delete_kept(rs_win_app_t *app, slit_gui_win *w, int k) {
+    const rs_config_kept_t *ks = (k >= 0) ? rs_config_keep_section_at(&app->cfg_keep, (size_t)k) : nullptr;
+    if (ks == nullptr) return false;
+    wchar_t ask[300] = { 0 }, wname[RS_PROFILE_NAME_CAP] = { 0 };
+    rs_utf8_to_wide(ks->name, wname, RS_PROFILE_NAME_CAP);
+    _snwprintf(ask, 300u,
+               L"Remove \"%ls\" from rubraspice.ini?\n\nThis RubraSpice cannot read it (it was saved by a "
+               L"newer version, or it is damaged). A newer RubraSpice may still use it.", wname);
+    ask[299] = L'\0';
+    if (MessageBoxW(slit_gui_hwnd(w), ask, L"RubraSpice", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+        return false;
+    }
+    rs_config_keep_drop_section(&app->cfg_keep, app->alloc, (size_t)k);
+    (void)slit_gui_set_status(w, rs_save_config_to_disk(app) ? L"Removed" : L"Failed to save rubraspice.ini");
+    return true;
 }
 
 /* Deletes profile `idx` after asking (No is the default), then saves. The editor keeps an
@@ -219,6 +274,7 @@ static bool rs_conn_delete_profile(rs_win_app_t *app, slit_gui_win *w, int idx) 
         return false;
     }
     proven_u8str_view_t nm = proven_u8str_view_from_cstr(app->profiles.items[idx].name);
+    rs_config_keep_drop_profile(&app->cfg_keep, app->alloc, nm);
     (void)rs_profile_list_remove(&app->profiles, nm);
     (void)rs_save_config_to_disk(app);
     if (idx == app->selected_idx) {
@@ -403,6 +459,10 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             rs_win_log_append_utf8("WARN", "[Profile] Invalid profile fields (need Name, Host, Port 1..65535)");
             return false;
         }
+        if (rs_config_keep_has_section(&app->cfg_keep, proven_u8str_view_from_cstr(p.name))) {
+            (void)slit_gui_set_status(w, L"That name belongs to a kept section this version cannot read: choose another");
+            return false;
+        }
         if (!proven_is_ok(rs_profile_list_add_or_update(&app->profiles, &p)) ||
             !rs_save_config_to_disk(app)) {
             (void)slit_gui_set_status(w, L"Failed to save rubraspice.ini");
@@ -420,6 +480,9 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
 
     case ID_CONN_ROW_DEL_BASE:
         return rs_conn_delete_profile(app, w, e->index);
+
+    case ID_CONN_KEPT_DEL_BASE:
+        return rs_conn_delete_kept(app, w, e->index);
 
     case ID_CONN_BTN_SETTINGS:
         if (rs_win_settings_dialog(app->hinst, slit_gui_hwnd(w), &app->settings)) {

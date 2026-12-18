@@ -16,7 +16,8 @@ ca_path=C:\certs\spice-ca.pem
 
 - Up to `32` profiles are supported (`RS_MAX_PROFILES`).
 - Profile names reject control characters, `[`, `]`, and `=`; hosts reject whitespace and control bytes; ports require `1..65535`.
-- Unknown keys—including any hand-edited `password=` line—are ignored by `rs_profiles_parse` and never rewritten by `rs_profiles_format`.
+- A hand-edited `password=` line (or `passwd`, `pass`, `pwd`, `ticket`, `secret`, `token`) is ignored and never written back.
+- **Moving the `.ini` between versions**: what this version cannot read stays in the file. Unknown keys are written back at the end of their section; a profile section it cannot read (written by a newer RubraSpice, or damaged) is kept as it is and shown grey in Saved Connections, where its ✕ removes it; a new profile cannot take its name. If the file cannot be read at all (larger than 1 MiB, unreadable, not text), RubraSpice says so at start and saves nothing until the file is fixed or moved away.
 - No password or SPICE ticket is ever accepted on the command line.
 
 ## Transport & Surface Guardrails
@@ -34,7 +35,7 @@ A profile can reach its SPICE server through RubraSpice's own WireGuard client, 
 3. Set **Host** to the SPICE server's IPv4 address inside the tunnel (it must be covered by the `.conf`'s `AllowedIPs`; names are not resolved through the tunnel yet), then **Save Profile**.
 4. **Connect**: the **SPICE Authentication** dialog also asks for the **Tunnel password**. RubraSpice opens the settings with it, completes the WireGuard handshake (up to 15 s), then opens the SPICE channels through it. **Verify TLS** still applies inside the tunnel.
 
-- **Storage**: the `.conf` is stored only encrypted with your password (`wg_conf_sealed=` in `rubraspice.ini`), so the `.ini` can be copied to another PC or Windows user and used there with the same password. The value names its algorithms, for example `$rswg1$argon2id$v=19,m=65536,t=10,p=1$xchacha20-poly1305$...`: the key is derived from the password with Argon2id (64 MiB, 3 passes) and the settings are encrypted with XChaCha20-Poly1305. A later version can add algorithms and still read this form; a value written by a newer version with an algorithm this one does not know is refused with its name.
+- **Storage**: the `.conf` is stored only encrypted with your password (`wg_conf_sealed=` in `rubraspice.ini`), so the `.ini` can be copied to another PC or Windows user and used there with the same password. The value names its algorithms, for example `$rswg1$argon2id$v=19,m=65536,t=10,p=1$xchacha20-poly1305$...`: the key is derived from the password with Argon2id (64 MiB, 10 passes) and the settings are encrypted with XChaCha20-Poly1305. A later version can add algorithms and still read this form; a value written by a newer version with an algorithm this one does not know is refused with its name.
 - **Password**: asked at every connect and never saved; it is wiped as soon as the settings are open. A password is required (1 to 256 bytes); there is no minimum length, but anyone who gets the `.ini` can try passwords offline, so use a long one. To change it, select the profile, click **Change password...** on the Tunnel row, type the current password and the new one twice, then **Save Profile** (copies of the `.ini` elsewhere keep the old password). A forgotten password cannot be recovered: import the `.conf` again.
 - **Host-side keys**: keys that configure a host (`PostUp`, `ListenPort`, `Table`, ...) are dropped and never run; IPv6 entries are skipped.
 - **No direct fallback**: if the password is wrong (`Wrong tunnel password (or damaged settings)`), **Host** is not inside `AllowedIPs`, or the handshake gets no answer, the profile does not connect at all.

@@ -971,13 +971,13 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                     }
                     full_msg[511] = L'\0';
                     RECT calc = tr;
-                    int th = DrawTextW(hdc, full_msg, -1, &calc, DT_CALCRECT | DT_CENTER | DT_WORDBREAK);
+                    int th = DrawTextW(hdc, full_msg, -1, &calc, DT_CALCRECT | DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
                     RECT draw_r = tr;
                     int avail = tr.bottom - tr.top;
                     if (th < avail) {
                         draw_r.top = tr.top + (avail - th) / 2;
                     }
-                    DrawTextW(hdc, full_msg, -1, &draw_r, DT_CENTER | DT_WORDBREAK);
+                    DrawTextW(hdc, full_msg, -1, &draw_r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
                     SelectObject(hdc, old_f);
                 }
             }

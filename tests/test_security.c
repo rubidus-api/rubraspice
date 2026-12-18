@@ -16,6 +16,7 @@
 
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SEC_ASSERT(expr)                                                          \
@@ -1617,6 +1618,232 @@ static int test_batch2_link_and_conn_hardening(void) {
     return 0;
 }
 
+/* ini-preserve (R3.14, T033): what this version cannot read survives a save. */
+static bool sec_view_has(proven_u8str_view_t hay, const char *needle) {
+    size_t n = strlen(needle);
+    if (n == 0u || hay.size < n) return n == 0u;
+    for (size_t i = 0u; i + n <= hay.size; ++i) {
+        if (memcmp(hay.ptr + i, needle, n) == 0) return true;
+    }
+    return false;
+}
+
+static bool sec_u8eq(const proven_u8str_t *x, const proven_u8str_t *y) {
+    proven_u8str_view_t a = proven_u8str_as_view(x), b = proven_u8str_as_view(y);
+    return a.size == b.size && (a.size == 0u || memcmp(a.ptr, b.ptr, a.size) == 0);
+}
+
+static proven_u8str_view_t sec_cview(const char *s) {
+    return (proven_u8str_view_t){ .ptr = (const uint8_t *)s, .size = strlen(s) };
+}
+
+static int test_ini_keep(void) {
+    proven_allocator_t a = proven_heap_allocator();
+    rs_profile_list_t pl;
+    rs_global_settings_t gs;
+    rs_config_keep_t *keep = calloc(1u, sizeof(*keep));
+    SEC_ASSERT(keep != nullptr);
+    rs_config_keep_init(keep);
+
+    /* The counterexample: a newer version's over-long tunnel value next to a good profile. Today's
+     * strict parse fails the whole file, so the good profile was lost on the next save. */
+    size_t big_n = RS_PROFILE_WG_CAP + 100u;
+    char *big = malloc(big_n + 256u);
+    SEC_ASSERT(big != nullptr);
+    int hn = snprintf(big, 256u,
+                      "[settings]\nscale_mode=fit\nfuture_setting=7\n\n[good]\nhost=10.0.0.1\nport=5900\ntls=1\nca_path=\n"
+                      "future_key=abc\n\n[newer]\n# a comment kept with it\nhost=10.0.0.2\nport=5901\nwg_conf_sealed=");
+    SEC_ASSERT(hn > 0);
+    memset(big + hn, 'Q', big_n);
+    memcpy(big + hn + big_n, "\ntls=0\n", 8u);
+    proven_u8str_view_t bigv = sec_cview(big);
+    SEC_ASSERT(rs_config_parse(&pl, &gs, bigv) != PROVEN_OK);
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, keep, a, bigv) == PROVEN_OK);
+    SEC_ASSERT(pl.count == 1u && strcmp(pl.items[0].name, "good") == 0);
+    SEC_ASSERT(rs_config_keep_sections(keep) == 1u);
+    SEC_ASSERT(strcmp(rs_config_keep_section_at(keep, 0u)->name, "newer") == 0);
+    SEC_ASSERT(rs_config_keep_has_section(keep, PROVEN_LIT("newer")));
+    SEC_ASSERT(!rs_config_keep_has_section(keep, PROVEN_LIT("good")));
+
+    proven_u8str_t out1 = { 0 };
+    SEC_ASSERT(rs_config_format_keep(&pl, &gs, keep, a, &out1) == PROVEN_OK);
+    proven_u8str_view_t o1 = proven_u8str_as_view(&out1);
+    const char *newer_at = strstr(big, "[newer]");
+    SEC_ASSERT(newer_at != nullptr && sec_view_has(o1, newer_at));       /* byte for byte */
+    SEC_ASSERT(sec_view_has(o1, "future_setting=7\n"));
+    SEC_ASSERT(sec_view_has(o1, "future_key=abc\n"));
+    SEC_ASSERT(sec_view_has(o1, "[good]\nhost=10.0.0.1\n"));
+
+    /* Idempotent: reading and writing the output again changes nothing. */
+    rs_config_keep_t *keep2 = calloc(1u, sizeof(*keep2));
+    SEC_ASSERT(keep2 != nullptr);
+    rs_config_keep_init(keep2);
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, keep2, a, o1) == PROVEN_OK);
+    proven_u8str_t out2 = { 0 };
+    SEC_ASSERT(rs_config_format_keep(&pl, &gs, keep2, a, &out2) == PROVEN_OK);
+    SEC_ASSERT(sec_u8eq(&out2, &out1));
+    proven_u8str_destroy(a, &out2);
+    rs_config_keep_clear(keep2, a);
+
+    /* Deleting the profile drops its kept lines; deleting the kept section drops it. */
+    SEC_ASSERT(rs_profile_list_remove(&pl, PROVEN_LIT("good")) == PROVEN_OK);
+    rs_config_keep_drop_profile(keep, a, PROVEN_LIT("good"));
+    rs_config_keep_drop_section(keep, a, 0u);
+    SEC_ASSERT(rs_config_keep_sections(keep) == 0u);
+    proven_u8str_t out3 = { 0 };
+    SEC_ASSERT(rs_config_format_keep(&pl, &gs, keep, a, &out3) == PROVEN_OK);
+    proven_u8str_view_t o3 = proven_u8str_as_view(&out3);
+    SEC_ASSERT(!sec_view_has(o3, "future_key") && !sec_view_has(o3, "[newer]"));
+    SEC_ASSERT(sec_view_has(o3, "future_setting=7\n"));
+    proven_u8str_destroy(a, &out3);
+    proven_u8str_destroy(a, &out1);
+    rs_config_keep_clear(keep, a);
+    free(big);
+
+    /* A file this version wrote reads back with nothing kept and writes back byte-identical. */
+    rs_profile_list_t wpl;
+    rs_profile_list_init(&wpl);
+    rs_global_settings_t wgs;
+    rs_settings_defaults(&wgs);
+    rs_profile_t p1 = { .name = "one", .host = "10.0.0.1", .port = 5900u, .use_tls = true };
+    rs_profile_t p2 = { .name = "two", .host = "10.0.0.2", .port = 5901u, .use_tls = false };
+    SEC_ASSERT(rs_profile_list_add_or_update(&wpl, &p1) == PROVEN_OK);
+    SEC_ASSERT(rs_profile_list_add_or_update(&wpl, &p2) == PROVEN_OK);
+    proven_u8str_t wtxt = { 0 };
+    SEC_ASSERT(rs_config_format(&wpl, &wgs, a, &wtxt) == PROVEN_OK);
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, keep, a, proven_u8str_as_view(&wtxt)) == PROVEN_OK);
+    SEC_ASSERT(keep->count == 0u && pl.count == 2u);
+    proven_u8str_t wtxt2 = { 0 };
+    SEC_ASSERT(rs_config_format_keep(&pl, &gs, keep, a, &wtxt2) == PROVEN_OK);
+    SEC_ASSERT(sec_u8eq(&wtxt2, &wtxt));
+    proven_u8str_destroy(a, &wtxt2);
+    proven_u8str_destroy(a, &wtxt);
+
+    /* Lead lines, a bad port, a bad bool, a key line with no "=", a broken header, CRLF and a
+     * last line without a newline: the readable parts load, the rest comes back. */
+    static const char mixed[] =
+        "future_top=1\n"
+        "[settings]\r\n"
+        "download_dir=/tmp/bad\x7f" "dir\r\n"
+        "log_verbose=1\r\n"
+        "[bad_port]\r\n"
+        "host=10.0.0.3\r\n"
+        "port=70000\r\n"
+        "\r\n"
+        "[bad_tls]\n"
+        "host=10.0.0.4\n"
+        "port=5902\n"
+        "tls=maybe\n"
+        "[no_eq]\n"
+        "host=10.0.0.5\n"
+        "port=5903\n"
+        "just words\n"
+        "[ok]\n"
+        "host=10.0.0.6\n"
+        "port=5904\n"
+        "[broken\n"
+        "[last]\n"
+        "host=10.0.0.7\n"
+        "port=5905";
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, keep, a, sec_cview(mixed)) == PROVEN_OK);
+    SEC_ASSERT(pl.count == 1u);
+    SEC_ASSERT(rs_profile_list_find(&pl, PROVEN_LIT("last")) != nullptr);
+    SEC_ASSERT(rs_profile_list_find(&pl, PROVEN_LIT("ok")) == nullptr);   /* "[broken" is its line */
+    SEC_ASSERT(gs.log_verbose && gs.download_dir[0] == '\0');
+    SEC_ASSERT(rs_config_keep_sections(keep) == 4u);
+    proven_u8str_t mo = { 0 };
+    SEC_ASSERT(rs_config_format_keep(&pl, &gs, keep, a, &mo) == PROVEN_OK);
+    proven_u8str_view_t mv = proven_u8str_as_view(&mo);
+    SEC_ASSERT(mv.size > 13u && memcmp(mv.ptr, "future_top=1\n", 13u) == 0);
+    SEC_ASSERT(sec_view_has(mv, "download_dir=/tmp/bad\x7f" "dir\r\n"));
+    SEC_ASSERT(sec_view_has(mv, "[bad_port]\r\nhost=10.0.0.3\r\nport=70000\r\n\r\n"));
+    SEC_ASSERT(sec_view_has(mv, "[bad_tls]\nhost=10.0.0.4\nport=5902\ntls=maybe\n"));
+    SEC_ASSERT(sec_view_has(mv, "[no_eq]\nhost=10.0.0.5\nport=5903\njust words\n"));
+    SEC_ASSERT(sec_view_has(mv, "[ok]\nhost=10.0.0.6\nport=5904\n[broken\n"));
+    SEC_ASSERT(sec_view_has(mv, "[last]\nhost=10.0.0.7\nport=5905\n"));
+    rs_config_keep_t *k3 = calloc(1u, sizeof(*k3));
+    SEC_ASSERT(k3 != nullptr);
+    rs_config_keep_init(k3);
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, k3, a, mv) == PROVEN_OK);
+    proven_u8str_t mo2 = { 0 };
+    SEC_ASSERT(rs_config_format_keep(&pl, &gs, k3, a, &mo2) == PROVEN_OK);
+    SEC_ASSERT(sec_u8eq(&mo2, &mo));
+    proven_u8str_destroy(a, &mo2);
+    proven_u8str_destroy(a, &mo);
+    rs_config_keep_clear(k3, a);
+    rs_config_keep_clear(keep, a);
+
+    /* A password typed into the file is never written back, wherever it stands. */
+    static const char secrets[] =
+        "password=lead1\n[settings]\nPassword = s1\nlog_verbose=1\n[p]\nhost=10.0.0.1\nport=5900\npassword=p1\nticket=t1\nx=1\n"
+        "[q]\nhost=10.0.0.2\nport=0\npasswd=q1\ntoken = q2\ny=2\n";
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, keep, a, sec_cview(secrets)) == PROVEN_OK);
+    proven_u8str_t so = { 0 };
+    SEC_ASSERT(rs_config_format_keep(&pl, &gs, keep, a, &so) == PROVEN_OK);
+    proven_u8str_view_t sv = proven_u8str_as_view(&so);
+    SEC_ASSERT(!sec_view_has(sv, "lead1") && !sec_view_has(sv, "s1\n") && !sec_view_has(sv, "p1") &&
+               !sec_view_has(sv, "t1") && !sec_view_has(sv, "q1") && !sec_view_has(sv, "q2"));
+    SEC_ASSERT(sec_view_has(sv, "x=1\n") && sec_view_has(sv, "[q]\nhost=10.0.0.2\nport=0\ny=2\n"));
+    proven_u8str_destroy(a, &so);
+    rs_config_keep_clear(keep, a);
+
+    /* More profiles than the list holds: the extra one is kept, not dropped. */
+    char many[40u * 48u];
+    size_t mn = 0u;
+    for (unsigned i = 0u; i < RS_MAX_PROFILES + 1u; ++i) {
+        int w = snprintf(many + mn, sizeof(many) - mn, "[p%u]\nhost=10.0.0.%u\nport=5900\n", i, i + 1u);
+        SEC_ASSERT(w > 0);
+        mn += (size_t)w;
+    }
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, keep, a, (proven_u8str_view_t){ .ptr = (const uint8_t *)many, .size = mn }) == PROVEN_OK);
+    SEC_ASSERT(pl.count == RS_MAX_PROFILES && rs_config_keep_sections(keep) == 1u);
+    rs_config_keep_clear(keep, a);
+
+    /* Not text: refused, nothing kept, outputs untouched. */
+    const char nul_ini[24] = "[a]\nhost=x\0y\nport=5900\n";
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, keep, a, (proven_u8str_view_t){ .ptr = (const uint8_t *)nul_ini, .size = sizeof(nul_ini) }) == PROVEN_ERR_INVALID_FORMAT);
+    SEC_ASSERT(keep->count == 0u && pl.count == RS_MAX_PROFILES);
+
+    /* Fuzz: mutated files either load or are refused; a loaded one writes, reads and writes again
+     * to the same bytes. */
+    static const char seed[] =
+        "lead=1\n[settings]\nscale_mode=fit\nx_new=2\n[a]\nhost=10.0.0.1\nport=5900\nk=v\n"
+        "[b]\nhost=10.0.0.2\nport=99999\n[c]\nhost=h\nport=1\ntls=0\nca_path=/x\n";
+    uint8_t buf[sizeof(seed) + 8u];
+    uint32_t rng = 0x2468aceu;
+    for (int it = 0; it < 4000; ++it) {
+        memcpy(buf, seed, sizeof(seed) - 1u);
+        size_t n = sizeof(seed) - 1u;
+        int edits = 1 + (int)(rng % 4u);
+        for (int e = 0; e < edits; ++e) {
+            rng = rng * 1664525u + 1013904223u;
+            size_t pos = (rng >> 8) % n;
+            static const uint8_t alphabet[] = "[]=\n\r#; ax0\x7f\xff";
+            buf[pos] = alphabet[(rng >> 20) % (sizeof(alphabet) - 1u)];
+        }
+        rs_config_keep_init(k3);
+        proven_err_t pe = rs_config_parse_keep(&pl, &gs, k3, a, (proven_u8str_view_t){ .ptr = buf, .size = n });
+        if (pe != PROVEN_OK) { SEC_ASSERT(k3->count == 0u); continue; }
+        proven_u8str_t f1 = { 0 }, f2 = { 0 };
+        SEC_ASSERT(rs_config_format_keep(&pl, &gs, k3, a, &f1) == PROVEN_OK);
+        rs_config_keep_clear(k3, a);
+        SEC_ASSERT(rs_config_parse_keep(&pl, &gs, k3, a, proven_u8str_as_view(&f1)) == PROVEN_OK);
+        SEC_ASSERT(rs_config_format_keep(&pl, &gs, k3, a, &f2) == PROVEN_OK);
+        if (!sec_u8eq(&f2, &f1)) {
+            proven_u8str_view_t v1 = proven_u8str_as_view(&f1), v2 = proven_u8str_as_view(&f2);
+            fprintf(stderr, "ini fuzz case %d not stable:\n%.*s\n----\n%.*s\n", it, (int)v1.size, (const char *)v1.ptr, (int)v2.size, (const char *)v2.ptr);
+            return 1;
+        }
+        proven_u8str_destroy(a, &f1);
+        proven_u8str_destroy(a, &f2);
+        rs_config_keep_clear(k3, a);
+    }
+    free(k3);
+    free(keep2);
+    free(keep);
+    return 0;
+}
+
 int test_security_run_all(void) {
     if (test_c01_copy_bits_overflow_and_clip() != 0) return 1;
     if (test_c02_quic_cross_line_rle() != 0) return 1;
@@ -1630,6 +1857,7 @@ int test_security_run_all(void) {
     if (test_r2_vdagent_inputs_cursor() != 0) return 1;
     if (test_r3_ini_and_config_hardening() != 0) return 1;
     if (test_toolbar_handle_settings() != 0) return 1;
+    if (test_ini_keep() != 0) return 1;
     if (test_batch2_link_and_conn_hardening() != 0) return 1;
     printf("rubraspice test_security: all RFC-0002/0003 adversarial tests passed\n");
     return 0;

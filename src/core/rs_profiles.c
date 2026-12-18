@@ -151,6 +151,24 @@ static proven_err_t rs_append_cstr_line(
     return proven_u8str_append_grow(alloc, out, proven_u8str_view_from_cstr(suffix));
 }
 
+proven_err_t rs_profile_format_one(const rs_profile_t *p, proven_allocator_t alloc, proven_u8str_t *out) {
+    if (p == nullptr || out == nullptr || !proven_alloc_is_valid(alloc)) return PROVEN_ERR_INVALID_ARG;
+    proven_err_t err = rs_profile_validate(p);
+    if (!proven_is_ok(err)) return err;
+    char port_buf[16];
+    snprintf(port_buf, sizeof(port_buf), "%u", (unsigned)p->port);
+    if (!proven_is_ok(err = rs_append_cstr_line(alloc, out, "[", p->name, "]\n")) ||
+        !proven_is_ok(err = rs_append_cstr_line(alloc, out, "host=", p->host, "\n")) ||
+        !proven_is_ok(err = rs_append_cstr_line(alloc, out, "port=", port_buf, "\n")) ||
+        !proven_is_ok(err = rs_append_cstr_line(alloc, out, "tls=", p->use_tls ? "1" : "0", "\n")) ||
+        !proven_is_ok(err = rs_append_cstr_line(alloc, out, "ca_path=", p->ca_path, "\n")) ||
+        (p->wg_conf_sealed[0] != '\0' &&
+         !proven_is_ok(err = rs_append_cstr_line(alloc, out, "wg_conf_sealed=", p->wg_conf_sealed, "\n")))) {
+        return err;
+    }
+    return PROVEN_OK;
+}
+
 proven_err_t rs_profiles_format(
     const rs_profile_list_t *list,
     proven_allocator_t alloc,
@@ -166,21 +184,8 @@ proven_err_t rs_profiles_format(
     proven_u8str_t s = created.value;
 
     for (size_t i = 0; i < list->count; ++i) {
-        const rs_profile_t *p = &list->items[i];
-        proven_err_t err = rs_profile_validate(p);
-        if (!proven_is_ok(err)) {
-            proven_u8str_destroy(alloc, &s);
-            return err;
-        }
-        char port_buf[16];
-        snprintf(port_buf, sizeof(port_buf), "%u", (unsigned)p->port);
-        if (!proven_is_ok(err = rs_append_cstr_line(alloc, &s, "[", p->name, "]\n")) ||
-            !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "host=", p->host, "\n")) ||
-            !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "port=", port_buf, "\n")) ||
-            !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "tls=", p->use_tls ? "1" : "0", "\n")) ||
-            !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "ca_path=", p->ca_path, "\n")) ||
-            (p->wg_conf_sealed[0] != '\0' &&
-             !proven_is_ok(err = rs_append_cstr_line(alloc, &s, "wg_conf_sealed=", p->wg_conf_sealed, "\n"))) ||
+        proven_err_t err = rs_profile_format_one(&list->items[i], alloc, &s);
+        if (!proven_is_ok(err) ||
             !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\n")))) {
             proven_u8str_destroy(alloc, &s);
             return err;

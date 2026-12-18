@@ -4,6 +4,7 @@
 #include "proven.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 
 static bool rs_parse_bool_strict(proven_u8str_view_t v, bool *out_val) {
@@ -502,14 +503,24 @@ static proven_err_t rs_cfg_append_kv(
     return proven_u8str_append_grow(alloc, out, PROVEN_LIT("\n"));
 }
 
-proven_err_t rs_config_format(
+static const rs_config_kept_t *rs_keep_find(
+    const rs_config_keep_t *keep, rs_keep_kind_t kind, proven_u8str_view_t name);
+
+static proven_err_t rs_config_format_impl(
     const rs_profile_list_t *profiles,
     const rs_global_settings_t *settings,
+    const rs_config_keep_t *keep,
     proven_allocator_t alloc,
     proven_u8str_t *out) {
     if (profiles == nullptr || settings == nullptr || out == nullptr || !proven_alloc_is_valid(alloc)) {
         return PROVEN_ERR_INVALID_ARG;
     }
+    if (profiles->count > RS_MAX_PROFILES || (keep != nullptr && keep->count > RS_CONFIG_KEEP_MAX)) {
+        return PROVEN_ERR_INVALID_STATE;
+    }
+    const proven_u8str_view_t no_name = { 0 };
+    const rs_config_kept_t *k_lead = rs_keep_find(keep, RS_KEEP_LEAD, no_name);
+    const rs_config_kept_t *k_set = rs_keep_find(keep, RS_KEEP_SETTINGS, no_name);
     rs_global_settings_t norm = *settings;
     rs_settings_normalize(&norm);
 
@@ -524,8 +535,10 @@ proven_err_t rs_config_format(
     snprintf(w_buf, sizeof(w_buf), "%u", (unsigned)norm.forced_width);
     snprintf(h_buf, sizeof(h_buf), "%u", (unsigned)norm.forced_height);
 
-    proven_err_t err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("[settings]\n"));
+    proven_err_t err = PROVEN_OK;
+    if (k_lead != nullptr) err = proven_u8str_append_grow(alloc, &s, proven_u8str_as_view(&k_lead->text));
     if (!proven_is_ok(err) ||
+        !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("[settings]\n"))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "default_tls", norm.default_tls ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "preferred_compression", rs_compression_name(norm.preferred_compression))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_pinned", norm.toolbar_pinned ? "1" : "0")) ||
@@ -553,24 +566,371 @@ proven_err_t rs_config_format(
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "smartcard_enabled", norm.smartcard_enabled ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "log_auto_open_on_error", norm.log_auto_open_on_error ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "log_verbose", norm.log_verbose ? "1" : "0")) ||
+        (k_set != nullptr &&
+         !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, proven_u8str_as_view(&k_set->text)))) ||
         !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\n")))) {
         proven_u8str_destroy(alloc, &s);
         return err;
     }
 
-    proven_u8str_t prof_text = { 0 };
-    err = rs_profiles_format(profiles, alloc, &prof_text);
-    if (!proven_is_ok(err)) {
-        proven_u8str_destroy(alloc, &s);
-        return err;
+    for (size_t i = 0u; i < profiles->count; ++i) {
+        const rs_profile_t *p = &profiles->items[i];
+        const rs_config_kept_t *kp = rs_keep_find(keep, RS_KEEP_PROFILE, proven_u8str_view_from_cstr(p->name));
+        if (!proven_is_ok(err = rs_profile_format_one(p, alloc, &s)) ||
+            (kp != nullptr &&
+             !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, proven_u8str_as_view(&kp->text)))) ||
+            !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\n")))) {
+            proven_u8str_destroy(alloc, &s);
+            return err;
+        }
     }
-    err = proven_u8str_append_grow(alloc, &s, proven_u8str_as_view(&prof_text));
-    proven_u8str_destroy(alloc, &prof_text);
-    if (!proven_is_ok(err)) {
-        proven_u8str_destroy(alloc, &s);
-        return err;
+    for (size_t i = 0u; keep != nullptr && i < keep->count; ++i) {
+        if (keep->items[i].kind != RS_KEEP_SECTION) continue;
+        if (!proven_is_ok(err = proven_u8str_append_grow(alloc, &s, proven_u8str_as_view(&keep->items[i].text)))) {
+            proven_u8str_destroy(alloc, &s);
+            return err;
+        }
     }
 
     *out = s;
+    return PROVEN_OK;
+}
+
+proven_err_t rs_config_format(
+    const rs_profile_list_t *profiles,
+    const rs_global_settings_t *settings,
+    proven_allocator_t alloc,
+    proven_u8str_t *out) {
+    return rs_config_format_impl(profiles, settings, nullptr, alloc, out);
+}
+
+proven_err_t rs_config_format_keep(
+    const rs_profile_list_t *profiles,
+    const rs_global_settings_t *settings,
+    const rs_config_keep_t *keep,
+    proven_allocator_t alloc,
+    proven_u8str_t *out) {
+    if (keep == nullptr) return PROVEN_ERR_INVALID_ARG;
+    return rs_config_format_impl(profiles, settings, keep, alloc, out);
+}
+
+/* ---- ini-preserve: keep what this version cannot read (R3.14) ---- */
+
+static const char *const k_rs_setting_keys[] = {
+    "default_tls", "preferred_compression", "toolbar_pinned", "toolbar_handle", "keep_aspect",
+    "toolbar_handle_edge", "toolbar_handle_pos", "scale_mode", "auto_capture_fullscreen",
+    "capture_on_connect", "clipboard_mode", "file_xfer_enabled", "download_policy", "download_dir",
+    "force_resolution", "forced_width", "forced_height", "hidpi_sync", "renderer", "audio_playback",
+    "audio_record", "webdav_enabled", "webdav_readonly", "webdav_share_dir", "smartcard_enabled",
+    "log_auto_open_on_error", "log_verbose",
+};
+
+static bool rs_setting_key_known(proven_u8str_view_t key) {
+    for (size_t i = 0u; i < sizeof(k_rs_setting_keys) / sizeof(k_rs_setting_keys[0]); ++i) {
+        if (proven_u8str_view_eq_ascii_ci(key, proven_u8str_view_from_cstr(k_rs_setting_keys[i])) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A line whose key looks like a secret is never kept: RubraSpice never writes a password, even
+ * one typed into the file by hand (manual chapter 3). */
+static bool rs_secret_key(proven_u8str_view_t key) {
+    static const char *const k_words[] = { "password", "passwd", "pass", "pwd", "ticket", "secret", "token" };
+    for (size_t i = 0u; i < sizeof(k_words) / sizeof(k_words[0]); ++i) {
+        if (proven_u8str_view_eq_ascii_ci(key, proven_u8str_view_from_cstr(k_words[i])) != 0) return true;
+    }
+    return false;
+}
+
+static bool rs_secret_line(proven_u8str_view_t raw_line) {
+    proven_u8str_view_t line = proven_u8str_view_trim(raw_line);
+    proven_size_t eq = proven_u8str_view_find(line, 0u, PROVEN_LIT("="));
+    if (line.size == 0u || line.ptr[0] == '#' || line.ptr[0] == ';' || eq == PROVEN_INDEX_NOT_FOUND) return false;
+    return rs_secret_key(proven_u8str_view_trim(proven_u8str_view_slice(line, 0u, eq)));
+}
+
+void rs_config_keep_init(rs_config_keep_t *keep) {
+    if (keep == nullptr) return;
+    memset(keep, 0, sizeof(*keep));
+}
+
+void rs_config_keep_clear(rs_config_keep_t *keep, proven_allocator_t alloc) {
+    if (keep == nullptr) return;
+    size_t n = keep->count <= RS_CONFIG_KEEP_MAX ? keep->count : RS_CONFIG_KEEP_MAX;
+    for (size_t i = 0u; i < n; ++i) proven_u8str_destroy(alloc, &keep->items[i].text);
+    memset(keep, 0, sizeof(*keep));
+}
+
+static bool rs_keep_name_is(const rs_config_kept_t *k, proven_u8str_view_t name) {
+    return !k->name_cut && proven_u8str_view_eq(proven_u8str_view_from_cstr(k->name), name) != 0;
+}
+
+static const rs_config_kept_t *rs_keep_find(
+    const rs_config_keep_t *keep, rs_keep_kind_t kind, proven_u8str_view_t name) {
+    if (keep == nullptr) return nullptr;
+    for (size_t i = 0u; i < keep->count && i < RS_CONFIG_KEEP_MAX; ++i) {
+        const rs_config_kept_t *k = &keep->items[i];
+        if (k->kind != kind) continue;
+        if (kind == RS_KEEP_LEAD || kind == RS_KEEP_SETTINGS || rs_keep_name_is(k, name)) return k;
+    }
+    return nullptr;
+}
+
+size_t rs_config_keep_sections(const rs_config_keep_t *keep) {
+    size_t n = 0u;
+    for (size_t i = 0u; keep != nullptr && i < keep->count && i < RS_CONFIG_KEEP_MAX; ++i) {
+        if (keep->items[i].kind == RS_KEEP_SECTION) n += 1u;
+    }
+    return n;
+}
+
+static size_t rs_keep_section_slot(const rs_config_keep_t *keep, size_t nth) {
+    for (size_t i = 0u; keep != nullptr && i < keep->count && i < RS_CONFIG_KEEP_MAX; ++i) {
+        if (keep->items[i].kind != RS_KEEP_SECTION) continue;
+        if (nth == 0u) return i;
+        nth -= 1u;
+    }
+    return SIZE_MAX;
+}
+
+const rs_config_kept_t *rs_config_keep_section_at(const rs_config_keep_t *keep, size_t i) {
+    size_t slot = rs_keep_section_slot(keep, i);
+    return slot == SIZE_MAX ? nullptr : &keep->items[slot];
+}
+
+bool rs_config_keep_has_section(const rs_config_keep_t *keep, proven_u8str_view_t name) {
+    for (size_t i = 0u; keep != nullptr && i < keep->count && i < RS_CONFIG_KEEP_MAX; ++i) {
+        const rs_config_kept_t *k = &keep->items[i];
+        if (k->kind == RS_KEEP_SECTION && (rs_keep_name_is(k, name) ||
+            proven_u8str_view_eq_ascii_ci(proven_u8str_view_from_cstr(k->name), name) != 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void rs_keep_remove_slot(rs_config_keep_t *keep, proven_allocator_t alloc, size_t slot) {
+    proven_u8str_destroy(alloc, &keep->items[slot].text);
+    memmove(&keep->items[slot], &keep->items[slot + 1u],
+            (keep->count - slot - 1u) * sizeof(keep->items[0]));
+    keep->count -= 1u;
+    memset(&keep->items[keep->count], 0, sizeof(keep->items[0]));
+}
+
+void rs_config_keep_drop_section(rs_config_keep_t *keep, proven_allocator_t alloc, size_t i) {
+    size_t slot = rs_keep_section_slot(keep, i);
+    if (slot != SIZE_MAX) rs_keep_remove_slot(keep, alloc, slot);
+}
+
+void rs_config_keep_drop_profile(rs_config_keep_t *keep, proven_allocator_t alloc, proven_u8str_view_t name) {
+    if (keep == nullptr) return;
+    for (size_t i = 0u; i < keep->count && i < RS_CONFIG_KEEP_MAX; ++i) {
+        if (keep->items[i].kind == RS_KEEP_PROFILE && rs_keep_name_is(&keep->items[i], name)) {
+            rs_keep_remove_slot(keep, alloc, i);
+            return;
+        }
+    }
+}
+
+/* Appends `bytes` (and a "\n" if they do not end in one) to the entry of that kind and name,
+ * making it if needed; a SECTION is always a new entry. */
+static proven_err_t rs_keep_add(
+    rs_config_keep_t *keep, proven_allocator_t alloc, rs_keep_kind_t kind,
+    proven_u8str_view_t name, proven_u8str_view_t bytes) {
+    rs_config_kept_t *k = nullptr;
+    if (kind != RS_KEEP_SECTION) k = (rs_config_kept_t *)rs_keep_find(keep, kind, name);
+    if (k == nullptr) {
+        if (keep->count >= RS_CONFIG_KEEP_MAX) return PROVEN_ERR_OUT_OF_BOUNDS;
+        k = &keep->items[keep->count];
+        memset(k, 0, sizeof(*k));
+        k->kind = kind;
+        if (name.size > 0u && name.size < sizeof(k->name)) {
+            memcpy(k->name, name.ptr, name.size);
+            k->name[name.size] = '\0';
+        } else if (name.size > 0u) {
+            memcpy(k->name, name.ptr, sizeof(k->name) - 1u);
+            k->name[sizeof(k->name) - 1u] = '\0';
+            k->name_cut = true;
+        } else {
+            k->name_cut = (kind == RS_KEEP_SECTION);
+        }
+        proven_result_u8str_t c = proven_u8str_create(alloc, bytes.size + 1u);
+        if (!proven_is_ok(c.err)) return c.err;
+        k->text = c.value;
+        keep->count += 1u;
+    }
+    proven_err_t err = proven_u8str_append_grow(alloc, &k->text, bytes);
+    if (proven_is_ok(err) && (bytes.size == 0u || bytes.ptr[bytes.size - 1u] != '\n')) {
+        err = proven_u8str_append_grow(alloc, &k->text, PROVEN_LIT("\n"));
+    }
+    return err;
+}
+
+typedef struct {
+    rs_profile_list_t     *profiles;
+    rs_config_keep_t      *keep;
+    proven_allocator_t     alloc;
+    proven_u8str_view_t    text;
+    rs_profile_t           cur;
+    bool                   cur_bad;
+    proven_u8str_view_t    cur_name;      /* the header's name, for a kept section */
+    size_t                 cur_start;     /* offset of the header line */
+    proven_u8str_t         cur_unknown;   /* unknown-key lines of the current profile */
+} rs_keep_parse_t;
+
+/* Ends the current profile section at offset `end`: loads it, or keeps it whole. */
+static proven_err_t rs_keep_end_profile(rs_keep_parse_t *st, size_t end) {
+    proven_err_t err = PROVEN_OK;
+    if (!st->cur_bad) {
+        proven_err_t add = rs_profile_list_add_or_update(st->profiles, &st->cur);
+        if (add == PROVEN_ERR_NOMEM) return add;
+        st->cur_bad = !proven_is_ok(add);
+    }
+    if (st->cur_bad) {
+        proven_u8str_view_t sec = proven_u8str_view_slice(st->text, st->cur_start, end - st->cur_start);
+        proven_u8str_t clean = { 0 };
+        proven_u8str_view_split_t sl = proven_u8str_view_split(sec, PROVEN_LIT("\n"));
+        proven_u8str_view_t ln = { 0 };
+        bool first = true;
+        while (proven_is_ok(err) && proven_u8str_view_split_next(&sl, &ln)) {
+            size_t lend = (size_t)(ln.ptr - sec.ptr) + ln.size;
+            bool has_nl = lend < sec.size;
+            if (!first && rs_secret_line(ln)) continue;
+            first = false;
+            err = proven_u8str_append_grow(st->alloc, &clean, ln);
+            if (proven_is_ok(err) && has_nl) err = proven_u8str_append_grow(st->alloc, &clean, PROVEN_LIT("\n"));
+        }
+        if (proven_is_ok(err)) {
+            err = rs_keep_add(st->keep, st->alloc, RS_KEEP_SECTION, st->cur_name, proven_u8str_as_view(&clean));
+        }
+        proven_u8str_destroy(st->alloc, &clean);
+    } else if (proven_u8str_as_view(&st->cur_unknown).size > 0u) {
+        err = rs_keep_add(st->keep, st->alloc, RS_KEEP_PROFILE, proven_u8str_view_from_cstr(st->cur.name),
+                          proven_u8str_as_view(&st->cur_unknown));
+    }
+    proven_u8str_destroy(st->alloc, &st->cur_unknown);
+    st->cur_unknown = (proven_u8str_t){ 0 };
+    return err;
+}
+
+/* A profile key line: false when the value is refused (the section is then kept whole). */
+static bool rs_keep_profile_kv(rs_profile_t *cur, proven_u8str_view_t key, proven_u8str_view_t val, bool *known) {
+    *known = true;
+    if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("host")) != 0) {
+        return proven_is_ok(rs_copy_section_cstr(cur->host, sizeof(cur->host), val));
+    }
+    if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("port")) != 0) {
+        proven_u32 port_u32 = 0u;
+        if (!proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &port_u32)) ||
+            port_u32 == 0u || port_u32 > 65535u) {
+            return false;
+        }
+        cur->port = (uint16_t)port_u32;
+        return true;
+    }
+    if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("tls")) != 0) {
+        bool tls_v = true;
+        if (!rs_parse_bool_strict(val, &tls_v)) return false;
+        cur->use_tls = tls_v;
+        return true;
+    }
+    if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("ca_path")) != 0) {
+        return proven_is_ok(rs_copy_section_cstr(cur->ca_path, sizeof(cur->ca_path), val));
+    }
+    if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("wg_conf_sealed")) != 0) {
+        return proven_is_ok(rs_copy_section_cstr(cur->wg_conf_sealed, sizeof(cur->wg_conf_sealed), val));
+    }
+    *known = false;
+    return true;
+}
+
+proven_err_t rs_config_parse_keep(
+    rs_profile_list_t *profiles,
+    rs_global_settings_t *settings,
+    rs_config_keep_t *keep,
+    proven_allocator_t alloc,
+    proven_u8str_view_t text) {
+    if (profiles == nullptr || settings == nullptr || keep == nullptr || !proven_alloc_is_valid(alloc)) {
+        return PROVEN_ERR_INVALID_ARG;
+    }
+    if (keep->count != 0u) return PROVEN_ERR_INVALID_STATE;
+    if (text.size > 0u && text.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
+    if (text.size > 0u && memchr(text.ptr, '\0', text.size) != nullptr) return PROVEN_ERR_INVALID_FORMAT;
+    if (text.size >= 3u && text.ptr[0] == 0xefu && text.ptr[1] == 0xbbu && text.ptr[2] == 0xbfu) {
+        text = proven_u8str_view_slice(text, 3u, text.size - 3u);
+    }
+
+    rs_profile_list_t tmp_profiles;
+    rs_global_settings_t tmp_settings;
+    rs_profile_list_init(&tmp_profiles);
+    rs_settings_defaults(&tmp_settings);
+    rs_keep_parse_t st = { .profiles = &tmp_profiles, .keep = keep, .alloc = alloc, .text = text };
+    enum { SEC_NONE = 0, SEC_SETTINGS = 1, SEC_PROFILE = 2 } sec = SEC_NONE;
+    proven_err_t err = PROVEN_OK;
+    const proven_u8str_view_t no_name = { 0 };
+
+    proven_u8str_view_split_t lines = proven_u8str_view_split(text, PROVEN_LIT("\n"));
+    proven_u8str_view_t raw_line = { 0 };
+    while (proven_is_ok(err) && proven_u8str_view_split_next(&lines, &raw_line)) {
+        size_t off = (size_t)(raw_line.ptr - text.ptr);
+        proven_u8str_view_t line = proven_u8str_view_trim(raw_line);
+        bool header = line.size >= 2u && line.ptr[0] == '[' && line.ptr[line.size - 1u] == ']';
+        if (header) {
+            if (sec == SEC_PROFILE) err = rs_keep_end_profile(&st, off);
+            if (!proven_is_ok(err)) break;
+            proven_u8str_view_t name = proven_u8str_view_trim(proven_u8str_view_slice(line, 1u, line.size - 2u));
+            if (proven_u8str_view_eq_ascii_ci(name, PROVEN_LIT("settings")) != 0) {
+                sec = SEC_SETTINGS;
+                continue;
+            }
+            sec = SEC_PROFILE;
+            memset(&st.cur, 0, sizeof(st.cur));
+            st.cur.use_tls = true;
+            st.cur_name = name;
+            st.cur_start = off;
+            st.cur_bad = !proven_is_ok(rs_copy_section_cstr(st.cur.name, sizeof(st.cur.name), name));
+            continue;
+        }
+        if (sec == SEC_NONE) {
+            if (line.size > 0u && !rs_secret_line(raw_line)) err = rs_keep_add(keep, alloc, RS_KEEP_LEAD, no_name, raw_line);
+            continue;
+        }
+        if (line.size == 0u || line.ptr[0] == '#' || line.ptr[0] == ';') continue;
+        if (sec == SEC_PROFILE && st.cur_bad) continue;   /* kept whole at its end */
+
+        proven_size_t eq_idx = proven_u8str_view_find(line, 0u, PROVEN_LIT("="));
+        proven_u8str_view_t key = { 0 }, val = { 0 };
+        bool kv = line.ptr[0] != '[' && eq_idx != PROVEN_INDEX_NOT_FOUND;
+        if (kv) {
+            key = proven_u8str_view_trim(proven_u8str_view_slice(line, 0u, eq_idx));
+            val = proven_u8str_view_trim(proven_u8str_view_slice(line, eq_idx + 1u, line.size - (eq_idx + 1u)));
+            kv = key.size > 0u;
+        }
+        if (kv && rs_secret_key(key)) continue;   /* never kept, never written */
+        if (sec == SEC_SETTINGS) {
+            if (!kv || !rs_setting_key_known(key) || !proven_is_ok(rs_apply_setting_kv(&tmp_settings, key, val))) {
+                err = rs_keep_add(keep, alloc, RS_KEEP_SETTINGS, no_name, raw_line);
+            }
+            continue;
+        }
+        bool known = false;
+        if (!kv || !rs_keep_profile_kv(&st.cur, key, val, &known)) {
+            st.cur_bad = true;
+        } else if (!known) {
+            err = proven_u8str_append_grow(alloc, &st.cur_unknown, raw_line);
+            if (proven_is_ok(err)) err = proven_u8str_append_grow(alloc, &st.cur_unknown, PROVEN_LIT("\n"));
+        }
+    }
+    if (proven_is_ok(err) && sec == SEC_PROFILE) err = rs_keep_end_profile(&st, text.size);
+    proven_u8str_destroy(alloc, &st.cur_unknown);
+    if (!proven_is_ok(err)) {
+        rs_config_keep_clear(keep, alloc);
+        return err;
+    }
+    rs_settings_normalize(&tmp_settings);
+    *profiles = tmp_profiles;
+    *settings = tmp_settings;
     return PROVEN_OK;
 }

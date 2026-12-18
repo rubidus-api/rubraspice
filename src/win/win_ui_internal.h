@@ -33,6 +33,7 @@
 enum {
     ID_CONN_ROW_BASE         = 1000,
     ID_CONN_ROW_DEL_BASE     = 1500,   /* the \u2715 after each row, index = profile */
+    ID_CONN_KEPT_DEL_BASE    = 1600,   /* the \u2715 after a kept (unreadable) section, index = section */
     ID_CONN_EDIT_NAME        = 2001,
     ID_CONN_EDIT_HOST        = 2002,
     ID_CONN_EDIT_PORT        = 2003,
@@ -94,6 +95,10 @@ struct rs_win_app {
     wchar_t              ini_path[1024];
     rs_profile_list_t    profiles;
     rs_global_settings_t settings;
+    rs_config_keep_t     cfg_keep;        /* what this version could not read, written back on save (R3.14) */
+    bool                 cfg_unread;      /* the file exists but was not read: saving is refused */
+    bool                 cfg_unread_logged;
+    wchar_t              cfg_problem[200];
     rs_clipboard_mode_t  last_active_clip_mode;
     int                  selected_idx;
 
@@ -306,6 +311,7 @@ bool rs_win_viewer_open(
 
 /* win_conn_panel.c */
 void rs_load_editor_from_selected(rs_win_app_t *app);
+size_t rs_conn_row_count(const rs_win_app_t *app);   /* profiles plus kept sections */
 void rs_conn_describe(slit_gui_win *w, void *user);
 bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user);
 void rs_conn_on_close(slit_gui_win *w, void *user);

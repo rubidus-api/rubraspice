@@ -62,34 +62,76 @@ void rs_init_ini_path(rs_win_app_t *app) {
     (void)rs_build_localappdata_path(L"rubraspice.ini", app->ini_path, 1024u);
 }
 
+static void rs_config_mark_unread(rs_win_app_t *app, const wchar_t *why) {
+    app->cfg_unread = true;
+    _snwprintf(app->cfg_problem, 200u, L"%ls", why);
+    app->cfg_problem[199] = L'\0';
+}
+
 void rs_load_config_from_disk(rs_win_app_t *app) {
     rs_profile_list_init(&app->profiles);
     rs_settings_defaults(&app->settings);
+    rs_config_keep_clear(&app->cfg_keep, app->alloc);
+    app->cfg_unread = false;
+    app->cfg_unread_logged = false;
+    app->cfg_problem[0] = L'\0';
     app->last_active_clip_mode = RS_CLIP_BIDIRECTIONAL;
     if (app->ini_path[0] == L'\0') return;
 
     HANDLE hf = CreateFileW(
         app->ini_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (hf == INVALID_HANDLE_VALUE) return;
+    if (hf == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) {
+            wchar_t why[120];
+            _snwprintf(why, 120u, L"it could not be opened (Windows error %lu)", (unsigned long)e);
+            why[119] = L'\0';
+            rs_config_mark_unread(app, why);
+        }
+        return;
+    }
 
     LARGE_INTEGER fsz = { 0 };
-    if (GetFileSizeEx(hf, &fsz) && fsz.QuadPart > 0 && fsz.QuadPart <= 1024 * 1024) {
+    if (!GetFileSizeEx(hf, &fsz)) {
+        rs_config_mark_unread(app, L"its size could not be read");
+    } else if (fsz.QuadPart > 1024 * 1024) {
+        rs_config_mark_unread(app, L"it is larger than 1 MiB");
+    } else if (fsz.QuadPart > 0) {
         proven_result_mem_mut_t buf = app->alloc.alloc_fn(app->alloc.ctx, (size_t)fsz.QuadPart, 1u);
-        if (proven_is_ok(buf.err)) {
+        if (!proven_is_ok(buf.err)) {
+            rs_config_mark_unread(app, L"there was not enough memory to read it");
+        } else {
             DWORD got = 0u;
-            if (ReadFile(hf, buf.value.ptr, (DWORD)fsz.QuadPart, &got, nullptr) &&
-                got == (DWORD)fsz.QuadPart) {
+            if (!ReadFile(hf, buf.value.ptr, (DWORD)fsz.QuadPart, &got, nullptr) ||
+                got != (DWORD)fsz.QuadPart) {
+                rs_config_mark_unread(app, L"it could not be read to the end");
+            } else {
                 rs_profile_list_t parsed_prof;
                 rs_global_settings_t parsed_set;
-                if (proven_is_ok(rs_config_parse(
-                        &parsed_prof,
-                        &parsed_set,
-                        (proven_u8str_view_t){ .ptr = buf.value.ptr, .size = got }))) {
+                proven_err_t pe = rs_config_parse_keep(
+                    &parsed_prof, &parsed_set, &app->cfg_keep, app->alloc,
+                    (proven_u8str_view_t){ .ptr = buf.value.ptr, .size = got });
+                if (proven_is_ok(pe)) {
                     app->profiles = parsed_prof;
                     app->settings = parsed_set;
                     if (parsed_set.clipboard_mode != RS_CLIP_OFF) {
                         app->last_active_clip_mode = parsed_set.clipboard_mode;
                     }
+                    size_t ns = rs_config_keep_sections(&app->cfg_keep);
+                    for (size_t i = 0u; i < ns; ++i) {
+                        rs_win_log_appendf_utf8("WARN",
+                            "[Config] Section [%s] of rubraspice.ini could not be read (saved by a newer "
+                            "RubraSpice, or damaged); it is kept as it is", rs_config_keep_section_at(&app->cfg_keep, i)->name);
+                    }
+                    if (app->cfg_keep.count > ns) {
+                        rs_win_log_append_utf8("INFO", "[Config] Lines with settings this version does not know are kept");
+                    }
+                } else if (pe == PROVEN_ERR_INVALID_FORMAT) {
+                    rs_config_mark_unread(app, L"it is not a text file (it holds a NUL byte)");
+                } else if (pe == PROVEN_ERR_OUT_OF_BOUNDS) {
+                    rs_config_mark_unread(app, L"it has too many sections this version cannot read");
+                } else {
+                    rs_config_mark_unread(app, L"it could not be read");
                 }
             }
             app->alloc.free_fn(app->alloc.ctx, buf.value.ptr);
@@ -100,6 +142,16 @@ void rs_load_config_from_disk(rs_win_app_t *app) {
 
 bool rs_save_config_to_disk(rs_win_app_t *app) {
     if (app == nullptr || app->ini_path[0] == L'\0') return false;
+    if (app->cfg_unread) {
+        /* Never overwrite a file that was not read: it may hold every profile (R3.14). */
+        if (!app->cfg_unread_logged) {
+            app->cfg_unread_logged = true;
+            char why[400];
+            (void)rs_wide_to_utf8(app->cfg_problem, why, sizeof(why));
+            rs_win_log_appendf_utf8("ERROR", "[Config] Not saving: rubraspice.ini was not read at start (%s)", why);
+        }
+        return false;
+    }
     size_t ini_len = wcsnlen(app->ini_path, 1024u);
     if (ini_len == 0u || ini_len + 4u >= 1024u) return false;
     wchar_t tmp_path[1024];
@@ -107,7 +159,7 @@ bool rs_save_config_to_disk(rs_win_app_t *app) {
     tmp_path[1023] = L'\0';
 
     proven_u8str_t formatted = { 0 };
-    if (!proven_is_ok(rs_config_format(&app->profiles, &app->settings, app->alloc, &formatted))) {
+    if (!proven_is_ok(rs_config_format_keep(&app->profiles, &app->settings, &app->cfg_keep, app->alloc, &formatted))) {
         return false;
     }
     proven_u8str_view_t fv = proven_u8str_as_view(&formatted);

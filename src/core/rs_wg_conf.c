@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "rs_wg_conf.h"
 
-#include "rs_secret.h"
+#include "rs_wg_seal.h"
 
 #include <stdio.h>
 
@@ -311,30 +311,30 @@ proven_err_t rs_wg_conf_format(const rs_wg_conf_t *c, char *out, size_t cap, siz
     return PROVEN_OK;
 }
 
-enum { RS_WG_TEXT_CAP = 1536 };
-
-proven_err_t rs_wg_conf_seal(proven_u8str_view_t text, char *sealed, size_t cap, rs_wg_conf_diag_t *diag) {
+proven_err_t rs_wg_conf_seal_pw(proven_allocator_t alloc, proven_u8str_view_t text, proven_mem_view_t pw,
+                              char *sealed, size_t cap, rs_wg_conf_diag_t *diag) {
     if (!sealed || cap == 0) return PROVEN_ERR_INVALID_ARG;
     sealed[0] = 0;
     rs_wg_conf_t c;
     proven_err_t err = rs_wg_conf_parse(text, &c, diag);
     if (!proven_is_ok(err)) return err;
-    char canon[RS_WG_TEXT_CAP];
+    char canon[RS_WG_PLAIN_CAP];
     size_t n = 0;
     err = rs_wg_conf_format(&c, canon, sizeof canon, &n);
     rs_wg_conf_wipe(&c);
-    if (proven_is_ok(err)) err = rs_secret_seal((proven_mem_view_t){ .ptr = (const proven_byte_t *)canon, .size = n }, sealed, cap);
+    if (proven_is_ok(err)) err = rs_wg_seal_pw(alloc, pw, (proven_mem_view_t){ .ptr = (const proven_byte_t *)canon, .size = n }, sealed, cap);
     proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)canon, .size = sizeof canon });
     return err;
 }
 
-proven_err_t rs_wg_conf_unseal(const char *sealed, rs_wg_conf_t *out, rs_wg_conf_diag_t *diag) {
+proven_err_t rs_wg_conf_unseal_pw(proven_allocator_t alloc, const char *sealed, proven_mem_view_t pw,
+                                  rs_wg_conf_t *out, rs_wg_conf_diag_t *diag) {
     if (diag) *diag = (rs_wg_conf_diag_t){ 0 };
     if (!out) return PROVEN_ERR_INVALID_ARG;
     memset(out, 0, sizeof *out);
-    uint8_t text[RS_WG_TEXT_CAP];
+    uint8_t text[RS_WG_PLAIN_CAP];
     size_t n = 0;
-    proven_err_t err = rs_secret_unseal(sealed, text, sizeof text, &n);
+    proven_err_t err = rs_wg_open_pw(alloc, sealed, pw, text, sizeof text, &n);
     if (proven_is_ok(err)) err = rs_wg_conf_parse((proven_u8str_view_t){ .ptr = text, .size = n }, out, diag);
     proven_mem_wipe((proven_mem_mut_t){ .ptr = text, .size = sizeof text });
     return err;

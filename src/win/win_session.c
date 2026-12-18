@@ -324,6 +324,9 @@ static void rs_main_cleanup_creds(rs_win_session_t *s, proven_mem_t *ca_pem) {
     proven_mem_wipe((proven_mem_mut_t){
         .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password)
     });
+    proven_mem_wipe((proven_mem_mut_t){
+        .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw)
+    });
     if (ca_pem != nullptr && ca_pem->size > 0u) {
         s->alloc.free_fn(s->alloc.ctx, ca_pem->ptr);
         *ca_pem = (proven_mem_t){ 0 };
@@ -397,16 +400,27 @@ static bool rs_tunnel_cancelled(void *ctx) {
     return InterlockedCompareExchange(&s->stop_req, 0, 0) != 0;
 }
 
-/* Starts the profile's WireGuard tunnel (R5.3, R5.4). On failure the error is logged and shown and
- * false comes back: the profile is then not connected at all, never directly. Keys are not logged. */
+/* Starts the profile's WireGuard tunnel (R5.3, R5.4). The settings are opened with the tunnel
+ * password typed at Connect (D14), which is wiped right after, also for a reconnect. On failure
+ * the error is logged and shown and false comes back: the profile is then not connected at all,
+ * never directly. Keys and the password are not logged. */
 static bool rs_sess_start_tunnel(rs_win_session_t *s) {
     rs_wg_conf_t c;
     rs_wg_conf_diag_t d;
     const char *why = nullptr;
     uint32_t hip = 0u;
-    if (!proven_is_ok(rs_wg_conf_unseal(s->profile.wg_conf_sealed, &c, &d))) {
+    rs_sess_set_status(s, RS_SESS_CONNECTING, L"Unlocking the tunnel settings...");
+    proven_err_t ue = rs_wg_conf_unseal_pw(
+        s->alloc, s->profile.wg_conf_sealed,
+        (proven_mem_view_t){ .ptr = (const proven_byte_t *)s->temp_tunnel_pw, .size = strlen(s->temp_tunnel_pw) }, &c, &d);
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw) });
+    if (!proven_is_ok(ue)) {
         rs_wg_conf_wipe(&c);
-        why = "[Tunnel] The WireGuard settings cannot be unsealed by this Windows user: import the .conf again";
+        why = ue == PROVEN_ERR_UNTRUSTED ? "[Tunnel] Wrong tunnel password (or damaged settings)"
+            : ue == PROVEN_ERR_INVALID_ARG ? "[Tunnel] No tunnel password was given"
+            : ue == PROVEN_ERR_UNSUPPORTED ? "[Tunnel] These WireGuard settings were saved by a newer RubraSpice: update it"
+            : ue == PROVEN_ERR_NOMEM ? "[Tunnel] Not enough memory to open the WireGuard settings"
+            : "[Tunnel] The WireGuard settings cannot be read: import the .conf again";
     } else if (!proven_is_ok(rs_tunnel_parse_ipv4(proven_u8str_view_from_cstr(s->profile.host), &hip))) {
         why = "[Tunnel] With WireGuard, Host must be an IPv4 address inside the tunnel";
     } else if (!rs_wg_conf_allows(&c, hip)) {
@@ -1095,6 +1109,7 @@ proven_err_t rs_win_session_start(
     const rs_profile_t *profile,
     proven_u8str_view_t username_utf8,
     proven_u8str_view_t password_utf8,
+    proven_u8str_view_t tunnel_pw_utf8,
     rs_spice_auth_mode_t auth_mode,
     bool allow_insecure_plaintext,
     const rs_global_settings_t *settings,
@@ -1102,7 +1117,8 @@ proven_err_t rs_win_session_start(
     if (profile == nullptr || out_sess == nullptr) return PROVEN_ERR_INVALID_ARG;
     *out_sess = nullptr;
     if (username_utf8.size >= sizeof(((rs_win_session_t *)0)->temp_username) ||
-        password_utf8.size >= sizeof(((rs_win_session_t *)0)->temp_password)) {
+        password_utf8.size >= sizeof(((rs_win_session_t *)0)->temp_password) ||
+        tunnel_pw_utf8.size >= sizeof(((rs_win_session_t *)0)->temp_tunnel_pw)) {
         return PROVEN_ERR_OUT_OF_BOUNDS;
     }
 
@@ -1125,6 +1141,10 @@ proven_err_t rs_win_session_start(
         memcpy(s->temp_password, password_utf8.ptr, password_utf8.size);
     }
     s->temp_password[password_utf8.size] = '\0';
+    if (tunnel_pw_utf8.size > 0u && tunnel_pw_utf8.ptr != nullptr) {
+        memcpy(s->temp_tunnel_pw, tunnel_pw_utf8.ptr, tunnel_pw_utf8.size);
+    }
+    s->temp_tunnel_pw[tunnel_pw_utf8.size] = '\0';
     s->phase = RS_SESS_CONNECTING;
     wcsncpy(s->status_msg, L"Connecting...", 127u);
     s->start_tick_ms = GetTickCount64();
@@ -1144,6 +1164,7 @@ proven_err_t rs_win_session_start(
     if (!proven_is_ok(tx_mem.err)) {
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username) });
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw) });
         alloc.free_fn(alloc.ctx, s);
         return tx_mem.err;
     }
@@ -1184,6 +1205,7 @@ proven_err_t rs_win_session_start(
         alloc.free_fn(alloc.ctx, s->tx_q);
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username) });
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw) });
         alloc.free_fn(alloc.ctx, s);
         return PROVEN_ERR_NOMEM;
     }
@@ -1300,6 +1322,9 @@ void rs_win_session_stop(rs_win_session_t *s) {
     });
     proven_mem_wipe((proven_mem_mut_t){
         .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password)
+    });
+    proven_mem_wipe((proven_mem_mut_t){
+        .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw)
     });
     proven_allocator_t alloc = s->alloc;
     alloc.free_fn(alloc.ctx, s);

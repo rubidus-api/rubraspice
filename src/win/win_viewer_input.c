@@ -197,6 +197,7 @@ void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
     if (!vw->tb_pinned && cy >= 0 && cy <= hover_band) {
         if (!vw->tb_floating_vis) {
             vw->tb_floating_vis = true;
+            vw->tb_by_handle = false;
             rs_viewer_layout_toolbar(vw);
             SetTimer(vw->hwnd, IDT_TB_AUTOHIDE, 150u, nullptr);
         }

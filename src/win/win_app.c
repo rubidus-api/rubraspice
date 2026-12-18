@@ -35,7 +35,9 @@ int rs_win_app_run(HINSTANCE hInstance) {
         rs_win_log_shutdown();
         return 1;
     }
-    SetWindowTextW(slit_gui_hwnd(app.conn_win), L"RubraSpice \u2014 Connections");
+    wchar_t title[64];
+    rs_win_title_with_version(title, 64u, L"Connections");
+    SetWindowTextW(slit_gui_hwnd(app.conn_win), title);
     rs_win_apply_window_icon(slit_gui_hwnd(app.conn_win), hInstance);
 
     MSG msg = { 0 };

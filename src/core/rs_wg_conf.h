@@ -64,11 +64,14 @@ void rs_wg_conf_wipe(rs_wg_conf_t *c);
  * PROVEN_ERR_OUT_OF_BOUNDS when it does not fit; the caller wipes `out` after use. */
 [[nodiscard]] proven_err_t rs_wg_conf_format(const rs_wg_conf_t *c, char *out, size_t cap, size_t *out_len);
 
-/* Import: parse `text`, seal its canonical form for the current user (rs_secret) into
- * `sealed` (a profile's wg_conf_sealed). Errors as rs_wg_conf_parse and rs_secret_seal. */
-[[nodiscard]] proven_err_t rs_wg_conf_seal(proven_u8str_view_t text, char *sealed, size_t cap, rs_wg_conf_diag_t *diag);
+/* Import: parse `text` and seal its canonical form with the password `pw` (rs_wg_seal_pw, D14)
+ * into `sealed` (a profile's wg_conf_sealed). Errors as rs_wg_conf_parse and rs_wg_seal_pw. */
+[[nodiscard]] proven_err_t rs_wg_conf_seal_pw(proven_allocator_t alloc, proven_u8str_view_t text, proven_mem_view_t pw,
+                                              char *sealed, size_t cap, rs_wg_conf_diag_t *diag);
 
-/* Connect: unseal and parse a profile's wg_conf_sealed. */
-[[nodiscard]] proven_err_t rs_wg_conf_unseal(const char *sealed, rs_wg_conf_t *out, rs_wg_conf_diag_t *diag);
+/* Connect: open a profile's wg_conf_sealed with `pw` and parse it. A wrong password is
+ * PROVEN_ERR_UNTRUSTED; other errors as rs_wg_open_pw and rs_wg_conf_parse. `out` is wiped on error. */
+[[nodiscard]] proven_err_t rs_wg_conf_unseal_pw(proven_allocator_t alloc, const char *sealed, proven_mem_view_t pw,
+                                                rs_wg_conf_t *out, rs_wg_conf_diag_t *diag);
 
 #endif /* RS_WG_CONF_H */

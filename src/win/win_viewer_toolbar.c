@@ -171,55 +171,163 @@ void rs_tb_sync_tooltips(rs_viewer_win_t *vw) {
     SendMessageW(vw->tb_tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti_share);
 }
 
+/* The toolbar band is the button row plus RS_TB_MARGIN DIP above and below. SlitGUI pads its
+ * content above and below the row (more in touch mode) and draws nothing in a window shorter than
+ * that, so the bar's window keeps its full `height`, sits `offset` pixels above the client top,
+ * and a window region shows only the band: no row of empty pixels, above or below. Measured from
+ * the laid-out Pin box, so it follows the font and the DPI; an estimate before the first layout. */
+enum { RS_TB_MARGIN = 1, RS_TB_BAND_GUESS = 28, RS_TB_OFFSET_GUESS = 7, RS_TB_HEIGHT_GUESS = 42 };
+
+void rs_viewer_toolbar_band(const rs_viewer_win_t *vw, int *out_offset, int *out_band, int *out_height) {
+    int offset = 0, band = 0, height = 0;
+    RECT r = { 0 };
+    if (vw != nullptr && vw->tb_slit != nullptr && slit_gui_box_rect(vw->tb_slit, ID_TB_PIN, 0, &r) &&
+        r.bottom > r.top && r.top >= 0) {
+        int m = slit_gui_px(vw->tb_slit, RS_TB_MARGIN);
+        offset = r.top > m ? r.top - m : 0;
+        band = (r.bottom - r.top) + 2 * m;
+        height = r.bottom + r.top;                  /* the same padding below the row as above it */
+    } else {
+        int dpi = (vw != nullptr && vw->hwnd != nullptr) ? rs_win_get_dpi(vw->hwnd) : 96;
+        offset = rs_win_scale_px(RS_TB_OFFSET_GUESS, dpi);
+        band = rs_win_scale_px(RS_TB_BAND_GUESS, dpi);
+        height = rs_win_scale_px(RS_TB_HEIGHT_GUESS, dpi);
+    }
+    if (height < offset + band) height = offset + band;
+    if (out_offset != nullptr) *out_offset = offset;
+    if (out_band != nullptr) *out_band = band;
+    if (out_height != nullptr) *out_height = height;
+}
+
+/* Shows only `vis` (window px) of the bar's window (the system owns the region afterwards). */
+static void rs_tb_clip(HWND tb, const RECT *vis) {
+    HRGN rg = CreateRectRgn(vis->left, vis->top, vis->right, vis->bottom);
+    if (rg != nullptr && SetWindowRgn(tb, rg, TRUE) == 0) DeleteObject(rg);
+}
+
 int rs_viewer_top_inset(const rs_viewer_win_t *vw) {
     if (vw != nullptr && vw->tb_pinned && vw->tb_slit != nullptr) {
-        return slit_gui_px(vw->tb_slit, 34);
+        int band = 0;
+        rs_viewer_toolbar_band(vw, nullptr, &band, nullptr);
+        return band;
     }
     return 0;
+}
+
+static const int k_tb_ids[] = {
+    ID_TB_PIN, ID_TB_FIT, ID_TB_FULL, ID_TB_KEY, ID_TB_CLIP,
+    ID_TB_DISCONNECT, ID_TB_RES, ID_TB_UP, ID_TB_SHARE, ID_TB_LOG, ID_TB_HELP,
+};
+enum { RS_TB_COUNT = (int)(sizeof(k_tb_ids) / sizeof(k_tb_ids[0])) };
+
+/* The union of the buttons' rects, window px; false if one is hidden (the bar pages). */
+static bool rs_tb_buttons_rect(const rs_viewer_win_t *vw, RECT *out) {
+    RECT u = { 0 };
+    for (int i = 0; i < RS_TB_COUNT; ++i) {
+        RECT r = { 0 };
+        if (!slit_gui_box_rect(vw->tb_slit, k_tb_ids[i], 0, &r)) return false;
+        if (i == 0) {
+            u = r;
+        } else {
+            if (r.left < u.left) u.left = r.left;
+            if (r.top < u.top) u.top = r.top;
+            if (r.right > u.right) u.right = r.right;
+            if (r.bottom > u.bottom) u.bottom = r.bottom;
+        }
+    }
+    *out = u;
+    return u.right > u.left && u.bottom > u.top;
+}
+
+static int rs_tb_clampi(int v, int lo, int hi) {
+    if (hi < lo) return lo;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+/* The floating bar the handle opened on the left or right edge: one column beside that edge,
+ * centred on the handle and kept inside the window. */
+static void rs_tb_layout_column(rs_viewer_win_t *vw, int cw, int ch) {
+    rs_global_settings_t *st = &vw->app->settings;
+    /* Lay out at full client size first, to measure the column. */
+    SetWindowPos(vw->tb_hwnd, HWND_TOP, 0, 0, cw, ch, SWP_NOACTIVATE | SWP_NOREDRAW);
+    RECT u;
+    if (!rs_tb_buttons_rect(vw, &u)) {
+        /* Shorter than the column: slit pages it; show it whole at the edge. */
+        u = (RECT){ 0, 0, cw, ch };
+    }
+    int m = slit_gui_px(vw->tb_slit, RS_TB_MARGIN);
+    RECT vis = { u.left > m ? u.left - m : 0, u.top > m ? u.top - m : 0, u.right + m, u.bottom + m };
+    int win_w = vis.right + vis.left;   /* the same padding right of the column as left of it */
+    int win_h = vis.bottom + vis.top;
+    int vis_w = vis.right - vis.left, vis_h = vis.bottom - vis.top;
+    int along = (int)((long long)st->toolbar_handle_pos * ch / RS_TB_HANDLE_POS_MAX);
+    int vy = rs_tb_clampi(along - vis_h / 2, 0, ch - vis_h);
+    int vx = (st->toolbar_handle_edge == RS_TB_EDGE_LEFT) ? 0 : cw - vis_w;
+    if (vx < 0) vx = 0;
+    SetWindowPos(vw->tb_hwnd, HWND_TOP, vx - vis.left, vy - vis.top, win_w, win_h,
+                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    rs_tb_clip(vw->tb_hwnd, &vis);
+    vw->tb_vis = (RECT){ vx, vy, vx + vis_w, vy + vis_h };
+    InvalidateRect(vw->tb_hwnd, nullptr, FALSE);
 }
 
 void rs_viewer_layout_toolbar(rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->tb_hwnd == nullptr || vw->tb_slit == nullptr) return;
     RECT cr;
     GetClientRect(vw->hwnd, &cr);
-    int cw = cr.right - cr.left;
-    int tb_h = slit_gui_px(vw->tb_slit, 34);
+    int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+    /* The handle on the left or right opens one column; anything else is the row. */
+    rs_tb_edge_t edge = vw->app->settings.toolbar_handle_edge;
+    bool vertical = !vw->tb_pinned && vw->tb_floating_vis && vw->tb_by_handle &&
+                    (edge == RS_TB_EDGE_LEFT || edge == RS_TB_EDGE_RIGHT);
+    if (vertical != vw->tb_vertical) {
+        vw->tb_vertical = vertical;
+        (void)slit_gui_invalidate(vw->tb_slit);
+    }
+    bool bottom = !vw->tb_pinned && vw->tb_by_handle && edge == RS_TB_EDGE_BOTTOM;
+    int offset = 0, band = 0, height = 0;
+    rs_viewer_toolbar_band(vw, &offset, &band, &height);
     if (vw->tb_pinned) {
         SetWindowPos(
-            vw->tb_hwnd, HWND_TOP, 0, 0, cw, tb_h,
+            vw->tb_hwnd, HWND_TOP, 0, -offset, cw, height,
             SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        RECT vis = { 0, offset, cw, offset + band };
+        rs_tb_clip(vw->tb_hwnd, &vis);
+        vw->tb_vis = (RECT){ 0, 0, cw, band };
+    } else if (vw->tb_floating_vis && vertical) {
+        rs_tb_layout_column(vw, cw, ch);
     } else if (vw->tb_floating_vis) {
         SetWindowPos(
-            vw->tb_hwnd, HWND_TOP, 0, 0, cw, tb_h,
+            vw->tb_hwnd, HWND_TOP, 0, -offset, cw, height,
             SWP_NOACTIVATE | SWP_NOREDRAW);
-        static const int k_ids[] = {
-            ID_TB_PIN, ID_TB_FIT, ID_TB_FULL, ID_TB_KEY, ID_TB_CLIP,
-            ID_TB_DISCONNECT, ID_TB_RES, ID_TB_UP, ID_TB_SHARE, ID_TB_LOG, ID_TB_HELP,
-        };
-        int max_r = 0;
-        bool all_vis = true;
-        for (size_t i = 0u; i < sizeof(k_ids) / sizeof(k_ids[0]); ++i) {
-            RECT r = { 0 };
-            if (!slit_gui_box_rect(vw->tb_slit, k_ids[i], 0, &r)) {
-                all_vis = false;
-                break;
-            }
-            if (r.right > max_r) max_r = r.right;
-        }
-        int want_w = (all_vis && max_r > 0) ? (max_r + slit_gui_px(vw->tb_slit, 8)) : cw;
+        RECT u;
+        bool all_vis = rs_tb_buttons_rect(vw, &u);
+        /* As wide as the buttons, the same room on both sides. */
+        int want_w = all_vis ? (u.right + u.left) : cw;
         int tb_w = (cw < want_w) ? cw : want_w;
         int x = (cw - tb_w) / 2;
+        int y = bottom ? (ch - band - offset) : -offset;   /* the band on the top or bottom edge */
         SetWindowPos(
-            vw->tb_hwnd, HWND_TOP, x, 0, tb_w, tb_h,
+            vw->tb_hwnd, HWND_TOP, x, y, tb_w, height,
             SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        RECT vis = { 0, offset, tb_w, offset + band };
+        rs_tb_clip(vw->tb_hwnd, &vis);
+        vw->tb_vis = (RECT){ x, y + offset, x + tb_w, y + offset + band };
         InvalidateRect(vw->tb_hwnd, nullptr, FALSE);
     } else {
         ShowWindow(vw->tb_hwnd, SW_HIDE);
+        vw->tb_vis = (RECT){ 0 };
     }
     rs_tb_sync_tooltips(vw);
+    rs_viewer_layout_handle(vw);
 }
 
+/* One-letter and two-letter buttons get a finger-sized width; the rest are as wide as their text.
+ * In the column every button has the same width, one per line. */
+enum { RS_TB_MIN_W = 36, RS_TB_COL_W = 92 };
+
 static void rs_tb_put_item(
+    const rs_viewer_win_t *vw,
     slit_gui_win *w,
     int id,
     const wchar_t *label,
@@ -231,11 +339,13 @@ static void rs_tb_put_item(
         .text = label,
         .len = -1,
         .behaviour = behaviour,
-        .flags = flags,
+        .flags = flags | ((behaviour == SLIT_GUI_B_PRESS && wcslen(label) <= 2u) ? SLIT_GUI_ALIGN_CENTER : 0u),
         .value = value,
-        .width = 0,
+        .width = (behaviour == SLIT_GUI_B_PRESS && wcslen(label) <= 2u) ? RS_TB_MIN_W : 0,
     };
+    if (vw->tb_vertical) b.width = RS_TB_COL_W;
     (void)slit_gui_put(w, &b);
+    if (vw->tb_vertical) (void)slit_gui_break(w);
 }
 
 void rs_tb_describe(slit_gui_win *w, void *user) {
@@ -245,48 +355,53 @@ void rs_tb_describe(slit_gui_win *w, void *user) {
     bool clip_on = vd_ok && (vw->app->settings.clipboard_mode != RS_CLIP_OFF);
 
     rs_tb_put_item(
-        w, ID_TB_PIN, L"Pin", SLIT_GUI_B_TOGGLE,
+        vw, w, ID_TB_PIN, L"Pin", SLIT_GUI_B_TOGGLE,
         (!vw->fullscreen && vw->tb_pinned) ? 1 : 0,
         vw->fullscreen ? SLIT_GUI_DISABLED : 0u);
     rs_tb_put_item(
-        w, ID_TB_FIT, L"Fit", SLIT_GUI_B_TOGGLE,
+        vw, w, ID_TB_FIT, L"Fit", SLIT_GUI_B_TOGGLE,
         (vw->scale_mode == RS_SCALE_FIT) ? 1 : 0, 0u);
     rs_tb_put_item(
-        w, ID_TB_FULL, vw->fullscreen ? L"W" : L"F", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_FULL, vw->fullscreen ? L"W" : L"F", SLIT_GUI_B_PRESS,
         0, 0u);
     rs_tb_put_item(
-        w, ID_TB_KEY, L"Key", SLIT_GUI_B_TOGGLE,
+        vw, w, ID_TB_KEY, L"Key", SLIT_GUI_B_TOGGLE,
         vw->captured ? 1 : 0, 0u);
     rs_tb_put_item(
-        w, ID_TB_CLIP, L"Clip.", SLIT_GUI_B_TOGGLE,
+        vw, w, ID_TB_CLIP, L"Clip.", SLIT_GUI_B_TOGGLE,
         clip_on ? 1 : 0, vd_ok ? 0u : SLIT_GUI_DISABLED);
     rs_tb_put_item(
-        w, ID_TB_DISCONNECT, L"Disconnect", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_DISCONNECT, L"Disconnect", SLIT_GUI_B_PRESS,
         0, SLIT_GUI_CANCEL);
     rs_tb_put_item(
-        w, ID_TB_RES, L"Res.", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_RES, L"Res.", SLIT_GUI_B_PRESS,
         0, 0u);
     rs_tb_put_item(
-        w, ID_TB_UP, L"Up", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_UP, L"Up", SLIT_GUI_B_PRESS,
         0, 0u);
     rs_tb_put_item(
-        w, ID_TB_SHARE, L"Share", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_SHARE, L"Share", SLIT_GUI_B_PRESS,
         0, 0u);
     rs_tb_put_item(
-        w, ID_TB_LOG, L"Log", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_LOG, L"Log", SLIT_GUI_B_PRESS,
         0, 0u);
     rs_tb_put_item(
-        w, ID_TB_HELP, L"?", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_HELP, L"?", SLIT_GUI_B_PRESS,
         0, 0u);
 }
 
 bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
     (void)w;
     rs_viewer_win_t *vw = (rs_viewer_win_t *)user;
+    /* A button used on the bar the handle opened closes that bar (a finger cannot "leave" it). */
+    if (e->id != ID_TB_PIN && vw->tb_by_handle && vw->tb_floating_vis && vw->hwnd != nullptr) {
+        PostMessageW(vw->hwnd, WM_APP_TB_HANDLE_CLOSE, 0, 0);
+    }
     switch (e->id) {
     case ID_TB_PIN:
         if (!vw->fullscreen) {
             vw->tb_pinned = (e->value != 0);
+            vw->tb_by_handle = false;
             if (!vw->tb_pinned) vw->tb_floating_vis = true;
             rs_viewer_layout_toolbar(vw);
             rs_viewer_sync_scrollbars(vw);

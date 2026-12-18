@@ -75,6 +75,7 @@ enum {
     WM_APP_TOGGLE_CAPTURE    = (WM_APP + 10),
     WM_APP_TOGGLE_FULLSCREEN = (WM_APP + 11),
     WM_APP_SEND_CAD          = (WM_APP + 12),
+    WM_APP_TB_HANDLE_CLOSE   = (WM_APP + 13),   /* close the bar the handle opened */
 };
 
 typedef struct rs_viewer_win rs_viewer_win_t;
@@ -93,7 +94,7 @@ struct rs_win_app {
     wchar_t              edit_port[16];
     wchar_t              edit_ca[RS_PROFILE_CA_CAP];
     bool                 edit_tls;
-    char                 edit_wg[RS_PROFILE_WG_CAP];   /* sealed WireGuard .conf, Base64; empty: none */
+    char                 edit_wg[RS_PROFILE_WG_CAP];   /* password-sealed WireGuard .conf (D14); empty: none */
     wchar_t              edit_wg_summary[200];
 
     slit_gui_win        *conn_win;
@@ -126,6 +127,15 @@ struct rs_viewer_win {
 
     bool                 tb_pinned;
     bool                 tb_floating_vis;
+    /* The toolbar handle (R3.9, win_viewer_handle.c): a box on an edge that opens the bar there. */
+    HWND                 tb_handle;
+    bool                 tb_by_handle;      /* the visible floating bar was opened by the handle */
+    bool                 tb_vertical;       /* the bar is one column (handle on the left or right) */
+    bool                 tb_swallow_up;     /* the tap that closed the bar: keep its release from the guest */
+    bool                 th_down, th_drag;  /* handle press and drag */
+    POINT                th_press;          /* screen point of the press */
+    RECT                 th_start;          /* the handle's client rect at the press */
+    RECT                 tb_vis;            /* the bar's visible part, client px (set by its layout) */
     RECT                 tb_key_rect;
     RECT                 tb_clip_rect;
     RECT                 tb_share_rect;
@@ -183,16 +193,21 @@ void rs_load_config_from_disk(rs_win_app_t *app);
 bool rs_save_config_to_disk(rs_win_app_t *app);
 bool rs_resolve_downloads_dir(const rs_win_app_t *app, wchar_t *out_dir, size_t cap);
 
-/* win_pw_dlg.c */
+/* win_pw_dlg.c. With out_tunnel_pw_utf8 non-null the dialog also asks the tunnel password
+ * (required, 1..256 UTF-8 bytes, D14). */
 bool rs_prompt_password_modal(
     HINSTANCE hinst,
     HWND owner,
     const wchar_t *host_label,
+    char *out_tunnel_pw_utf8,
+    size_t tunnel_pw_cap,
     char *out_user_utf8,
     size_t user_cap,
     char *out_pw_utf8,
     size_t pw_cap,
     bool *out_prefer_sasl);
+/* The password that seals an imported .conf, typed twice; false on Cancel. */
+bool rs_prompt_new_tunnel_password(HINSTANCE hinst, HWND owner, char *out_pw_utf8, size_t pw_cap);
 
 /* win_clipboard.c */
 void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw);
@@ -205,7 +220,15 @@ extern const wchar_t k_help_tooltip[];
 void rs_tb_sync_tooltips(rs_viewer_win_t *vw);
 void rs_tb_refresh_share_tip(rs_viewer_win_t *vw);
 rs_share_state_t rs_viewer_share_state(rs_viewer_win_t *vw, bool *out_reconnect);
+/* win_viewer_handle.c */
+bool rs_viewer_handle_register(HINSTANCE hinst);
+void rs_viewer_handle_create(rs_viewer_win_t *vw);
+void rs_viewer_layout_handle(rs_viewer_win_t *vw);   /* show, hide and place it; after the bar's layout */
+void rs_viewer_handle_open_bar(rs_viewer_win_t *vw, bool open);
 int rs_viewer_top_inset(const rs_viewer_win_t *vw);
+/* The toolbar's visible band height, how far its window sits above the client top, and the
+ * window's full height (pixels); any pointer may be null. */
+void rs_viewer_toolbar_band(const rs_viewer_win_t *vw, int *out_offset, int *out_band, int *out_height);
 void rs_viewer_layout_toolbar(rs_viewer_win_t *vw);
 void rs_tb_describe(slit_gui_win *w, void *user);
 bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user);
@@ -248,6 +271,7 @@ bool rs_win_viewer_open(
     const rs_profile_t *prof,
     proven_u8str_view_t username_utf8,
     proven_u8str_view_t password_utf8,
+    proven_u8str_view_t tunnel_pw_utf8,      /* empty unless the profile has a tunnel (D14) */
     rs_spice_auth_mode_t auth_mode);
 
 /* win_conn_panel.c */

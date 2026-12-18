@@ -147,13 +147,18 @@ static void rs_gh_refresh_status(void) {
             rs_gh_mark(info.disp_stats.streams_created > 0u), vid_txt);
     }
     if (n < 0) return;
-    wchar_t wbuf[1536];
-    if (MultiByteToWideChar(CP_UTF8, 0, buf, -1, wbuf, 1536) <= 0) return;
-    wbuf[1535] = L'\0';
+    /* The version heads the box, so "Copy" carries it into a bug report. */
+    wchar_t wbuf[1600];
+    rs_win_title_with_version(wbuf, 64u, nullptr);
+    size_t head = wcslen(wbuf);
+    wcscpy(wbuf + head, L"\r\n");
+    head += 2u;
+    if (MultiByteToWideChar(CP_UTF8, 0, buf, -1, wbuf + head, (int)(1600u - head)) <= 0) return;
+    wbuf[1599] = L'\0';
 
     /* Skip identical text so the control does not flicker every second. */
-    wchar_t cur[1536];
-    GetWindowTextW(g_gh_status, cur, 1536);
+    wchar_t cur[1600];
+    GetWindowTextW(g_gh_status, cur, 1600);
     if (wcscmp(cur, wbuf) != 0) {
         SetWindowTextW(g_gh_status, wbuf);
     }
@@ -205,7 +210,7 @@ static void rs_gh_layout(HWND hwnd) {
     int y = pad + btn_h + pad;
     int ew = cw - pad * 2;
     if (ew < 80) ew = 80;
-    int sh = rs_win_scale_px(136, dpi);
+    int sh = rs_win_scale_px(152, dpi);     /* the version line and six status lines */
     if (g_gh_status != nullptr) MoveWindow(g_gh_status, pad, y, ew, sh, TRUE);
     y += sh + gap;
     int gh = ch - y - pad;
@@ -399,8 +404,10 @@ void rs_win_guest_help_show(
     }
 
     int odpi = rs_win_get_dpi(owner != nullptr ? owner : GetDesktopWindow());
+    wchar_t title[80];
+    rs_win_title_with_version(title, 80u, L"Guest Setup Help");
     g_gh_hwnd = CreateWindowExW(
-        0, k_cls, L"RubraSpice — Guest Setup",
+        0, k_cls, title,
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT,
         rs_win_scale_px(980, odpi), rs_win_scale_px(720, odpi),

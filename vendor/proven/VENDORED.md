@@ -2,14 +2,14 @@
 
 A copied snapshot of `proven_c_lib` (MIT License). Do not edit files here. If a defect is found or a feature is missing, report it upstream and resync from a released tag.
 
-- Snapshot: release `v0.139.0` (source commit `998fd19a`; the tag is on the public mirror), taken `2026-12-17`, MIT License.
+- Snapshot: release `v0.141.0` (tag commit `fbaf4dfb`, from `git archive v0.141.0`), taken `2026-12-18`, MIT License.
 - Libraries taken:
   - `proven_base`: `include/`, `src/`, `platform/`
   - `proven_io`: `io/` (streams, files, sysio, console), required by `proven_net`
   - `proven_fs`: `fs/` (paths, files, directories, `fs_ops`), required by `proven_io` since `v0.138.0`
   - `proven_fmt`: `fmt/` (formatting, scanning, records), required by `proven_io`
   - `proven_float`: `float/` (floating-point formatting), required by `proven_fmt`
-  - `proven_crypto`: `crypto/` (AEAD incl. XChaCha20-Poly1305, AES, SHA-2, BLAKE2s, HMAC/HKDF, X25519/ECDH, Ed25519/ECDSA/RSA, DER, X.509)
+  - `proven_crypto`: `crypto/` (AEAD incl. XChaCha20-Poly1305, AES, SHA-2, BLAKE2s/BLAKE2b, Argon2id, HMAC/HKDF, X25519/ECDH, Ed25519/ECDSA/RSA, DER, X.509)
   - `proven_codec`: `codec/` (DEFLATE, Zstandard, Brotli), required by `proven_net`
   - `proven_net`: `net/` (sockets, event loop, TLS 1.3/1.2, HTTP, WebSocket)
   - `nob.h`: build-driver header included by `nob.c`

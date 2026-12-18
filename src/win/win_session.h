@@ -176,6 +176,7 @@ proven_err_t rs_win_session_start(
     const rs_profile_t *profile,
     proven_u8str_view_t username_utf8,
     proven_u8str_view_t password_utf8,
+    proven_u8str_view_t tunnel_pw_utf8,      /* opens wg_conf_sealed once, then wiped (D14) */
     rs_spice_auth_mode_t auth_mode,
     bool allow_insecure_plaintext,
     const rs_global_settings_t *settings,

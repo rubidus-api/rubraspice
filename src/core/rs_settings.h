@@ -58,10 +58,24 @@ typedef enum {
     RS_RENDERER_COUNT = 3,
 } rs_renderer_mode_t;
 
+/* The edge the toolbar handle sits on (R3.9); the bar opens along the same edge. */
+typedef enum {
+    RS_TB_EDGE_TOP = 0,
+    RS_TB_EDGE_RIGHT,
+    RS_TB_EDGE_BOTTOM,
+    RS_TB_EDGE_LEFT,
+    RS_TB_EDGE_COUNT
+} rs_tb_edge_t;
+
+enum { RS_TB_HANDLE_POS_MAX = 1000u };   /* the handle's place along its edge, in per mille */
+
 typedef struct {
     bool                         default_tls;
     rs_spice_image_compression_t preferred_compression;
     bool                         toolbar_pinned;
+    bool                         toolbar_handle;      /* the movable box that opens the unpinned toolbar */
+    rs_tb_edge_t                 toolbar_handle_edge;
+    uint32_t                     toolbar_handle_pos;  /* 0..RS_TB_HANDLE_POS_MAX along the edge */
     rs_scale_mode_t              scale_mode;
     bool                         auto_capture_fullscreen;
     bool                         capture_on_connect;
@@ -85,6 +99,8 @@ typedef struct {
 } rs_global_settings_t;
 
 void rs_settings_defaults(rs_global_settings_t *s);
+/* "top", "right", "bottom", "left": the toolbar_handle_edge value in rubraspice.ini. */
+const char *rs_tb_edge_name(rs_tb_edge_t e);
 void rs_settings_normalize(rs_global_settings_t *s);
 
 const char *rs_scale_mode_name(rs_scale_mode_t mode);

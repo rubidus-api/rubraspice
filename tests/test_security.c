@@ -1194,6 +1194,45 @@ static int test_r2_vdagent_inputs_cursor(void) {
     return 0;
 }
 
+/* R3.9: the toolbar handle's switch, edge and place survive a save, and bad values are bounded. */
+static int test_toolbar_handle_settings(void) {
+    rs_global_settings_t gs;
+    rs_settings_defaults(&gs);
+    SEC_ASSERT(gs.toolbar_handle && gs.toolbar_handle_edge == RS_TB_EDGE_TOP && gs.toolbar_handle_pos == 500u);
+    proven_allocator_t a = proven_heap_allocator();
+    static const char *const edges[] = { "top", "right", "bottom", "left" };
+    for (int e = 0; e < (int)RS_TB_EDGE_COUNT; ++e) {
+        rs_profile_list_t pl;
+        rs_profile_list_init(&pl);
+        rs_settings_defaults(&gs);
+        gs.toolbar_handle = (e % 2) == 0;
+        gs.toolbar_handle_edge = (rs_tb_edge_t)e;
+        gs.toolbar_handle_pos = (uint32_t)(e * 333);
+        proven_u8str_t text = { 0 };
+        SEC_ASSERT(rs_config_format(&pl, &gs, a, &text) == PROVEN_OK);
+        char want[64];
+        snprintf(want, sizeof want, "toolbar_handle_edge=%s\n", edges[e]);
+        SEC_ASSERT(proven_u8str_view_find(proven_u8str_as_view(&text), 0u, proven_u8str_view_from_cstr(want)) != PROVEN_INDEX_NOT_FOUND);
+        rs_global_settings_t back;
+        rs_settings_defaults(&back);
+        SEC_ASSERT(rs_config_parse(&pl, &back, proven_u8str_as_view(&text)) == PROVEN_OK);
+        SEC_ASSERT(back.toolbar_handle == gs.toolbar_handle && back.toolbar_handle_edge == gs.toolbar_handle_edge &&
+                   back.toolbar_handle_pos == gs.toolbar_handle_pos);
+        proven_u8str_destroy(a, &text);
+    }
+    static const char ini_bad[] = "[settings]\ntoolbar_handle=off\ntoolbar_handle_edge=middle\ntoolbar_handle_pos=4000\n";
+    rs_profile_list_t pl;
+    rs_profile_list_init(&pl);
+    rs_settings_defaults(&gs);
+    SEC_ASSERT(rs_config_parse(&pl, &gs, (proven_u8str_view_t){ .ptr = (const uint8_t *)ini_bad, .size = sizeof(ini_bad) - 1u }) == PROVEN_OK);
+    SEC_ASSERT(!gs.toolbar_handle && gs.toolbar_handle_edge == RS_TB_EDGE_TOP && gs.toolbar_handle_pos == RS_TB_HANDLE_POS_MAX);
+    gs.toolbar_handle_edge = (rs_tb_edge_t)9;
+    gs.toolbar_handle_pos = 70000u;
+    rs_settings_normalize(&gs);
+    SEC_ASSERT(gs.toolbar_handle_edge == RS_TB_EDGE_TOP && gs.toolbar_handle_pos == RS_TB_HANDLE_POS_MAX);
+    return 0;
+}
+
 static int test_r3_ini_and_config_hardening(void) {
     /* M-04: omitted tls defaults to true; strict bool tokens; malformed rejected */
     rs_profile_list_t pl;
@@ -1588,6 +1627,7 @@ int test_security_run_all(void) {
     if (test_r2_display_hardening() != 0) return 1;
     if (test_r2_vdagent_inputs_cursor() != 0) return 1;
     if (test_r3_ini_and_config_hardening() != 0) return 1;
+    if (test_toolbar_handle_settings() != 0) return 1;
     if (test_batch2_link_and_conn_hardening() != 0) return 1;
     printf("rubraspice test_security: all RFC-0002/0003 adversarial tests passed\n");
     return 0;

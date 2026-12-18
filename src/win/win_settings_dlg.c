@@ -20,6 +20,7 @@ enum {
     ID_SET_EDT_FORCE_W    = 6005,
     ID_SET_EDT_FORCE_H    = 6006,
     ID_SET_CHK_PIN_TB     = 6007,
+    ID_SET_CHK_TB_HANDLE  = 6090,
     ID_SET_CHK_AUTO_CAP   = 6008,
     ID_SET_CHK_CAP_CONN   = 6009,
     ID_SET_CMB_CLIP       = 6010,
@@ -179,6 +180,9 @@ static void rs_settings_describe(slit_gui_win *w, void *user) {
     (void)slit_gui_break(w);
     rs_set_check(w, ID_SET_CHK_PIN_TB, L"Pin viewer toolbar by default", c->toolbar_pinned, 0, true);
     (void)slit_gui_break(w);
+    rs_set_check(w, ID_SET_CHK_TB_HANDLE, L"Toolbar handle: a box to drag to any edge; tap it for the toolbar (when not pinned)",
+                 c->toolbar_handle, 0, true);
+    (void)slit_gui_break(w);
     rs_set_check(w, ID_SET_CHK_AUTO_CAP, L"Auto-enable Input Capture in Fullscreen", c->auto_capture_fullscreen, 0, true);
     (void)slit_gui_break(w);
     rs_set_check(w, ID_SET_CHK_CAP_CONN, L"Enable Input Capture automatically on connect", c->capture_on_connect, 0, true);
@@ -287,6 +291,7 @@ static bool rs_settings_on_event(slit_gui_win *w, const slit_gui_event *e, void 
         break;
     case ID_SET_CHK_FORCE_RES: c->force_resolution = on; break;
     case ID_SET_CHK_PIN_TB:    c->toolbar_pinned = on; break;
+    case ID_SET_CHK_TB_HANDLE: c->toolbar_handle = on; break;
     case ID_SET_CHK_AUTO_CAP:  c->auto_capture_fullscreen = on; break;
     case ID_SET_CHK_CAP_CONN:  c->capture_on_connect = on; break;
     case ID_SET_CMB_CLIP:

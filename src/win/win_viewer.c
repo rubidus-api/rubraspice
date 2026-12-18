@@ -162,6 +162,7 @@ static void rs_viewer_set_fullscreen(rs_viewer_win_t *vw, bool enable) {
         vw->fullscreen = true;
         vw->tb_pinned = false;
         vw->tb_floating_vis = false;
+        vw->tb_by_handle = false;
         SetWindowLongPtrW(vw->hwnd, GWL_STYLE, (LONG_PTR)(WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN));
         SetWindowLongPtrW(vw->hwnd, GWL_EXSTYLE, (LONG_PTR)WS_EX_APPWINDOW);
         SetWindowPos(
@@ -177,6 +178,7 @@ static void rs_viewer_set_fullscreen(rs_viewer_win_t *vw, bool enable) {
         vw->fullscreen = false;
         vw->tb_pinned = vw->saved_tb_pinned;
         vw->tb_floating_vis = false;
+        vw->tb_by_handle = false;
         SetWindowLongPtrW(vw->hwnd, GWL_STYLE, (LONG_PTR)vw->saved_style);
         SetWindowLongPtrW(vw->hwnd, GWL_EXSTYLE, (LONG_PTR)vw->saved_exstyle);
         if (vw->saved_wp.length == sizeof(vw->saved_wp)) {
@@ -257,6 +259,9 @@ void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
     rs_win_app_t *app = vw->app;
     if (vw->tb_hwnd != nullptr) {
         SetWindowLongPtrW(vw->tb_hwnd, GWLP_USERDATA, 0);
+    }
+    if (vw->tb_handle != nullptr) {
+        SetWindowLongPtrW(vw->tb_handle, GWLP_USERDATA, 0);
     }
     if (vw->hwnd != nullptr) {
         SetWindowLongPtrW(vw->hwnd, GWLP_USERDATA, 0);
@@ -435,7 +440,10 @@ static void rs_viewer_apply_settings_change(rs_viewer_win_t *vw) {
     }
     if (!vw->fullscreen) {
         vw->tb_pinned = vw->app->settings.toolbar_pinned;
-        if (vw->tb_pinned) vw->tb_floating_vis = false;
+        if (vw->tb_pinned) {
+            vw->tb_floating_vis = false;
+            vw->tb_by_handle = false;
+        }
         rs_viewer_layout_toolbar(vw);
     }
     rs_viewer_sync_scrollbars(vw);
@@ -900,6 +908,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         rs_viewer_update_capture(vw, !vw->captured);
         if (!vw->captured && vw->fullscreen) {
             vw->tb_floating_vis = true;
+            vw->tb_by_handle = false;
             rs_viewer_layout_toolbar(vw);
             SetTimer(vw->hwnd, IDT_TB_AUTOHIDE, 150u, nullptr);
         }
@@ -907,6 +916,10 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
     case WM_APP_TOGGLE_FULLSCREEN:
         rs_viewer_set_fullscreen(vw, !vw->fullscreen);
+        return 0;
+
+    case WM_APP_TB_HANDLE_CLOSE:
+        if (vw->tb_by_handle && vw->tb_floating_vis) rs_viewer_handle_open_bar(vw, false);
         return 0;
 
     case WM_APP_SEND_CAD:
@@ -1012,13 +1025,15 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     }
 
     case WM_TIMER:
-        if (wp == IDT_TB_AUTOHIDE && !vw->tb_pinned && vw->tb_floating_vis && vw->tb_slit != nullptr) {
+        if (wp == IDT_TB_AUTOHIDE && !vw->tb_pinned && vw->tb_floating_vis && !vw->tb_by_handle &&
+            vw->tb_slit != nullptr) {
             POINT pt;
             if (GetCursorPos(&pt)) {
                 ScreenToClient(hwnd, &pt);
                 RECT cr;
                 GetClientRect(hwnd, &cr);
-                int tb_h = slit_gui_px(vw->tb_slit, 34);
+                int tb_h = 0;
+                rs_viewer_toolbar_band(vw, nullptr, &tb_h, nullptr);
                 int pad_y = rs_win_scale_px(16, rs_win_get_dpi(hwnd));
                 if (pt.x < 0 || pt.x > cr.right || pt.y < 0 || pt.y > tb_h + pad_y) {
                     vw->tb_floating_vis = false;
@@ -1090,6 +1105,11 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_RBUTTONDOWN:
     case WM_XBUTTONDOWN: {
         SetFocus(hwnd);
+        if (vw->tb_by_handle && vw->tb_floating_vis) {
+            rs_viewer_handle_open_bar(vw, false);
+            vw->tb_swallow_up = true;
+            return 0;
+        }
         int cx = (int)(short)LOWORD(lp);
         int cy = (int)(short)HIWORD(lp);
         rs_viewer_forward_mouse_move(vw, cx, cy);
@@ -1105,6 +1125,10 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_MBUTTONUP:
     case WM_RBUTTONUP:
     case WM_XBUTTONUP: {
+        if (vw->tb_swallow_up) {
+            vw->tb_swallow_up = false;
+            return 0;
+        }
         uint8_t btn = rs_vk_to_mouse_button(msg, wp);
         if (vw->sess != nullptr && btn != RS_SPICE_MOUSE_BUTTON_INVALID) {
             rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_MOUSE_RELEASE, .u8 = btn };
@@ -1203,6 +1227,7 @@ bool rs_win_viewer_open(
     const rs_profile_t *prof,
     proven_u8str_view_t username_utf8,
     proven_u8str_view_t password_utf8,
+    proven_u8str_view_t tunnel_pw_utf8,
     rs_spice_auth_mode_t auth_mode) {
     if (app == nullptr || prof == nullptr || app->viewer != nullptr) return false;
     static bool cls_reg = false;
@@ -1234,6 +1259,7 @@ bool rs_win_viewer_open(
             .lpszClassName = k_ccls,
         };
         if (RegisterClassW(&cwc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+        if (!rs_viewer_handle_register(app->hinst)) return false;
         cls_reg = true;
     }
 
@@ -1313,12 +1339,12 @@ bool rs_win_viewer_open(
 
     vw->canvas_hwnd = CreateWindowExW(
         0, k_ccls, L"", WS_CHILD | WS_CLIPSIBLINGS,
-        0, rs_win_scale_px(34, vdpi), vw_w, vw_h,
+        0, rs_win_scale_px(30, vdpi), vw_w, vw_h,         /* moved under the toolbar band by the first layout */
         vw->hwnd, nullptr, app->hinst, nullptr);
 
     vw->tb_hwnd = CreateWindowExW(
         0, k_tcls, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        0, 0, vw_w, rs_win_scale_px(34, vdpi), vw->hwnd, nullptr, app->hinst, nullptr);
+        0, 0, vw_w, rs_win_scale_px(42, vdpi), vw->hwnd, nullptr, app->hinst, nullptr);
     if (vw->tb_hwnd != nullptr) {
         SetWindowLongPtrW(vw->tb_hwnd, GWLP_USERDATA, (LONG_PTR)vw);
         slit_gui_desc tbd = {
@@ -1327,11 +1353,14 @@ bool rs_win_viewer_open(
             .on_event = rs_tb_on_event,
             .user = vw,
             .owner = vw->hwnd,
-            .flags = SLIT_GUI_COMPACT | SLIT_GUI_TIGHT | SLIT_GUI_UNICODE_GLYPHS,
-            .font_dip = 11,
+            /* TOUCH: rows of at least 26 DIPs for a finger; its larger padding is moved out of
+             * sight by rs_viewer_toolbar_band(). */
+            .flags = SLIT_GUI_TOUCH | SLIT_GUI_TIGHT | SLIT_GUI_UNICODE_GLYPHS,
+            .font_dip = 12,
             .edit_lines = 0,
         };
         (void)slit_gui_attach(vw->tb_hwnd, &tbd, &vw->tb_slit);
+        rs_viewer_handle_create(vw);
 
         vw->tb_tooltip = CreateWindowExW(
             WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
@@ -1404,6 +1433,7 @@ bool rs_win_viewer_open(
             prof,
             username_utf8,
             password_utf8,
+            tunnel_pw_utf8,
             auth_mode,
             !prof->use_tls,
             &app->settings,

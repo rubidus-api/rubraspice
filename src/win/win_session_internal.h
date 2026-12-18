@@ -21,6 +21,7 @@
 #include "rs_vdagent.h"
 #include "rs_video.h"
 #include "rs_wg_link.h"
+#include "rs_wg_seal.h"
 
 enum {
     RS_WIN_INP_Q_CAP      = 256u,
@@ -88,6 +89,7 @@ struct rs_win_session {
     rs_spice_auth_mode_t   auth_mode;
     char                   temp_username[RS_SASL_MAX_USERNAME_LEN + 1u];
     char                   temp_password[RS_SASL_MAX_PASSWORD_LEN + 1u];
+    char                   temp_tunnel_pw[RS_WG_PW_MAX + 1u];   /* wiped right after the unseal */
     volatile LONG          stop_req;
     volatile LONG          frame_pending;
     volatile LONG          cursor_pending;

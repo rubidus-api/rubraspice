@@ -10,7 +10,7 @@
 
 | 컨트롤 | 동작 |
 |---|---|
-| **Pin** | 기본값은 상단 고정(`34` DIPs; 전체 화면에서는 비활성). 고정을 끄면 마우스를 맨 위 `6`픽셀로 올릴 때 플로팅 툴바가 나타납니다. |
+| **Pin** | 기본값은 상단 고정(100 % 배율에서 28 px 한 줄; 전체 화면에서는 비활성). 고정을 끄면 마우스를 맨 위 `6`픽셀로 올릴 때 플로팅 툴바가 나타나며, 아래의 툴바 손잡이를 눌러도 됩니다. |
 | **Fit** | 종횡비 맞춤(`Fit`)과 스크롤 가능한 원본(`1:1`) 모드를 빠르게 전환합니다. `Stretch`·`Integer`·`Auto-Resize Guest` 모드는 **Res.**에서 선택합니다. |
 | **F** / **W** | 전체 화면을 전환합니다(`Ctrl+Alt+Enter`와 동일). 창 모드에서는 **F**(Fullscreen), 전체 화면에서는 **W**(Window)로 표시됩니다. |
 | **Key** | **Passthrough Input (`Ctrl+Alt+F12`)**: 포인터를 뷰어 안에 가두고 `Win`·`Alt+Tab`·`Alt+Esc`·`Alt+F4`·`PrintScreen` 등 시스템 키를 `WH_KEYBOARD_LL`로 게스트에 전달합니다(마우스 오버 시 영문 툴팁 안내). |
@@ -21,6 +21,15 @@
 | **Share** | WebDAV 공유 폴더(**Settings** → *Enable WebDAV folder sharing* / *Shared folder*)를 탐색기로 엽니다. 게스트 안에서는 `spice-webdavd`가 같은 폴더를 네트워크 드라이브(Windows) 또는 *Spice client folder*(Linux)로 보여 주므로, 여기에 파일을 복사해 게스트와 호스트 사이에 주고받습니다. 게스트가 쓰려면 *Read-only share*를 해제하세요. 공유가 꺼져 있으면 **Settings**를 열지 묻고, 변경은 다음 접속부터 적용됩니다. 마우스를 올리면 상태(Off / Waiting / Read-only / Read/Write)가 표시됩니다. 게스트가 스스로 보낸 파일은 `download_dir`(또는 `<실행폴더>\downloads`)에 저장되며, **Res.** → **Received Files**(전체 화면에서도 가능) 또는 창 메뉴 → *Open Received Files Folder*로 열 수 있습니다. 접속 중에는 게스트가 실제로 보고 있는 폴더를 열며, 접속 후 바뀐 설정은 표시만 하고 다시 접속해야 적용됩니다. |
 | **Log** | **Messages & Log** 창을 엽니다. |
 | **?** | **Guest Setup** 창을 엽니다. 매초 갱신되는 점검 목록(SPICE `vdagent`, 공유 폴더(WebDAV), 오디오 재생, 마이크)과 단계별 설치 안내를 보여 줍니다: `virtio-win.iso`를 VM CD-ROM으로 연결 → `virtio-win-guest-tools.exe` 실행(virtio 드라이버, QXL, QEMU 게스트 에이전트, SPICE `vdagent`), **Share**용 `spice-webdavd`, 오디오용 Intel HDA 사운드 장치. 버튼으로 virtio-win과 SPICE 다운로드 페이지를 호스트 브라우저에서 엽니다. 창 메뉴 → *Guest Setup Help...*로도 열 수 있습니다. 호스트 쪽 절차(사운드 장치, TrueNAS SCALE·libvirt 공유 폴더 포트)는 [게스트·호스트 설정](05-guest-and-host-setup.md)을 보십시오. |
+
+### 툴바 손잡이
+
+툴바를 고정하지 않았을 때(전체 화면 포함) 뷰어 가장자리에 세 줄이 그려진 작은 반투명 상자가 붙어 있습니다. 손가락으로 툴바를 여는 방법이며, 전체 화면에서는 마우스로도 씁니다.
+
+- **누르기**: 그 가장자리에 툴바가 열립니다. 위·아래 가장자리에서는 가로 한 줄, 왼쪽·오른쪽에서는 세로 한 줄입니다. 상자를 다시 누르거나, 게스트 화면 아무 곳이나 누르거나(그 누름은 게스트로 보내지 않습니다), 버튼을 하나 쓰면 닫힙니다.
+- **끌기**: 손가락이나 포인터를 따라오다가 놓으면 가장 가까운 가장자리에 붙습니다. 가장자리와 그 위치는 `rubraspice.ini`(`toolbar_handle_edge`, `toolbar_handle_pos`)에 저장됩니다.
+- 상자 아래의 게스트 화면은 누를 수 없으니 상자를 옮기십시오. **Key**가 포인터를 게스트 안에 가두고 있을 때는 먼저 `Ctrl+Alt+F12`로 푸십시오.
+- **Global Settings** → *Toolbar handle*에서 끌 수 있습니다(`toolbar_handle=0`). 툴바를 고정하면 숨겨집니다.
 
 게스트 해상도는 뷰어 창 제목(`RubraSpice — <프로필> (WxH)`)에 표시되며, 오류 및 이벤트 메시지는 별도 **Messages & Log** 창에, 실시간 RX/TX 전송률·활성 렌더러(`D3D11`/`WARP`/`GDI`)·인증 방식(`SPICE Ticket` 또는 `SASL (mech, SSF=...)`)·코덱 통계는 **Session Info** 창에 표시됩니다.
 

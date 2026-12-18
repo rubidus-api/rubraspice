@@ -5,6 +5,7 @@
 
 #include "rs_tunnel.h"
 #include "rs_wg_conf.h"
+#include "rs_wg_seal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -14,26 +15,41 @@
  * without a tunnel (D12); a profile that holds a sealed .conf always shows it. */
 #define RS_WG_TUNNEL_UI 1
 
-/* One line about the profile's tunnel, for the editor. Keys never appear. */
+/* The problem with a profile's stored tunnel value, or nullptr when it can be opened with a
+ * password (D14). `newer` gets an unknown algorithm name. */
+static const wchar_t *rs_wg_stored_problem(const char *sealed, wchar_t *buf, size_t cap) {
+    char name[RS_WG_NAME_CAP];
+    switch (rs_wg_sealed_kind(sealed, name, sizeof(name))) {
+    case RS_WG_SEALED_NONE:
+    case RS_WG_SEALED_PASSWORD:
+        return nullptr;
+    case RS_WG_SEALED_OLD:
+        return L"The WireGuard settings are from a test build: import the .conf again (a password is now needed)";
+    case RS_WG_SEALED_NEWER: {
+        wchar_t wn[RS_WG_NAME_CAP];
+        rs_utf8_to_wide(name, wn, RS_WG_NAME_CAP);
+        _snwprintf(buf, cap, L"The WireGuard settings were saved by a newer RubraSpice (unknown algorithm \"%ls\"): update RubraSpice", wn);
+        buf[cap - 1u] = L'\0';
+        return buf;
+    }
+    case RS_WG_SEALED_BAD:
+    default:
+        return L"The WireGuard settings are damaged: import the .conf again";
+    }
+}
+
+/* One line about the profile's tunnel, for the editor. Keys and the endpoint never appear
+ * here: the settings stay sealed until Connect. */
 static void rs_wg_summarize(rs_win_app_t *app) {
+    const size_t cap = sizeof(app->edit_wg_summary) / sizeof(app->edit_wg_summary[0]);
     if (app->edit_wg[0] == '\0') {
         wcscpy(app->edit_wg_summary, L"none (direct connection)");
         return;
     }
-    rs_wg_conf_t c;
-    rs_wg_conf_diag_t d;
-    if (!proven_is_ok(rs_wg_conf_unseal(app->edit_wg, &c, &d))) {
-        wcscpy(app->edit_wg_summary, L"sealed for another Windows user \u2014 import the .conf again");
-        return;
-    }
-    wchar_t ep[RS_WG_HOST_CAP];
-    rs_utf8_to_wide(c.endpoint_host, ep, RS_WG_HOST_CAP);
-    uint32_t a = c.address.ip;
-    _snwprintf(app->edit_wg_summary, 200u, L"WireGuard, peer %ls:%u, address %u.%u.%u.%u%ls",
-               ep, (unsigned)c.endpoint_port, a >> 24, (a >> 16) & 255u, (a >> 8) & 255u, a & 255u,
-               c.has_preshared_key ? L", preshared key" : L"");
-    app->edit_wg_summary[199] = L'\0';
-    rs_wg_conf_wipe(&c);
+    wchar_t buf[200];
+    const wchar_t *why = rs_wg_stored_problem(app->edit_wg, buf, 200u);
+    _snwprintf(app->edit_wg_summary, cap, L"%ls", why != nullptr ? why : L"WireGuard, password-protected (asked at Connect)");
+    app->edit_wg_summary[cap - 1u] = L'\0';
 }
 
 void rs_load_editor_from_selected(rs_win_app_t *app) {
@@ -237,12 +253,13 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
         DWORD got = 0u;
         BOOL rd = ReadFile(hf, text, sizeof(text), &got, nullptr);
         CloseHandle(hf);
-        rs_wg_conf_diag_t d;
-        char sealed[RS_PROFILE_WG_CAP];
+        /* Read and check it first, so a bad file never asks for a password. */
+        rs_wg_conf_diag_t d = { 0 };
+        rs_wg_conf_t wc;
         proven_err_t err = (!rd || got == sizeof(text)) ? PROVEN_ERR_LIMIT
-            : rs_wg_conf_seal((proven_u8str_view_t){ .ptr = text, .size = got }, sealed, sizeof(sealed), &d);
-        proven_mem_wipe((proven_mem_mut_t){ .ptr = text, .size = sizeof(text) });
+            : rs_wg_conf_parse((proven_u8str_view_t){ .ptr = text, .size = got }, &wc, &d);
         if (!proven_is_ok(err)) {
+            proven_mem_wipe((proven_mem_mut_t){ .ptr = text, .size = sizeof(text) });
             wchar_t msg[200];
             wchar_t wkey[32];
             rs_utf8_to_wide(err == PROVEN_ERR_LIMIT ? "" : d.key, wkey, 32);
@@ -259,10 +276,51 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             rs_win_log_append_utf8("WARN", m8);
             return false;
         }
+        wchar_t ep[RS_WG_HOST_CAP];
+        rs_utf8_to_wide(wc.endpoint_host, ep, RS_WG_HOST_CAP);
+        wchar_t detail[200];
+        uint32_t ad = wc.address.ip;
+        _snwprintf(detail, 200u, L"WireGuard, password-protected (peer %ls:%u, address %u.%u.%u.%u%ls)",
+                   ep, (unsigned)wc.endpoint_port, ad >> 24, (ad >> 16) & 255u, (ad >> 8) & 255u, ad & 255u,
+                   wc.has_preshared_key ? L", preshared key" : L"");
+        detail[199] = L'\0';
+        rs_wg_conf_wipe(&wc);
+        SecureZeroMemory(ep, sizeof(ep));
+
+        char pw[RS_WG_PW_MAX + 1];
+        if (!rs_prompt_new_tunnel_password(app->hinst, slit_gui_hwnd(w), pw, sizeof(pw))) {
+            proven_mem_wipe((proven_mem_mut_t){ .ptr = text, .size = sizeof(text) });
+            SecureZeroMemory(detail, sizeof(detail));
+            (void)slit_gui_set_status(w, L"Import cancelled: the WireGuard settings need a password");
+            return false;
+        }
+        char sealed[RS_PROFILE_WG_CAP];
+        HCURSOR old_cur = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        err = rs_wg_conf_seal_pw(app->alloc, (proven_u8str_view_t){ .ptr = text, .size = got },
+                                 (proven_mem_view_t){ .ptr = (const proven_byte_t *)pw, .size = strlen(pw) },
+                                 sealed, sizeof(sealed), &d);
+        SetCursor(old_cur);
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = text, .size = sizeof(text) });
+        SecureZeroMemory(pw, sizeof(pw));
+        if (!proven_is_ok(err)) {
+            SecureZeroMemory(detail, sizeof(detail));
+            const wchar_t *why = err == PROVEN_ERR_UNSUPPORTED
+                ? L"This build cannot encrypt the WireGuard settings: nothing was imported"
+                : err == PROVEN_ERR_IO ? L"No random numbers from Windows: nothing was imported"
+                : err == PROVEN_ERR_NOMEM ? L"Not enough memory to encrypt the WireGuard settings: nothing was imported"
+                : L"The WireGuard settings could not be encrypted: nothing was imported";
+            (void)slit_gui_set_status(w, why);
+            char m8[256];
+            (void)rs_wide_to_utf8(why, m8, sizeof(m8));
+            rs_win_log_appendf_utf8("ERROR", "[Tunnel] %s", m8);
+            return false;
+        }
         memcpy(app->edit_wg, sealed, sizeof(app->edit_wg));
-        rs_wg_summarize(app);
-        (void)slit_gui_set_status(w, L"WireGuard .conf imported and sealed for this Windows user \u2014 Save Profile to keep it");
-        rs_win_log_append_utf8("INFO", "[Tunnel] WireGuard .conf imported (keys sealed with DPAPI, not logged)");
+        SecureZeroMemory(sealed, sizeof(sealed));
+        wcscpy(app->edit_wg_summary, detail);
+        SecureZeroMemory(detail, sizeof(detail));
+        (void)slit_gui_set_status(w, L"WireGuard .conf imported and encrypted with your password \u2014 Save Profile to keep it");
+        rs_win_log_append_utf8("INFO", "[Tunnel] WireGuard .conf imported (encrypted with a password; keys and password not logged)");
         return true;
     }
 
@@ -349,20 +407,16 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             rs_win_log_append_utf8("WARN", "[Connect] Invalid Host or Port (must be non-empty Host and Port 1..65535)");
             return false;
         }
-        if (p.wg_conf_sealed[0] != '\0') {
-            /* A tunnelled profile never falls back to a direct connection. */
-            rs_wg_conf_t wc;
-            rs_wg_conf_diag_t wd;
+        const bool tunnel = (p.wg_conf_sealed[0] != '\0');
+        if (tunnel) {
+            /* A tunnelled profile never falls back to a direct connection. The settings stay
+             * sealed until the session opens them with the password (AllowedIPs is checked there). */
+            wchar_t buf[200];
             uint32_t hip = 0u;
-            const wchar_t *why = nullptr;
-            if (!proven_is_ok(rs_wg_conf_unseal(p.wg_conf_sealed, &wc, &wd))) {
-                why = L"The WireGuard settings cannot be unsealed by this Windows user: import the .conf again";
-            } else if (!proven_is_ok(rs_tunnel_parse_ipv4(proven_u8str_view_from_cstr(p.host), &hip))) {
+            const wchar_t *why = rs_wg_stored_problem(p.wg_conf_sealed, buf, 200u);
+            if (why == nullptr && !proven_is_ok(rs_tunnel_parse_ipv4(proven_u8str_view_from_cstr(p.host), &hip))) {
                 why = L"With WireGuard, Host must be an IPv4 address inside the tunnel";
-            } else if (!rs_wg_conf_allows(&wc, hip)) {
-                why = L"Host is outside the tunnel's AllowedIPs";
             }
-            rs_wg_conf_wipe(&wc);
             if (why != nullptr) {
                 (void)slit_gui_set_status(w, why);
                 char m8[256];
@@ -371,6 +425,7 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
                 return false;
             }
         }
+        char tunnel_pw[RS_WG_PW_MAX + 1] = { 0 };
         char user_utf8[129] = { 0 };
         char pw_utf8[256] = { 0 };
         bool prefer_sasl = false;
@@ -378,12 +433,15 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             app->hinst,
             slit_gui_hwnd(w),
             app->edit_host,
+            tunnel ? tunnel_pw : nullptr,
+            tunnel ? sizeof(tunnel_pw) : 0u,
             user_utf8,
             sizeof(user_utf8),
             pw_utf8,
             sizeof(pw_utf8),
             &prefer_sasl);
         if (!got_creds) {
+            proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)tunnel_pw, .size = sizeof(tunnel_pw) });
             proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)user_utf8, .size = sizeof(user_utf8) });
             proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw_utf8, .size = sizeof(pw_utf8) });
             return false;
@@ -393,7 +451,9 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             &p,
             proven_u8str_view_from_cstr(user_utf8),
             proven_u8str_view_from_cstr(pw_utf8),
+            proven_u8str_view_from_cstr(tunnel_pw),
             prefer_sasl ? RS_SPICE_AUTH_SASL : RS_SPICE_AUTH_AUTO);
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)tunnel_pw, .size = sizeof(tunnel_pw) });
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)user_utf8, .size = sizeof(user_utf8) });
         proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw_utf8, .size = sizeof(pw_utf8) });
         if (opened) {

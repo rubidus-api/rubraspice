@@ -23,11 +23,15 @@ static bool rs_has_bad_host_char(const char *s) {
     return false;
 }
 
-static bool rs_is_base64_text(const char *s) {
+/* A profile's wg_conf_sealed: the $-separated form (rs_wg_seal.h, D14; a later version's value is
+ * kept as is) or the Base64 of the unreleased DPAPI test build. Never spaces, controls or brackets. */
+static bool rs_is_sealed_text(const char *s) {
+    bool dollar = s[0] == '$';
     for (size_t i = 0; s[i] != '\0'; ++i) {
         char ch = s[i];
         bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
-                  ch == '+' || ch == '/' || ch == '=';
+                  ch == '+' || ch == '/' || ch == '=' ||
+                  (dollar && (ch == '$' || ch == ',' || ch == '-' || ch == '.' || ch == '_'));
         if (!ok) return false;
     }
     return true;
@@ -71,7 +75,7 @@ proven_err_t rs_profile_validate(const rs_profile_t *p) {
         return PROVEN_ERR_INVALID_ARG;
     }
     if (strnlen(p->wg_conf_sealed, sizeof(p->wg_conf_sealed)) >= sizeof(p->wg_conf_sealed) ||
-        !rs_is_base64_text(p->wg_conf_sealed)) {
+        !rs_is_sealed_text(p->wg_conf_sealed)) {
         return PROVEN_ERR_INVALID_ARG;
     }
     return PROVEN_OK;

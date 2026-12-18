@@ -18,6 +18,10 @@ bool rs_win_parse_u32_strict(
     uint32_t *out_val);
 
 int rs_win_get_dpi(HWND hwnd);
+
+/* "RubraSpice 0.2.4 \u2014 <what>" (or without the dash when what is null): window titles and
+ * the help window's first line show the version, read from rs_version_string() only. */
+void rs_win_title_with_version(wchar_t *out, size_t cap, const wchar_t *what);
 int rs_win_scale_px(int px96, int dpi);
 HFONT rs_win_create_ui_font_pt(int dpi, int point_size, bool monospace);
 HFONT rs_win_create_ui_font(int dpi, bool monospace);

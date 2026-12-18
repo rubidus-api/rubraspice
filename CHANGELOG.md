@@ -6,15 +6,20 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-18
+
 ### Added
 
-- **Built-in WireGuard tunnel (per profile)**: **Import .conf...** in the Connections window attaches a WireGuard client `.conf` to a profile; RubraSpice then reaches that SPICE server through its own WireGuard connection, without a network adapter, routes or admin rights, and without opening the LAN to other programs. The `.conf` is sealed with Windows DPAPI for the current user; keys are never logged. The profile's Host must be an IPv4 address inside the `.conf`'s `AllowedIPs`; a tunnelled profile never falls back to a direct connection. Session Info shows a `Tunnel:` line (address, handshakes, round trip, drops). Checked against WireGuard for Windows and a router's WireGuard.
+- **Built-in WireGuard tunnel (per profile)**: **Import .conf...** in the Connections window attaches a WireGuard client `.conf` to a profile; RubraSpice then reaches that SPICE server through its own WireGuard connection, without a network adapter, routes or admin rights, and without opening the LAN to other programs. The `.conf` is stored encrypted with a password asked at import (twice) and at every connect (a **Tunnel password** field in **SPICE Authentication**), so `rubraspice.ini` works on another PC; the stored value names its algorithms (Argon2id, XChaCha20-Poly1305) so later versions can add others; the password is never saved and keys are never logged. The profile's Host must be an IPv4 address inside the `.conf`'s `AllowedIPs`; a tunnelled profile never falls back to a direct connection. Session Info shows a `Tunnel:` line (address, handshakes, round trip, drops). Checked against WireGuard for Windows and a router's WireGuard.
+- **Toolbar handle**: when the session toolbar is not pinned, a small translucent box sits on an edge of the viewer. Tap it for the toolbar on that edge (a row on the top or bottom, one column on the left or right); drag it anywhere and it snaps to the nearest edge, remembered in `rubraspice.ini`. A finger could not reach the 6 px hover band; it can reach this, also in Fullscreen. **Global Settings** → *Toolbar handle* turns it off.
 
 ### Changed
 
+- **Version in the window titles**: the Connections window (`RubraSpice 0.2.x — Connections`) and the Guest Setup Help window show the version; the help window's status box starts with it, so **Copy** carries it into a report.
+- **Slimmer, touch-friendly session toolbar**: the pinned top row and the hover bar are 28 px instead of 34 px at 100 % scale (no empty strip above or below the buttons), while the buttons are taller (about 22 px instead of 18) and the one- and two-letter ones (`F`, `Up`, `?`) are wider, for a finger.
 - **Compact Connections and Global Settings layout**: the Connections buttons sit side by side and **Port** / **Browse...** follow their fields directly (no tab-stop gaps). **Global Settings** is rebuilt on `slit_gui_lib` like the Connections window, grouped under headings with each label and its choice on one line, and stays inside the screen.
 - **`slit_gui_lib` re-vendored**: `v0.0.12` (`09542ea`), from `v0.0.10`.
-- **`proven_c_lib` re-vendored**: `v0.139.0` (`998fd19a`), from `v0.137.0`: adds BLAKE2s, HMAC/HKDF-BLAKE2s and XChaCha20-Poly1305 (for the WireGuard tunnel) and the new `fs/` library that `io/` now uses.
+- **`proven_c_lib` re-vendored**: `v0.141.0` (`fbaf4dfb`), from `v0.137.0`: adds BLAKE2s, HMAC/HKDF-BLAKE2s and XChaCha20-Poly1305 (for the WireGuard tunnel), Argon2id and BLAKE2b (for the password-encrypted WireGuard settings) and the new `fs/` library that `io/` now uses.
 - **Connections screenshot**: `screenshots/connections-panel.png` re-captured with the compact layout and the **Tunnel** row.
 
 ### Deprecated

@@ -63,6 +63,9 @@ void rs_settings_defaults(rs_global_settings_t *s) {
     s->default_tls = true;
     s->preferred_compression = RS_SPICE_IMAGE_COMPRESSION_LZ;
     s->toolbar_pinned = true;
+    s->toolbar_handle = true;
+    s->toolbar_handle_edge = RS_TB_EDGE_TOP;
+    s->toolbar_handle_pos = RS_TB_HANDLE_POS_MAX / 2u;
     s->scale_mode = RS_SCALE_FIT;
     s->auto_capture_fullscreen = true;
     s->capture_on_connect = false;
@@ -102,6 +105,16 @@ static void rs_sanitize_dir_buf(char *buf, size_t cap) {
     buf[w] = '\0';
 }
 
+const char *rs_tb_edge_name(rs_tb_edge_t e) {
+    switch (e) {
+    case RS_TB_EDGE_RIGHT: return "right";
+    case RS_TB_EDGE_BOTTOM: return "bottom";
+    case RS_TB_EDGE_LEFT: return "left";
+    case RS_TB_EDGE_TOP:
+    default: return "top";
+    }
+}
+
 void rs_settings_normalize(rs_global_settings_t *s) {
     if (s == nullptr) return;
     if ((int)s->scale_mode < 0 || (int)s->scale_mode >= RS_SCALE_MODE_COUNT) {
@@ -132,6 +145,8 @@ void rs_settings_normalize(rs_global_settings_t *s) {
         s->preferred_compression = RS_SPICE_IMAGE_COMPRESSION_LZ;
         break;
     }
+    if ((unsigned)s->toolbar_handle_edge >= (unsigned)RS_TB_EDGE_COUNT) s->toolbar_handle_edge = RS_TB_EDGE_TOP;
+    if (s->toolbar_handle_pos > RS_TB_HANDLE_POS_MAX) s->toolbar_handle_pos = RS_TB_HANDLE_POS_MAX;
     if (s->forced_width == 0u) s->forced_width = 1920u;
     if (s->forced_height == 0u) s->forced_height = 1080u;
     if (s->forced_width < RS_FORCED_W_MIN) s->forced_width = RS_FORCED_W_MIN;
@@ -287,6 +302,19 @@ static proven_err_t rs_apply_setting_kv(
         s->preferred_compression = rs_compression_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_pinned")) != 0) {
         s->toolbar_pinned = rs_parse_bool_view(val, s->toolbar_pinned);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle")) != 0) {
+        s->toolbar_handle = rs_parse_bool_view(val, s->toolbar_handle);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle_edge")) != 0) {
+        for (int e = 0; e < (int)RS_TB_EDGE_COUNT; ++e) {
+            if (proven_u8str_view_eq_ascii_ci(val, proven_u8str_view_from_cstr(rs_tb_edge_name((rs_tb_edge_t)e))) != 0) {
+                s->toolbar_handle_edge = (rs_tb_edge_t)e;
+            }
+        }
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle_pos")) != 0) {
+        proven_u32 u = 0u;
+        if (proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
+            s->toolbar_handle_pos = u > RS_TB_HANDLE_POS_MAX ? RS_TB_HANDLE_POS_MAX : u;
+        }
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("scale_mode")) != 0) {
         s->scale_mode = rs_scale_mode_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("auto_capture_fullscreen")) != 0) {
@@ -489,6 +517,8 @@ proven_err_t rs_config_format(
 
     char w_buf[16];
     char h_buf[16];
+    char tbp_buf[16];
+    snprintf(tbp_buf, sizeof(tbp_buf), "%u", (unsigned)norm.toolbar_handle_pos);
     snprintf(w_buf, sizeof(w_buf), "%u", (unsigned)norm.forced_width);
     snprintf(h_buf, sizeof(h_buf), "%u", (unsigned)norm.forced_height);
 
@@ -497,6 +527,9 @@ proven_err_t rs_config_format(
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "default_tls", norm.default_tls ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "preferred_compression", rs_compression_name(norm.preferred_compression))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_pinned", norm.toolbar_pinned ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle", norm.toolbar_handle ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_edge", rs_tb_edge_name(norm.toolbar_handle_edge))) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_pos", tbp_buf)) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "scale_mode", rs_scale_mode_name(norm.scale_mode))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "auto_capture_fullscreen", norm.auto_capture_fullscreen ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "capture_on_connect", norm.capture_on_connect ? "1" : "0")) ||

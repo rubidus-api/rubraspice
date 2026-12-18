@@ -10,7 +10,7 @@ A compact 11-control `slit_gui_lib` child toolbar sits at the top edge of the vi
 
 | Control | Behaviour |
 |---|---|
-| **Pin** | Pinned by default (`34` DIPs top inset; disabled in Fullscreen). When unpinned, moving the pointer to the top `6` pixels reveals the centered floating bar. |
+| **Pin** | Pinned by default (one 28 px row at 100 % scale; disabled in Fullscreen). When unpinned, moving the pointer to the top `6` pixels reveals the centered floating bar, or tap the toolbar handle (below). |
 | **Fit** | Toggles aspect-preserving scaling (`Fit`) vs unscaled `1:1` pixels with scrollbars; additional scaling modes (`Stretch`, `Integer`, `Auto-Resize Guest`) live in **Res.** |
 | **F** / **W** | Toggles fullscreen (same as `Ctrl+Alt+Enter`). The label reads **F** (Fullscreen) in a window and **W** (Window) in fullscreen. |
 | **Key** | **Passthrough Input (`Ctrl+Alt+F12`)**: locks the pointer inside the viewer and forwards `Win`, `Alt+Tab`, `Alt+Esc`, `Alt+F4`, `PrintScreen`, and all guest keys via foreground `WH_KEYBOARD_LL`. Hover for full shortcut reference. |
@@ -21,6 +21,15 @@ A compact 11-control `slit_gui_lib` child toolbar sits at the top edge of the vi
 | **Share** | Opens the WebDAV shared folder (**Settings** → *Enable WebDAV folder sharing* / *Shared folder*) in Explorer. Inside the guest, `spice-webdavd` shows the same folder as a network drive (Windows) or *Spice client folder* (Linux); copy files into it to move them between guest and host. Uncheck *Read-only share* so the guest can write. If sharing is off, the button offers to open **Settings**; changes take effect on the next connection. The hover tooltip shows Off / Waiting / Read-only / Read/Write. Files the guest sends on its own are saved to `download_dir` (or `<exe_dir>\downloads`); open that folder with **Res.** → **Received Files** (also in fullscreen) or the window menu → *Open Received Files Folder*. While connected, **Share** opens the folder the guest actually sees; Settings changed since connecting are flagged and apply after reconnecting. |
 | **Log** | Opens the **Messages & Log** window. |
 | **?** | Opens **Guest Setup**: a live checklist (refreshed every second) of SPICE `vdagent`, shared folder (WebDAV), audio playback and microphone, plus step-by-step install help: `virtio-win.iso` as a VM CD-ROM → `virtio-win-guest-tools.exe` (virtio drivers, QXL, QEMU guest agent, SPICE `vdagent`), `spice-webdavd` for **Share**, and the Intel HDA sound device for audio. Buttons open the virtio-win and SPICE download pages in the host browser. Also in the window menu → *Guest Setup Help...*. Host-side steps (sound device, shared-folder port on TrueNAS SCALE / libvirt): [Guest and Host Setup](05-guest-and-host-setup.md). |
+
+### Toolbar Handle
+
+When the toolbar is not pinned (and in Fullscreen), a small translucent box with three lines sits on an edge of the viewer: the way to the toolbar for a finger, and for a mouse in Fullscreen.
+
+- **Tap it**: the toolbar opens on that edge, a row on the top or bottom edge, one column on the left or right edge. Tap the box again, tap anywhere on the guest (that tap is not sent to the guest), or use a button, and it closes.
+- **Drag it**: it follows the finger or pointer and, on release, snaps to the nearest edge. Its edge and its place along it are kept in `rubraspice.ini` (`toolbar_handle_edge`, `toolbar_handle_pos`).
+- The guest under the box cannot be clicked: move the box away. While **Key** holds the pointer inside the guest, release it with `Ctrl+Alt+F12` first.
+- **Global Settings** → *Toolbar handle* turns it off (`toolbar_handle=0`); it is hidden while the toolbar is pinned.
 
 Guest resolution is displayed in the viewer window title (`RubraSpice — <profile> (WxH)`), while diagnostics and transfer/error entries open in the separate **Messages & Log** window (`[YY-MM-DD HH:MM:SS]`). Live RX/TX bandwidth rates, active renderer (`D3D11`/`WARP`/`GDI`), active auth mechanism (`SPICE Ticket` or `SASL (mech, SSF=...)`), and codec/cache counters are in **Session Info**.
 

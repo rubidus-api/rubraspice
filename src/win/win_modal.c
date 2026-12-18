@@ -3,6 +3,10 @@
 
 #include "win_modal.h"
 
+#include "rs_core.h"
+
+#include <stdio.h>
+
 void rs_win_modal_run(HWND dlg, HWND owner, const bool *done_flag) {
     if (dlg == nullptr || done_flag == nullptr) return;
 
@@ -59,6 +63,16 @@ bool rs_win_parse_u32_strict(
     }
     *out_val = (uint32_t)acc;
     return true;
+}
+
+void rs_win_title_with_version(wchar_t *out, size_t cap, const wchar_t *what) {
+    if (out == nullptr || cap == 0u) return;
+    proven_u8str_view_t v = rs_version_string();
+    wchar_t ver[32] = { 0 };
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)v.ptr, (int)v.size, ver, 31);
+    ver[n > 0 ? n : 0] = L'\0';
+    _snwprintf(out, cap, L"RubraSpice %ls%ls%ls", ver, what != nullptr ? L" \u2014 " : L"", what != nullptr ? what : L"");
+    out[cap - 1u] = L'\0';
 }
 
 int rs_win_get_dpi(HWND hwnd) {

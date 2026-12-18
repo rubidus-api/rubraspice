@@ -179,6 +179,54 @@ static int test_scaling_modes_and_mapping(void) {
     return 0;
 }
 
+/* The toolbar's Size button: 1:1 when the guest fits, else its aspect ratio at the largest size. */
+static int test_fit_window_to_guest(void) {
+    int32_t w = 0, h = 0;
+    P4_ASSERT(rs_fit_window_to_guest(1280u, 720u, 1900, 1000, 28, &w, &h) && w == 1280 && h == 748);   /* fits */
+    P4_ASSERT(rs_fit_window_to_guest(1920u, 1080u, 1920, 1108, 28, &w, &h) && w == 1920 && h == 1108); /* exactly */
+    P4_ASSERT(rs_fit_window_to_guest(1920u, 1080u, 1600, 1200, 0, &w, &h) && w == 1600 && h == 900);   /* width limits */
+    P4_ASSERT(rs_fit_window_to_guest(1920u, 1080u, 1900, 1000, 28, &w, &h) && h == 1000 && w == 1728); /* height: 972 rows */
+    P4_ASSERT(rs_fit_window_to_guest(1024u, 768u, 1000, 2000, 0, &w, &h) && w == 1000 && h == 750);
+    P4_ASSERT(rs_fit_window_to_guest(1000u, 3u, 333, 900, 0, &w, &h) && w == 333 && h == 1);           /* rounds, never 0 */
+    P4_ASSERT(rs_fit_window_to_guest(3u, 1000u, 900, 333, 0, &w, &h) && h == 333 && w == 1);
+    P4_ASSERT(!rs_fit_window_to_guest(0u, 720u, 1900, 1000, 28, &w, &h));
+    P4_ASSERT(!rs_fit_window_to_guest(1280u, 720u, 1900, 28, 28, &w, &h));                           /* no room */
+    P4_ASSERT(!rs_fit_window_to_guest(1280u, 720u, 0, 1000, 0, &w, &h));
+    P4_ASSERT(rs_fit_window_to_guest(7680u, 4320u, 640, 400, -5, &w, &h) && w == 640 && h == 360);   /* negative inset = 0 */
+    return 0;
+}
+
+/* Fit menu, Keep Aspect Ratio: dragging an edge keeps the guest ratio, the far edge stays. */
+static int test_keep_aspect_sizing(void) {
+    /* 1600x900 guest, 16x39 frame, 28 toolbar. Drag the right edge to 816 wide: client 800 -> 450 rows. */
+    int32_t r[4] = { 100, 50, 916, 700 };
+    P4_ASSERT(rs_keep_aspect_sizing(r, 2, 1600u, 900u, 16, 39, 28));
+    P4_ASSERT(r[0] == 100 && r[1] == 50 && r[2] == 916 && r[3] == 50 + 450 + 39 + 28);
+    /* Bottom edge: client height 450 -> width 800; left edge stays. */
+    int32_t b[4] = { 100, 50, 300, 50 + 450 + 39 + 28 };
+    P4_ASSERT(rs_keep_aspect_sizing(b, 6, 1600u, 900u, 16, 39, 28));
+    P4_ASSERT(b[0] == 100 && b[2] == 100 + 816 && b[3] == 50 + 517);
+    /* Corners: the side larger for the ratio rules (the window grows); the opposite corner stays. */
+    int32_t c[4] = { 0, 0, 1000, 500 };
+    P4_ASSERT(rs_keep_aspect_sizing(c, 4, 1000u, 500u, 0, 0, 0));
+    P4_ASSERT(c[2] == 1000 && c[3] == 500 && c[0] == 0 && c[1] == 0);   /* already 2:1 */
+    int32_t d[4] = { 0, 0, 1000, 300 };
+    P4_ASSERT(rs_keep_aspect_sizing(d, 4, 1000u, 500u, 0, 0, 0));
+    P4_ASSERT(d[2] == 1000 && d[3] == 300 && d[0] == 0 && d[1] == -200);  /* the wider side rules: 1000x500 */
+    int32_t g[4] = { 0, 0, 400, 500 };
+    P4_ASSERT(rs_keep_aspect_sizing(g, 8, 1000u, 500u, 0, 0, 0));
+    P4_ASSERT(g[0] == 0 && g[1] == 0 && g[2] == 1000 && g[3] == 500);    /* the taller side rules */
+    /* Left edge: the right edge stays. */
+    int32_t e[4] = { 200, 0, 1000, 10 };
+    P4_ASSERT(rs_keep_aspect_sizing(e, 1, 4u, 3u, 0, 0, 0));
+    P4_ASSERT(e[0] == 200 && e[2] == 1000 && e[1] == 0 && e[3] == 600);
+    /* Zero guest or bad edge: untouched. */
+    int32_t f[4] = { 1, 2, 3, 4 };
+    P4_ASSERT(!rs_keep_aspect_sizing(f, 2, 0u, 900u, 0, 0, 0) && f[2] == 3 && f[3] == 4);
+    P4_ASSERT(!rs_keep_aspect_sizing(f, 9, 16u, 9u, 0, 0, 0));
+    return 0;
+}
+
 static int test_hidpi_sync_and_viewport_dpi(void) {
     uint32_t tw = 0u, th = 0u;
     rs_compute_guest_target_resolution(RS_HIDPI_SYNC_LOGICAL, 1920, 1080, 96u, &tw, &th);
@@ -887,6 +935,8 @@ static int test_batch3_vdagent_helpers(void) {
 int test_p4_run_all(void) {
     if (test_settings_and_config_roundtrip() != 0) return 1;
     if (test_scaling_modes_and_mapping() != 0) return 1;
+    if (test_fit_window_to_guest() != 0) return 1;
+    if (test_keep_aspect_sizing() != 0) return 1;
     if (test_hidpi_sync_and_viewport_dpi() != 0) return 1;
     if (test_vdagent_wire_and_chunking() != 0) return 1;
     if (test_bw_meter_and_format() != 0) return 1;

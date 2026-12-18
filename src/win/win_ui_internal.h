@@ -32,6 +32,7 @@
 
 enum {
     ID_CONN_ROW_BASE         = 1000,
+    ID_CONN_ROW_DEL_BASE     = 1500,   /* the \u2715 after each row, index = profile */
     ID_CONN_EDIT_NAME        = 2001,
     ID_CONN_EDIT_HOST        = 2002,
     ID_CONN_EDIT_PORT        = 2003,
@@ -58,7 +59,13 @@ enum {
     ID_TB_SHARE              = 3008,
     ID_TB_FULL               = 3009,
     ID_TB_LOG                = 3010,
-    ID_TB_HELP               = 3011,
+    ID_TB_HELP               = 3011,   /* in the M menu as Help: Guest Setup */
+    ID_TB_SIZE               = 3012,
+    ID_TB_MENU               = 3013,
+    ID_TB_TOPMOST            = 3014,   /* M menu: Always on Top */
+    ID_TB_FIT_MODE_BASE      = 3020,   /* Fit menu: + rs_scale_mode_t */
+    ID_TB_FIT_FIXED          = 3030,   /* Fit menu: a fixed guest resolution (the Res. dialog) */
+    ID_TB_FIT_KEEP_ASPECT    = 3031,   /* Fit menu: window resizing keeps the guest aspect ratio */
 
     ID_SYS_INFO              = 0x0010,
     ID_SYS_MESSAGES          = 0x0020,
@@ -127,6 +134,7 @@ struct rs_viewer_win {
     bool                 d3d_failed;
 
     bool                 tb_pinned;
+    bool                 topmost;           /* Always on Top (M menu), for this session */
     bool                 tb_floating_vis;
     /* The toolbar handle (R3.9, win_viewer_handle.c): a box on an edge that opens the bar there. */
     HWND                 tb_handle;
@@ -223,9 +231,24 @@ extern const wchar_t k_key_tooltip[];
 extern const wchar_t k_full_tooltip[];
 extern const wchar_t k_help_tooltip[];
 extern const wchar_t k_disconnect_tooltip[];
+extern const wchar_t k_size_tooltip[];
+extern const wchar_t k_menu_tooltip[];
+extern const wchar_t k_fit_tooltip[];
 void rs_tb_sync_tooltips(rs_viewer_win_t *vw);
 void rs_tb_refresh_share_tip(rs_viewer_win_t *vw);
 rs_share_state_t rs_viewer_share_state(rs_viewer_win_t *vw, bool *out_reconnect);
+/* win_viewer.c: the window around the guest screen (toolbar Size, R3.11). */
+void rs_viewer_size_to_guest(rs_viewer_win_t *vw);
+/* Keep Aspect Ratio: true when WM_SIZING should keep the guest's shape now. */
+bool rs_viewer_keep_aspect_active(rs_viewer_win_t *vw);
+/* Gives the window the guest's aspect ratio, keeping its width (Keep Aspect Ratio turned on). */
+void rs_viewer_snap_to_aspect(rs_viewer_win_t *vw);
+/* The toolbar Fit menu: sets, saves and applies the screen mode (Auto-Resize asks the guest at once). */
+/* A fixed guest resolution (Res.) stays on for every mode but Auto-Resize, which turns it off. */
+void rs_viewer_set_scale_mode(rs_viewer_win_t *vw, rs_scale_mode_t mode);
+/* Always on Top from vw->topmost (also after leaving Fullscreen). */
+void rs_viewer_apply_topmost(rs_viewer_win_t *vw);
+
 /* win_viewer_handle.c */
 bool rs_viewer_handle_register(HINSTANCE hinst);
 void rs_viewer_handle_create(rs_viewer_win_t *vw);

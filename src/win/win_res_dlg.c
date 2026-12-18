@@ -330,7 +330,7 @@ bool rs_win_res_dialog(
     }
 
     HWND dlg = CreateWindowExW(
-        k_ex_style, k_cls, L"RubraSpice \u2014 Display & Resolution",
+        k_ex_style, k_cls, L"RubraSpice - Display & Resolution",
         k_style,
         x, y, w, h, owner, nullptr, hinst, &ui);
     if (dlg == nullptr) return false;

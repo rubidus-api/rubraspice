@@ -12,6 +12,16 @@ cd "$root"
 if [ ! -x "$root/nob" ]; then
   cc nob.c -o nob
 fi
+# The UsbDk download link names a version: a release should carry the newest one (D16).
+if [ -f "$root/ops/scripts/usbdk-link.py" ]; then
+  rc=0
+  python3 "$root/ops/scripts/usbdk-link.py" --latest || rc=$?
+  case $rc in
+    0) ;;
+    3) echo "dist: UsbDk link not checked (GitHub unreachable); continuing" >&2 ;;
+    *) echo "dist: fix the UsbDk link first (see above)" >&2; exit 1 ;;
+  esac
+fi
 ./nob build -target windows
 
 [ -f "$root/build/windows/rubraspice.exe" ] || {

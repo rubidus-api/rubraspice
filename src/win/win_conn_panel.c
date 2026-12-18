@@ -15,6 +15,9 @@
  * without a tunnel (D12); a profile that holds a sealed .conf always shows it. */
 #define RS_WG_TUNNEL_UI 1
 
+/* Width of a Saved Connections row (DIPs): fixed, so the delete buttons line up. */
+enum { RS_CONN_ROW_W = 440 };
+
 /* The problem with a profile's stored tunnel value, or nullptr when it can be opened with a
  * password (D14). `newer` gets an unknown algorithm name. */
 static const wchar_t *rs_wg_stored_problem(const char *sealed, wchar_t *buf, size_t cap) {
@@ -88,40 +91,6 @@ static bool rs_build_profile_from_editor(const rs_win_app_t *app, rs_profile_t *
 
 void rs_conn_describe(slit_gui_win *w, void *user) {
     rs_win_app_t *app = (rs_win_app_t *)user;
-    (void)slit_gui_text(w, L"Saved Connections", SLIT_GUI_HEADING | SLIT_GUI_BOLD);
-    (void)slit_gui_break(w);
-
-    if (app->profiles.count == 0u) {
-        (void)slit_gui_text(w, L"(no saved connections yet \u2014 enter details below)", SLIT_GUI_MUTED);
-        (void)slit_gui_break(w);
-    } else {
-        for (size_t i = 0u; i < app->profiles.count; ++i) {
-            const rs_profile_t *p = &app->profiles.items[i];
-            wchar_t wname[RS_PROFILE_NAME_CAP];
-            wchar_t whost[RS_PROFILE_HOST_CAP];
-            rs_utf8_to_wide(p->name, wname, RS_PROFILE_NAME_CAP);
-            rs_utf8_to_wide(p->host, whost, RS_PROFILE_HOST_CAP);
-            wchar_t row[256];
-            _snwprintf(row, 256u, L"%ls  (%ls:%u, %ls%ls)",
-                       wname, whost, (unsigned)p->port, p->use_tls ? L"TLS" : L"Plain",
-                       p->wg_conf_sealed[0] != '\0' ? L", WireGuard" : L"");
-            row[255] = L'\0';
-            slit_gui_box b = {
-                .id = ID_CONN_ROW_BASE,
-                .index = (int)i,
-                .text = row,
-                .len = -1,
-                .behaviour = SLIT_GUI_B_PICK,
-                .form = SLIT_GUI_RADIO,
-                .group = 1,
-                .value = ((int)i == app->selected_idx),
-            };
-            (void)slit_gui_put(w, &b);
-            (void)slit_gui_break(w);
-        }
-    }
-
-    (void)slit_gui_break(w);
     (void)slit_gui_text(w, L"Profile Details", SLIT_GUI_HEADING | SLIT_GUI_BOLD);
     (void)slit_gui_break(w);
 
@@ -186,6 +155,80 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
     (void)slit_gui_button(w, ID_CONN_BTN_DEL, L"Delete", 0u);  /* never Esc: it deleted the profile */
     (void)slit_gui_button(w, ID_CONN_BTN_SETTINGS, L"Settings", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_LOG, L"Messages", 0u);
+    (void)slit_gui_break(w);
+    (void)slit_gui_break(w);
+
+    /* The list last: it grows downwards and the details stay where they are. */
+    (void)slit_gui_text(w, L"Saved Connections", SLIT_GUI_HEADING | SLIT_GUI_BOLD);
+    (void)slit_gui_break(w);
+
+    if (app->profiles.count == 0u) {
+        (void)slit_gui_text(w, L"(no saved connections yet: enter the details above and Save Profile)", SLIT_GUI_MUTED);
+        (void)slit_gui_break(w);
+    } else {
+        for (size_t i = 0u; i < app->profiles.count; ++i) {
+            const rs_profile_t *p = &app->profiles.items[i];
+            wchar_t wname[RS_PROFILE_NAME_CAP];
+            wchar_t whost[RS_PROFILE_HOST_CAP];
+            rs_utf8_to_wide(p->name, wname, RS_PROFILE_NAME_CAP);
+            rs_utf8_to_wide(p->host, whost, RS_PROFILE_HOST_CAP);
+            wchar_t row[256];
+            _snwprintf(row, 256u, L"%ls  (%ls:%u, %ls%ls)",
+                       wname, whost, (unsigned)p->port, p->use_tls ? L"TLS" : L"Plain",
+                       p->wg_conf_sealed[0] != '\0' ? L", WireGuard" : L"");
+            row[255] = L'\0';
+            slit_gui_box b = {
+                .id = ID_CONN_ROW_BASE,
+                .index = (int)i,
+                .text = row,
+                .len = -1,
+                .behaviour = SLIT_GUI_B_PICK,
+                .form = SLIT_GUI_RADIO,
+                .group = 1,
+                .value = ((int)i == app->selected_idx),
+                .width = RS_CONN_ROW_W,       /* fixed, so the delete buttons form one column */
+            };
+            (void)slit_gui_put(w, &b);
+            slit_gui_box del = {
+                .id = ID_CONN_ROW_DEL_BASE,
+                .index = (int)i,
+                .text = L"\u2715",
+                .len = -1,
+                .behaviour = SLIT_GUI_B_PRESS,
+                .flags = SLIT_GUI_ALIGN_CENTER,
+                .width = 28,
+            };
+            (void)slit_gui_put(w, &del);
+            (void)slit_gui_break(w);
+        }
+    }
+
+    (void)slit_gui_break(w);
+}
+
+/* Deletes profile `idx` after asking (No is the default), then saves. The editor keeps an
+ * unsaved draft of another profile; deleting the selected one selects the first. */
+static bool rs_conn_delete_profile(rs_win_app_t *app, slit_gui_win *w, int idx) {
+    if (idx < 0 || (size_t)idx >= app->profiles.count) return false;
+    wchar_t ask[160] = { 0 }, wname[96] = { 0 };
+    (void)MultiByteToWideChar(CP_UTF8, 0, app->profiles.items[idx].name, -1, wname, 96);
+    wname[95] = L'\0';
+    _snwprintf(ask, 160u, L"Delete the profile \"%ls\"?", wname);
+    ask[159] = L'\0';
+    if (MessageBoxW(slit_gui_hwnd(w), ask, L"RubraSpice", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+        return false;
+    }
+    proven_u8str_view_t nm = proven_u8str_view_from_cstr(app->profiles.items[idx].name);
+    (void)rs_profile_list_remove(&app->profiles, nm);
+    (void)rs_save_config_to_disk(app);
+    if (idx == app->selected_idx) {
+        app->selected_idx = app->profiles.count > 0u ? 0 : -1;
+        rs_load_editor_from_selected(app);
+    } else if (idx < app->selected_idx) {
+        app->selected_idx -= 1;
+    }
+    (void)slit_gui_set_status(w, L"Deleted profile");
+    return true;
 }
 
 bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
@@ -373,25 +416,10 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
     }
 
     case ID_CONN_BTN_DEL:
-        if (app->selected_idx >= 0 && (size_t)app->selected_idx < app->profiles.count) {
-            wchar_t ask[160] = { 0 }, wname[96] = { 0 };
-            (void)MultiByteToWideChar(CP_UTF8, 0, app->profiles.items[app->selected_idx].name, -1, wname, 96);
-            wname[95] = L'\0';
-            _snwprintf(ask, 160u, L"Delete the profile \"%ls\"?", wname);
-            ask[159] = L'\0';
-            if (MessageBoxW(slit_gui_hwnd(w), ask, L"RubraSpice", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
-                return false;
-            }
-            proven_u8str_view_t nm = proven_u8str_view_from_cstr(
-                app->profiles.items[app->selected_idx].name);
-            (void)rs_profile_list_remove(&app->profiles, nm);
-            (void)rs_save_config_to_disk(app);
-            app->selected_idx = app->profiles.count > 0u ? 0 : -1;
-            rs_load_editor_from_selected(app);
-            (void)slit_gui_set_status(w, L"Deleted profile");
-            return true;
-        }
-        return false;
+        return rs_conn_delete_profile(app, w, app->selected_idx);
+
+    case ID_CONN_ROW_DEL_BASE:
+        return rs_conn_delete_profile(app, w, e->index);
 
     case ID_CONN_BTN_SETTINGS:
         if (rs_win_settings_dialog(app->hinst, slit_gui_hwnd(w), &app->settings)) {

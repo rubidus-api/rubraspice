@@ -74,6 +74,7 @@ typedef struct {
     rs_spice_image_compression_t preferred_compression;
     bool                         toolbar_pinned;
     bool                         toolbar_handle;      /* the movable box that opens the unpinned toolbar */
+    bool                         keep_aspect;         /* resizing the viewer keeps the guest aspect ratio */
     rs_tb_edge_t                 toolbar_handle_edge;
     uint32_t                     toolbar_handle_pos;  /* 0..RS_TB_HANDLE_POS_MAX along the edge */
     rs_scale_mode_t              scale_mode;

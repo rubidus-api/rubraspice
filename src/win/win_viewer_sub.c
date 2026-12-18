@@ -32,11 +32,11 @@ static void rs_sub_update_title(rs_sub_viewer_t *sv, uint32_t gw, uint32_t gh) {
     if (sv == nullptr || sv->hwnd == nullptr || sv->parent == nullptr) return;
     wchar_t title[256];
     if (gw > 0u && gh > 0u) {
-        _snwprintf(title, 256u, L"RubraSpice \u2014 %ls \u2014 Monitor %u (%ux%u)",
+        _snwprintf(title, 256u, L"RubraSpice - %ls - Monitor %u (%ux%u)",
                    sv->parent->prof_name, (unsigned)(sv->mon_idx + 1u),
                    (unsigned)gw, (unsigned)gh);
     } else {
-        _snwprintf(title, 256u, L"RubraSpice \u2014 %ls \u2014 Monitor %u",
+        _snwprintf(title, 256u, L"RubraSpice - %ls - Monitor %u",
                    sv->parent->prof_name, (unsigned)(sv->mon_idx + 1u));
     }
     title[255] = L'\0';

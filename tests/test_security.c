@@ -1199,6 +1199,7 @@ static int test_toolbar_handle_settings(void) {
     rs_global_settings_t gs;
     rs_settings_defaults(&gs);
     SEC_ASSERT(gs.toolbar_handle && gs.toolbar_handle_edge == RS_TB_EDGE_TOP && gs.toolbar_handle_pos == 500u);
+    SEC_ASSERT(!gs.keep_aspect);
     proven_allocator_t a = proven_heap_allocator();
     static const char *const edges[] = { "top", "right", "bottom", "left" };
     for (int e = 0; e < (int)RS_TB_EDGE_COUNT; ++e) {
@@ -1208,6 +1209,7 @@ static int test_toolbar_handle_settings(void) {
         gs.toolbar_handle = (e % 2) == 0;
         gs.toolbar_handle_edge = (rs_tb_edge_t)e;
         gs.toolbar_handle_pos = (uint32_t)(e * 333);
+        gs.keep_aspect = (e % 2) == 1;   /* Fit menu, Keep Aspect Ratio */
         proven_u8str_t text = { 0 };
         SEC_ASSERT(rs_config_format(&pl, &gs, a, &text) == PROVEN_OK);
         char want[64];
@@ -1217,7 +1219,7 @@ static int test_toolbar_handle_settings(void) {
         rs_settings_defaults(&back);
         SEC_ASSERT(rs_config_parse(&pl, &back, proven_u8str_as_view(&text)) == PROVEN_OK);
         SEC_ASSERT(back.toolbar_handle == gs.toolbar_handle && back.toolbar_handle_edge == gs.toolbar_handle_edge &&
-                   back.toolbar_handle_pos == gs.toolbar_handle_pos);
+                   back.toolbar_handle_pos == gs.toolbar_handle_pos && back.keep_aspect == gs.keep_aspect);
         proven_u8str_destroy(a, &text);
     }
     static const char ini_bad[] = "[settings]\ntoolbar_handle=off\ntoolbar_handle_edge=middle\ntoolbar_handle_pos=4000\n";

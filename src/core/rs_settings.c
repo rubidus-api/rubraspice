@@ -302,6 +302,8 @@ static proven_err_t rs_apply_setting_kv(
         s->preferred_compression = rs_compression_parse(val);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_pinned")) != 0) {
         s->toolbar_pinned = rs_parse_bool_view(val, s->toolbar_pinned);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("keep_aspect")) != 0) {
+        s->keep_aspect = rs_parse_bool_view(val, s->keep_aspect);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle")) != 0) {
         s->toolbar_handle = rs_parse_bool_view(val, s->toolbar_handle);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle_edge")) != 0) {
@@ -528,6 +530,7 @@ proven_err_t rs_config_format(
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "preferred_compression", rs_compression_name(norm.preferred_compression))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_pinned", norm.toolbar_pinned ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle", norm.toolbar_handle ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "keep_aspect", norm.keep_aspect ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_edge", rs_tb_edge_name(norm.toolbar_handle_edge))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_pos", tbp_buf)) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "scale_mode", rs_scale_mode_name(norm.scale_mode))) ||

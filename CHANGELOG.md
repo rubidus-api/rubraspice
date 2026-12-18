@@ -6,6 +6,23 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-18
+
+### Added
+
+- **Size** on the session toolbar sizes the window to the guest screen: its own size when it fits on the monitor, otherwise as large as fits with the same aspect ratio.
+- **Fit is a screen-mode menu**: fit, 1:1 pixels, stretch, integer zoom, the guest resolution following the window, a fixed guest resolution, and **Keep Aspect Ratio When Resizing the Window** (dragging a window edge keeps the guest's shape; saved in `rubraspice.ini`).
+- **M menu** on the session toolbar: Passthrough Input (Key), Ctrl+Alt+Del, clipboard sync, upload, shared and received folders, cancel transfer, USB devices, **Always on Top**, Session Info, Messages & Log, Global Settings and Guest Setup help, grouped; it holds every command of the title bar's window menu.
+- **✕ on each saved connection** deletes that profile after asking.
+- **UsbDk download guide**: **Get UsbDk...** in USB Devices and **UsbDk (this PC)...** in Guest Setup Help show the steps, a link to `UsbDk_1.0.22_x64.msi` (the newest release) and the release page, and a button that copies the address.
+
+### Changed
+
+- **Shorter toolbar**: Key, Clip., Up, Share, Log and ? moved into the M menu (? is now *Help: Guest Setup...*); the bar is Pin, Fit, F/W, Size, Res., M, ✕.
+- **Connections window**: Profile Details on top, the Saved Connections list below it; the window is taller for more saved connections (up to ten rows, then it scrolls).
+- **No more winget**: the UsbDk button no longer opens a `winget` terminal (winget is missing on many systems); you download and run the installer yourself, and RubraSpice never downloads or runs it.
+- **Window titles use an ASCII hyphen**: `RubraSpice 0.2.6 - Connections`, `RubraSpice - <profile>`.
+
 ## [0.2.5] - 2026-12-18
 
 ### Added

@@ -175,6 +175,35 @@ rs_viewport_layout_t rs_compute_viewport_layout_dpi(
     int32_t scroll_y,
     uint32_t host_dpi);
 
+/* The client size that shows a guest_w x guest_h screen below a top_inset toolbar: the guest at
+ * one pixel per pixel when it fits in max_w x max_h, otherwise the largest size with the same
+ * aspect ratio that does (each side rounded to the nearest pixel, at least 1). False when a
+ * size is zero or the room below the inset is empty. */
+bool rs_fit_window_to_guest(
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t max_w,
+    int32_t max_h,
+    int32_t top_inset,
+    int32_t *out_client_w,
+    int32_t *out_client_h);
+
+/* Keep aspect ratio while the user drags a window edge (WM_SIZING). rect is the window
+ * rectangle {left, top, right, bottom}; the frame adds frame_w x frame_h around the client,
+ * whose top top_inset pixels are the toolbar. edge is the WMSZ_ value: 1 left, 2 right, 3 top,
+ * 4 top-left, 5 top-right, 6 bottom, 7 bottom-left, 8 bottom-right. A side
+ * edge sets the height, a top or bottom edge the width; a corner keeps whichever side is larger
+ * for the ratio (the window grows).
+ * The edge opposite the dragged one stays put. False (rect untouched) when a size is zero. */
+bool rs_keep_aspect_sizing(
+    int32_t rect[4],
+    int edge,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t frame_w,
+    int32_t frame_h,
+    int32_t top_inset);
+
 rs_viewport_layout_t rs_compute_viewport_layout(
     rs_scale_mode_t mode,
     int32_t client_w,

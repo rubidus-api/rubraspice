@@ -736,3 +736,72 @@ bool rs_compute_uv_rect(
     out_uv->v_span = (float)((double)(b - t) / fh);
     return true;
 }
+
+bool rs_fit_window_to_guest(
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t max_w,
+    int32_t max_h,
+    int32_t top_inset,
+    int32_t *out_client_w,
+    int32_t *out_client_h) {
+    if (out_client_w == nullptr || out_client_h == nullptr) return false;
+    if (top_inset < 0) top_inset = 0;
+    int64_t room_h = (int64_t)max_h - top_inset;
+    if (guest_w == 0u || guest_h == 0u || max_w <= 0 || room_h <= 0) return false;
+    int64_t gw = guest_w, gh = guest_h, w = gw, h = gh;
+    if (gw > max_w || gh > room_h) {
+        if (gw * room_h >= gh * (int64_t)max_w) {      /* the width limits */
+            w = max_w;
+            h = (gh * max_w * 2 + gw) / (gw * 2);
+        } else {                                        /* the height limits */
+            h = room_h;
+            w = (gw * room_h * 2 + gh) / (gh * 2);
+        }
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+    }
+    *out_client_w = (int32_t)w;
+    *out_client_h = (int32_t)(h + top_inset);
+    return true;
+}
+
+bool rs_keep_aspect_sizing(
+    int32_t rect[4],
+    int edge,
+    uint32_t guest_w,
+    uint32_t guest_h,
+    int32_t frame_w,
+    int32_t frame_h,
+    int32_t top_inset) {
+    if (rect == nullptr || guest_w == 0u || guest_h == 0u || edge < 1 || edge > 8) return false;
+    if (top_inset < 0) top_inset = 0;
+    int64_t cw = (int64_t)rect[2] - rect[0] - frame_w;
+    int64_t ch = (int64_t)rect[3] - rect[1] - frame_h - top_inset;
+    if (cw < 1) cw = 1;
+    if (ch < 1) ch = 1;
+    const int64_t gw = guest_w, gh = guest_h;
+    bool by_width;                              /* true: the width rules, the height follows */
+    if (edge == 1 || edge == 2) {
+        by_width = true;
+    } else if (edge == 3 || edge == 6) {
+        by_width = false;
+    } else {
+        /* corners: the side that is larger for the ratio rules, so the window grows */
+        by_width = (cw * gh >= ch * gw);
+    }
+    if (by_width) {
+        ch = (cw * gh * 2 + gw) / (gw * 2);
+        if (ch < 1) ch = 1;
+    } else {
+        cw = (ch * gw * 2 + gh) / (gh * 2);
+        if (cw < 1) cw = 1;
+    }
+    const int32_t ww = (int32_t)(cw + frame_w), wh = (int32_t)(ch + frame_h + top_inset);
+    /* WMSZ: 1 LEFT 2 RIGHT 3 TOP 4 TOPLEFT 5 TOPRIGHT 6 BOTTOM 7 BOTTOMLEFT 8 BOTTOMRIGHT */
+    const bool left = (edge == 1 || edge == 4 || edge == 7);
+    const bool top = (edge == 3 || edge == 4 || edge == 5);
+    if (left) rect[0] = rect[2] - ww; else rect[2] = rect[0] + ww;
+    if (top) rect[1] = rect[3] - wh; else rect[3] = rect[1] + wh;
+    return true;
+}

@@ -87,6 +87,16 @@ void rs_tb_refresh_share_tip(rs_viewer_win_t *vw) {
 const wchar_t k_full_tooltip[] =
     L"F: Fullscreen / W: back to Window (Ctrl+Alt+Enter)";
 const wchar_t k_disconnect_tooltip[] = L"Disconnect (close this session)";
+const wchar_t k_size_tooltip[] =
+    L"Size the window to the guest screen: its own size when it fits on this monitor, "
+    L"otherwise as large as fits with the same aspect ratio.";
+const wchar_t k_menu_tooltip[] =
+    L"More: Passthrough Input (Key), Ctrl+Alt+Del, clipboard, upload, shared and received files, "
+    L"USB, Session Info, Messages & Log, Global Settings, Help.";
+
+const wchar_t k_fit_tooltip[] =
+    L"Screen mode: fit with the same aspect ratio, 1:1 pixels, stretch, integer zoom, "
+    L"the guest resolution following the window, or a fixed guest resolution.";
 
 const wchar_t k_help_tooltip[] =
     L"Guest Setup Help\r\n\r\n"
@@ -150,7 +160,7 @@ void rs_tb_sync_tooltips(rs_viewer_win_t *vw) {
     SendMessageW(vw->tb_tooltip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti_clip);
     SendMessageW(vw->tb_tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti_clip);
 
-    static const int k_static_tip_ids[] = { ID_TB_FULL, ID_TB_HELP, ID_TB_DISCONNECT };
+    static const int k_static_tip_ids[] = { ID_TB_FULL, ID_TB_HELP, ID_TB_DISCONNECT, ID_TB_SIZE, ID_TB_MENU, ID_TB_FIT };
     for (size_t i = 0u; i < sizeof(k_static_tip_ids) / sizeof(k_static_tip_ids[0]); ++i) {
         TOOLINFOW ti = {
             .cbSize = sizeof(ti),
@@ -217,8 +227,7 @@ int rs_viewer_top_inset(const rs_viewer_win_t *vw) {
 }
 
 static const int k_tb_ids[] = {
-    ID_TB_PIN, ID_TB_FIT, ID_TB_FULL, ID_TB_KEY, ID_TB_CLIP,
-    ID_TB_DISCONNECT, ID_TB_RES, ID_TB_UP, ID_TB_SHARE, ID_TB_LOG, ID_TB_HELP,
+    ID_TB_PIN, ID_TB_FIT, ID_TB_FULL, ID_TB_SIZE, ID_TB_RES, ID_TB_MENU, ID_TB_DISCONNECT,
 };
 enum { RS_TB_COUNT = (int)(sizeof(k_tb_ids) / sizeof(k_tb_ids[0])) };
 
@@ -353,53 +362,154 @@ static void rs_tb_put_item(
 void rs_tb_describe(slit_gui_win *w, void *user) {
     rs_viewer_win_t *vw = (rs_viewer_win_t *)user;
 
-    bool vd_ok = rs_win_session_is_vdagent_connected(vw->sess);
-    bool clip_on = vd_ok && (vw->app->settings.clipboard_mode != RS_CLIP_OFF);
-
     rs_tb_put_item(
         vw, w, ID_TB_PIN, L"Pin", SLIT_GUI_B_TOGGLE,
         (!vw->fullscreen && vw->tb_pinned) ? 1 : 0,
         vw->fullscreen ? SLIT_GUI_DISABLED : 0u);
     rs_tb_put_item(
-        vw, w, ID_TB_FIT, L"Fit", SLIT_GUI_B_TOGGLE,
-        (vw->scale_mode == RS_SCALE_FIT) ? 1 : 0, 0u);
+        vw, w, ID_TB_FIT, L"Fit", SLIT_GUI_B_PRESS,
+        0, 0u);
     rs_tb_put_item(
         vw, w, ID_TB_FULL, vw->fullscreen ? L"W" : L"F", SLIT_GUI_B_PRESS,
         0, 0u);
+    /* Size: the window to the guest screen; nothing to do when the guest follows the window. */
     rs_tb_put_item(
-        vw, w, ID_TB_KEY, L"Key", SLIT_GUI_B_TOGGLE,
-        vw->captured ? 1 : 0, 0u);
-    rs_tb_put_item(
-        vw, w, ID_TB_CLIP, L"Clip.", SLIT_GUI_B_TOGGLE,
-        clip_on ? 1 : 0, vd_ok ? 0u : SLIT_GUI_DISABLED);
-    rs_tb_put_item(
-        vw, w, ID_TB_DISCONNECT, L"\u2715", SLIT_GUI_B_PRESS,
-        0, SLIT_GUI_CANCEL);
+        vw, w, ID_TB_SIZE, L"Size", SLIT_GUI_B_PRESS,
+        0, (vw->fullscreen || vw->scale_mode == RS_SCALE_AUTO_RESIZE) ? SLIT_GUI_DISABLED : 0u);
     rs_tb_put_item(
         vw, w, ID_TB_RES, L"Res.", SLIT_GUI_B_PRESS,
         0, 0u);
+    /* M: everything else (input, clipboard and files, devices, information), the window menu's too. */
     rs_tb_put_item(
-        vw, w, ID_TB_UP, L"Up", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_MENU, L"M", SLIT_GUI_B_PRESS,
         0, 0u);
     rs_tb_put_item(
-        vw, w, ID_TB_SHARE, L"Share", SLIT_GUI_B_PRESS,
-        0, 0u);
-    rs_tb_put_item(
-        vw, w, ID_TB_LOG, L"Log", SLIT_GUI_B_PRESS,
-        0, 0u);
-    rs_tb_put_item(
-        vw, w, ID_TB_HELP, L"?", SLIT_GUI_B_PRESS,
-        0, 0u);
+        vw, w, ID_TB_DISCONNECT, L"\u2715", SLIT_GUI_B_PRESS,
+        0, SLIT_GUI_CANCEL);
+}
+
+/* Shows popup `m` below (or beside) toolbar button `anchor_id`; returns the chosen command or 0. */
+static int rs_tb_track_menu(rs_viewer_win_t *vw, HMENU m, int anchor_id) {
+    RECT r = { 0 };
+    POINT pt = { 0, 0 };
+    if (slit_gui_box_rect(vw->tb_slit, anchor_id, 0, &r)) {
+        pt = (POINT){ r.left, r.bottom };
+        ClientToScreen(vw->tb_hwnd, &pt);
+    } else {
+        GetCursorPos(&pt);
+    }
+    UINT align = TPM_LEFTALIGN | TPM_TOPALIGN;
+    if (vw->tb_vertical && vw->app->settings.toolbar_handle_edge == RS_TB_EDGE_RIGHT) align = TPM_RIGHTALIGN | TPM_TOPALIGN;
+    if (!vw->tb_pinned && vw->tb_by_handle && vw->app->settings.toolbar_handle_edge == RS_TB_EDGE_BOTTOM) {
+        pt.y -= (r.bottom - r.top);
+        align = TPM_LEFTALIGN | TPM_BOTTOMALIGN;
+    }
+    SetForegroundWindow(vw->hwnd);
+    int cmd = (int)TrackPopupMenu(m, align | TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, vw->hwnd, nullptr);
+    return cmd;
+}
+
+/* The Fit menu: the screen modes (checked = current), then a fixed guest resolution. */
+static int rs_tb_run_fit_menu(rs_viewer_win_t *vw) {
+    static const wchar_t *const k_modes[RS_SCALE_MODE_COUNT] = {
+        [RS_SCALE_FIT] = L"Fit to Window (Keep Aspect Ratio)",
+        [RS_SCALE_ONE_TO_ONE] = L"1:1 Pixels (Scroll)",
+        [RS_SCALE_STRETCH] = L"Stretch to Window",
+        [RS_SCALE_INTEGER] = L"Integer Zoom (1x/2x/3x)",
+        [RS_SCALE_AUTO_RESIZE] = L"Guest Resolution Follows the Window",
+    };
+    HMENU m = CreatePopupMenu();
+    if (m == nullptr) return 0;
+    const bool fixed = vw->app->settings.force_resolution;
+    for (int i = 0; i < (int)RS_SCALE_MODE_COUNT; ++i) {
+        if (i == (int)RS_SCALE_AUTO_RESIZE) AppendMenuW(m, MF_SEPARATOR, 0u, nullptr);
+        bool on = (vw->scale_mode == (rs_scale_mode_t)i) && !(i == (int)RS_SCALE_AUTO_RESIZE && fixed);
+        AppendMenuW(m, MF_STRING | (on ? MF_CHECKED : 0u), (UINT_PTR)(ID_TB_FIT_MODE_BASE + i), k_modes[i]);
+    }
+    wchar_t fx[96];
+    if (fixed) {
+        _snwprintf(fx, 96u, L"Fixed Guest Resolution (%ux%u)...",
+                   (unsigned)vw->app->settings.forced_width, (unsigned)vw->app->settings.forced_height);
+    } else {
+        _snwprintf(fx, 96u, L"Fixed Guest Resolution...");
+    }
+    fx[95] = L'\0';
+    AppendMenuW(m, MF_STRING | (fixed ? MF_CHECKED : 0u), ID_TB_FIT_FIXED, fx);
+    AppendMenuW(m, MF_SEPARATOR, 0u, nullptr);
+    /* Moot when the guest follows the window (it takes the window's shape) or in Fullscreen. */
+    const bool ka_moot = vw->fullscreen || (vw->scale_mode == RS_SCALE_AUTO_RESIZE && !fixed);
+    AppendMenuW(m, MF_STRING | (vw->app->settings.keep_aspect ? MF_CHECKED : 0u) | (ka_moot ? MF_GRAYED : 0u),
+                ID_TB_FIT_KEEP_ASPECT, L"Keep Aspect Ratio When Resizing the Window");
+    int cmd = rs_tb_track_menu(vw, m, ID_TB_FIT);
+    DestroyMenu(m);
+    return cmd;
+}
+
+/* The M menu: the rarely used toolbar buttons and the window menu (title bar right click) in one
+ * list, grouped, each function once. Fullscreen, Res. and Disconnect stay on the toolbar. Returns
+ * the chosen command, 0 when dismissed. */
+static int rs_tb_run_menu(rs_viewer_win_t *vw) {
+    HMENU m = CreatePopupMenu();
+    if (m == nullptr) return 0;
+    bool vd_ok = rs_win_session_is_vdagent_connected(vw->sess);
+    bool clip_on = vd_ok && (vw->app->settings.clipboard_mode != RS_CLIP_OFF);
+    AppendMenuW(m, MF_STRING | (vw->captured ? MF_CHECKED : 0u), ID_TB_KEY, L"Passthrough Input (Key)\tCtrl+Alt+F12");
+    AppendMenuW(m, MF_STRING, ID_SYS_CAD, L"Send Ctrl+Alt+Del\tCtrl+Alt+End");
+    AppendMenuW(m, MF_SEPARATOR, 0u, nullptr);
+    AppendMenuW(m, MF_STRING | (clip_on ? MF_CHECKED : 0u) | (vd_ok ? 0u : MF_GRAYED), ID_TB_CLIP,
+                vd_ok ? L"Clipboard Sync" : L"Clipboard Sync (needs the guest agent)");
+    AppendMenuW(m, MF_STRING, ID_TB_UP, L"Upload Files to the Guest...");
+    AppendMenuW(m, MF_STRING, ID_TB_SHARE, L"Open the Shared Folder");
+    AppendMenuW(m, MF_STRING, ID_SYS_RECEIVED, L"Open the Received Files Folder");
+    AppendMenuW(m, MF_STRING, ID_SYS_CANCEL_XFER, L"Cancel the Active Transfer");
+    AppendMenuW(m, MF_SEPARATOR, 0u, nullptr);
+    AppendMenuW(m, MF_STRING, ID_SYS_USB, L"USB Devices...");
+    AppendMenuW(m, MF_SEPARATOR, 0u, nullptr);
+    AppendMenuW(m, MF_STRING | (vw->topmost ? MF_CHECKED : 0u), ID_TB_TOPMOST, L"Always on Top");
+    AppendMenuW(m, MF_SEPARATOR, 0u, nullptr);
+    AppendMenuW(m, MF_STRING, ID_SYS_INFO, L"Session Info...");
+    AppendMenuW(m, MF_STRING, ID_SYS_MESSAGES, L"Messages && Log...");
+    AppendMenuW(m, MF_STRING, ID_SYS_SETTINGS, L"Global Settings...");
+    AppendMenuW(m, MF_STRING, ID_SYS_GUEST_HELP, L"Help: Guest Setup...");
+    int cmd = rs_tb_track_menu(vw, m, ID_TB_MENU);
+    DestroyMenu(m);
+    return cmd;
 }
 
 bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
     (void)w;
     rs_viewer_win_t *vw = (rs_viewer_win_t *)user;
     /* A button used on the bar the handle opened closes that bar (a finger cannot "leave" it). */
-    if (e->id != ID_TB_PIN && vw->tb_by_handle && vw->tb_floating_vis && vw->hwnd != nullptr) {
+    if (e->id != ID_TB_PIN && e->id != ID_TB_MENU && e->id != ID_TB_FIT && vw->tb_by_handle && vw->tb_floating_vis && vw->hwnd != nullptr) {
         PostMessageW(vw->hwnd, WM_APP_TB_HANDLE_CLOSE, 0, 0);
     }
     switch (e->id) {
+    case ID_TB_MENU: {
+        int cmd = rs_tb_run_menu(vw);
+        if (cmd == 0) return false;
+        if (cmd == ID_TB_TOPMOST) {
+            vw->topmost = !vw->topmost;
+            rs_viewer_apply_topmost(vw);
+            SetFocus(vw->hwnd);
+            return false;
+        }
+        if (cmd == ID_TB_KEY || cmd == ID_TB_CLIP || cmd == ID_TB_UP || cmd == ID_TB_SHARE) {
+            bool on = (cmd == ID_TB_KEY) ? !vw->captured
+                    : (cmd == ID_TB_CLIP) ? (vw->app->settings.clipboard_mode == RS_CLIP_OFF) : false;
+            slit_gui_event sub_e = { .id = cmd, .kind = SLIT_GUI_B_PRESS, .value = on ? 1 : 0 };
+            return rs_tb_on_event(w, &sub_e, vw);
+        }
+        /* The window menu's commands: their one handler, after the menu has closed. */
+        if (vw->hwnd != nullptr) PostMessageW(vw->hwnd, WM_SYSCOMMAND, (WPARAM)cmd, 0);
+        if (vw->tb_by_handle && vw->tb_floating_vis && vw->hwnd != nullptr) PostMessageW(vw->hwnd, WM_APP_TB_HANDLE_CLOSE, 0, 0);
+        return false;
+    }
+
+    case ID_TB_SIZE:
+        rs_viewer_size_to_guest(vw);
+        SetFocus(vw->hwnd);
+        return false;
+
     case ID_TB_PIN:
         if (!vw->fullscreen) {
             vw->tb_pinned = (e->value != 0);
@@ -413,13 +523,23 @@ bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
         SetFocus(vw->hwnd);
         return true;
 
-    case ID_TB_FIT:
-        vw->scale_mode = (e->value != 0) ? RS_SCALE_FIT : RS_SCALE_ONE_TO_ONE;
-        rs_viewer_sync_scrollbars(vw);
-        rs_viewer_sync_info_ctx(vw);
-        InvalidateRect(vw->hwnd, nullptr, FALSE);
+    case ID_TB_FIT: {
+        int cmd = rs_tb_run_fit_menu(vw);
+        if (cmd >= ID_TB_FIT_MODE_BASE && cmd < ID_TB_FIT_MODE_BASE + (int)RS_SCALE_MODE_COUNT) {
+            rs_viewer_set_scale_mode(vw, (rs_scale_mode_t)(cmd - ID_TB_FIT_MODE_BASE));
+        } else if (cmd == ID_TB_FIT_FIXED) {
+            (void)rs_viewer_open_res_dialog(vw);
+        } else if (cmd == ID_TB_FIT_KEEP_ASPECT) {
+            vw->app->settings.keep_aspect = !vw->app->settings.keep_aspect;
+            (void)rs_save_config_to_disk(vw->app);
+            if (vw->app->settings.keep_aspect) rs_viewer_snap_to_aspect(vw);   /* take the shape now */
+        }
+        if (cmd != 0 && vw->tb_by_handle && vw->tb_floating_vis && vw->hwnd != nullptr) {
+            PostMessageW(vw->hwnd, WM_APP_TB_HANDLE_CLOSE, 0, 0);
+        }
         SetFocus(vw->hwnd);
         return false;
+    }
 
     case ID_TB_FULL:
         /* Deferred: the fullscreen switch re-lays-out and hides this toolbar. */

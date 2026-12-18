@@ -21,14 +21,15 @@ int rs_win_app_run(HINSTANCE hInstance) {
 
     slit_gui_desc desc = {
         .kind = SLIT_GUI_PANEL,
-        .title = L"RubraSpice \u2014 Connections",
+        .title = L"RubraSpice - Connections",
         .describe = rs_conn_describe,
         .on_event = rs_conn_on_event,
         .on_close = rs_conn_on_close,
         .user = &app,
         .flags = SLIT_GUI_UNICODE_GLYPHS | SLIT_GUI_TIGHT,
         .width_dip = 540,
-        .height_dip = 420,
+        /* The details, then one 26 DIP row per saved connection (up to 10; more scroll). */
+        .height_dip = 350 + 26 * (int)(app.profiles.count < 1u ? 1u : (app.profiles.count > 10u ? 10u : app.profiles.count)),
         .edit_lines = 1,
     };
     if (slit_gui_create(&desc, &app.conn_win) != SLIT_GUI_OK || app.conn_win == nullptr) {

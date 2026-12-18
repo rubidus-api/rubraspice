@@ -19,9 +19,15 @@ bool rs_win_parse_u32_strict(
 
 int rs_win_get_dpi(HWND hwnd);
 
-/* "RubraSpice 0.2.5 \u2014 <what>" (or without the dash when what is null): window titles and
+/* "RubraSpice 0.2.6 - <what>" (or without the dash when what is null): window titles and
  * the help window's first line show the version, read from rs_version_string() only. */
 void rs_win_title_with_version(wchar_t *out, size_t cap, const wchar_t *what);
+
+/* The UsbDk download guide: steps, a link that opens the browser and a Copy button. RubraSpice
+ * never downloads or runs the installer itself (the user does; Store policy, owner 2026-12-18). */
+extern const wchar_t k_rs_usbdk_msi_url[];
+extern const wchar_t k_rs_usbdk_url[];
+void rs_win_show_usbdk_guide(HWND owner);
 int rs_win_scale_px(int px96, int dpi);
 HFONT rs_win_create_ui_font_pt(int dpi, int point_size, bool monospace);
 HFONT rs_win_create_ui_font(int dpi, bool monospace);

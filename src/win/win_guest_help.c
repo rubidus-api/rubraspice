@@ -22,7 +22,8 @@ enum {
     RS_GH_ID_CLOSE    = 5106,
     RS_GH_ID_TOPICS   = 5107,
     RS_GH_TIMER_ID    = 1,
-    RS_GH_BTN_COUNT   = 4,
+    RS_GH_ID_USBDK    = 5108,
+    RS_GH_BTN_COUNT   = 5,
 };
 
 static const wchar_t k_gh_virtio_url[] =
@@ -200,7 +201,7 @@ static void rs_gh_layout(HWND hwnd) {
     int pad = rs_win_scale_px(10, dpi);
     int gap = rs_win_scale_px(8, dpi);
     int btn_h = rs_win_scale_px(26, dpi);
-    static const int k_btn_w96[RS_GH_BTN_COUNT] = { 150, 130, 70, 70 };
+    static const int k_btn_w96[RS_GH_BTN_COUNT] = { 150, 130, 130, 70, 70 };
     int x = pad;
     for (int i = 0; i < RS_GH_BTN_COUNT; ++i) {
         int bw = rs_win_scale_px(k_btn_w96[i], dpi);
@@ -316,6 +317,9 @@ static LRESULT CALLBACK rs_gh_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case RS_GH_ID_SPICE:
             rs_gh_open_url(hwnd, k_gh_spice_url);
             return 0;
+        case RS_GH_ID_USBDK:
+            rs_win_show_usbdk_guide(hwnd);
+            return 0;
         case RS_GH_ID_COPY:
             rs_gh_copy_all();
             return 0;
@@ -417,6 +421,7 @@ void rs_win_guest_help_show(
     static const struct { int id; const wchar_t *label; } k_btns[RS_GH_BTN_COUNT] = {
         { RS_GH_ID_VIRTIO, L"virtio-win downloads" },
         { RS_GH_ID_SPICE,  L"SPICE downloads" },
+        { RS_GH_ID_USBDK,  L"UsbDk (this PC)..." },
         { RS_GH_ID_COPY,   L"Copy" },
         { RS_GH_ID_CLOSE,  L"Close" },
     };

@@ -348,7 +348,7 @@ bool rs_win_settings_dialog(
 
     slit_gui_desc d = {
         .kind = SLIT_GUI_PANEL,
-        .title = L"RubraSpice \u2014 Global Settings",
+        .title = L"RubraSpice - Global Settings",
         .describe = rs_settings_describe,
         .on_event = rs_settings_on_event,
         .on_close = rs_settings_on_close,

@@ -1,4 +1,4 @@
-**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.5-ko.pdf)
+**한국어** | [English](README.md) · [Pages](https://rubidus-api.github.io/rubraspice/) · [릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest) · [매뉴얼](https://rubidus-api.github.io/rubraspice/ko/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.6-ko.pdf)
 
 # RubraSpice
 
@@ -15,18 +15,18 @@
 
 ## 다운로드 및 사용 방법
 
-[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.2.5-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다. USB 리디렉션을 사용하려면 오픈소스 [`daynix/UsbDk`](https://github.com/daynix/UsbDk)(Apache-2.0) 드라이버가 필요하며, **USB Devices...** 창에서 **Install UsbDk...** 버튼으로 사용자가 직접 확인하며 `winget` 설치 터미널을 열 수 있습니다.
+[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.2.6-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다. USB 리디렉션을 사용하려면 오픈소스 [`daynix/UsbDk`](https://github.com/daynix/UsbDk)(Apache-2.0) 드라이버가 필요하며, [`UsbDk_1.0.22_x64.msi`](https://github.com/daynix/UsbDk/releases/download/v1.00-22/UsbDk_1.0.22_x64.msi)를 직접 내려받아 실행하세요. **USB Devices...** 창의 **Get UsbDk...** 버튼은 설치 순서와 링크, 주소 복사 버튼을 보여 줍니다.
 
 ![RubraSpice 접속 목록 창](screenshots/connections-panel.png)
 
 1. **Connections** 창에서 SPICE 서버 정보(`Host`, `Port`, `Verify TLS`, **Browse...** 버튼으로 `CA PEM` 선택)를 입력하거나 프로필을 선택한 뒤 **Save Profile**, **Settings**, **Messages** 버튼을 사용할 수 있습니다.
 2. **Connect**를 누르고 마스킹된 대화상자에 SPICE 티켓 비밀번호를 입력합니다(비밀번호가 없으면 빈 칸).
    WireGuard VPN 뒤에 있는 서버라면 **Import .conf...**로 WireGuard 클라이언트 설정을 프로필에 붙입니다. 설정은 직접 정한 암호로 암호화되어 저장되고(Argon2id + XChaCha20-Poly1305), 연결할 때마다 그 암호를 묻습니다. RubraSpice가 내장 터널로 서버에 접속하므로 VPN 어댑터나 관리자 권한이 필요 없습니다.
-3. 뷰어 상단 11개 컨트롤 툴바에서 **Pin**, **Fit**, **F**/**W** *(전체 화면 / 창 모드 전환)*, **Key** *(Passthrough Input, `Ctrl+Alt+F12`)*, **Clip.** *(실시간 `vdagent` 클립보드 상태/전환)*, **✕** *(Disconnect)*, **Res.** *(스케일 모드, 게스트 해상도 강제, `Ctrl+Alt+Del`, Session Info, Messages, Settings)*, **Up**, **Share** *(WebDAV 공유 폴더 열기)*, **Log** *(Messages & Log 창)*, **?** *(Guest Setup 도움말: 게스트 상태 확인과 virtio-win·spice-webdavd·오디오 설치 방법)*를 사용할 수 있습니다.
+3. 뷰어 상단 툴바에서 **Pin**, **Fit** *(화면 모드 메뉴: 비율 맞춤, 1:1, 꽉 채움, 정수 배율, 창 크기에 맞춰 게스트 해상도 자동 조절, 고정 해상도, 창 크기 조절 시 비율 유지)*, **F**/**W** *(전체 화면 / 창 모드 전환)*, **Size** *(창을 게스트 화면에 맞춤)*, **Res.** *(Display & Resolution)*, **M** *(메뉴: Passthrough Input `Ctrl+Alt+F12`, `Ctrl+Alt+Del`, 클립보드 연동, 업로드, 공유·수신 폴더, USB, Always on Top, Session Info, Messages & Log, Settings, Guest Setup 도움말)*, **✕** *(Disconnect)*를 사용할 수 있습니다.
 
 ## 현재 지원 범위
 
-- **지원 (`v0.2.5`)**: SPICE 티켓 비밀번호(`AUTH_SPICE`) 및 SASL(`AUTH_SASL`: SSPI Kerberos `GSSAPI` + TLS 위 `PLAIN`) 인증, 검증 TLS 및 명시적 평문 TCP, Direct3D 11 / DXGI 하드웨어 출력(`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) 및 GDI 폴백, Main / Display(최대 4모니터) / Cursor / Inputs 채널, `vdagent` 클립보드·파일 전송·HiDPI/`MONITORS_CONFIG` 해상도 제어, 오디오(`Playback`/`Record`), WebDAV 공유 폴더(`spice-webdavd`), 스마트카드(PC/SC), USB 리디렉션(`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG 디코딩, 실시간 대역폭/코덱 진단 및 별도 **Messages & Log** 창.
+- **지원 (`v0.2.6`)**: SPICE 티켓 비밀번호(`AUTH_SPICE`) 및 SASL(`AUTH_SASL`: SSPI Kerberos `GSSAPI` + TLS 위 `PLAIN`) 인증, 검증 TLS 및 명시적 평문 TCP, Direct3D 11 / DXGI 하드웨어 출력(`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) 및 GDI 폴백, Main / Display(최대 4모니터) / Cursor / Inputs 채널, `vdagent` 클립보드·파일 전송·HiDPI/`MONITORS_CONFIG` 해상도 제어, 오디오(`Playback`/`Record`), WebDAV 공유 폴더(`spice-webdavd`), 스마트카드(PC/SC), USB 리디렉션(`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG 디코딩, 실시간 대역폭/코덱 진단 및 별도 **Messages & Log** 창.
 - **추후/계획 항목**: P5 30분 장기 스트리밍 안정화 검증, 정적 `libopus` 폴백, Virgl 3D(`GL` 스캔아웃), GStreamer SPICE 서버의 실시간 H.264 스트림 실서버 검증(디코딩 자체는 Windows 11에서 실제 H.264/VP8/VP9/HEVC 프레임으로 검증).
 
 ## 구조

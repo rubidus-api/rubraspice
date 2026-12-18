@@ -124,56 +124,6 @@ static void rs_usb_refresh_list(rs_usb_dlg_ui_t *ui) {
     }
 }
 
-static void rs_usb_install_usbdk(rs_usb_dlg_ui_t *ui) {
-    if (ui == nullptr || ui->hwnd == nullptr) return;
-    int ans = MessageBoxW(
-        ui->hwnd,
-        L"Open a terminal window running:\r\n"
-        L"  winget install -e --id daynix.UsbDk\r\n\r\n"
-        L"You can review the license/package terms in the console and approve the UAC prompt.\r\n"
-        L"Click Refresh in this dialog once installation finishes.",
-        L"Install UsbDk Driver",
-        MB_YESNO | MB_ICONQUESTION);
-    if (ans != IDYES) return;
-
-    if (SearchPathW(nullptr, L"winget.exe", nullptr, 0u, nullptr, nullptr) == 0u) {
-        MessageBoxW(
-            ui->hwnd,
-            L"winget.exe was not found on this Windows system.\r\n\r\n"
-            L"Opening the official UsbDk releases page so you can download UsbDk_*_x64.msi manually.",
-            L"Install UsbDk Driver",
-            MB_OK | MB_ICONINFORMATION);
-        (void)ShellExecuteW(
-            ui->hwnd, L"open", L"https://github.com/daynix/UsbDk/releases/latest",
-            nullptr, nullptr, SW_SHOWNORMAL);
-        return;
-    }
-
-    HINSTANCE sh_res = ShellExecuteW(
-        ui->hwnd,
-        L"open",
-        L"cmd.exe",
-        L"/k winget install -e --id daynix.UsbDk",
-        nullptr,
-        SW_SHOWNORMAL);
-    if ((INT_PTR)sh_res <= 32) {
-        MessageBoxW(
-            ui->hwnd,
-            L"Could not open terminal for winget.\r\n\r\n"
-            L"Opening the official UsbDk releases page instead.",
-            L"Install UsbDk Driver",
-            MB_OK | MB_ICONWARNING);
-        (void)ShellExecuteW(
-            ui->hwnd, L"open", L"https://github.com/daynix/UsbDk/releases/latest",
-            nullptr, nullptr, SW_SHOWNORMAL);
-        return;
-    }
-
-    SetWindowTextW(
-        ui->lbl_status,
-        L"Terminal opened for 'winget install -e --id daynix.UsbDk'. Click Refresh after install.");
-}
-
 static void rs_usb_apply_layout(rs_usb_dlg_ui_t *ui, int dpi) {
     if (ui == nullptr) return;
     HFONT new_font = rs_win_create_ui_font_pt(dpi, 10, false);
@@ -218,7 +168,7 @@ static LRESULT CALLBACK rs_usb_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 0;
         }
         if (LOWORD(wp) == ID_USB_BTN_INSTALL) {
-            rs_usb_install_usbdk(ui);
+            rs_win_show_usbdk_guide(ui->hwnd);
             return 0;
         }
         if (LOWORD(wp) == ID_USB_BTN_TOGGLE ||
@@ -323,7 +273,7 @@ void rs_win_usb_dialog(
     }
 
     HWND dlg = CreateWindowExW(
-        k_ex_style, k_cls, L"RubraSpice \u2014 USB Redirection (UsbDk)",
+        k_ex_style, k_cls, L"RubraSpice - USB Redirection (UsbDk)",
         k_style, x, y, w, h, owner, nullptr, hinst, &ui);
     if (dlg == nullptr) return;
     ui.hwnd = dlg;
@@ -348,7 +298,7 @@ void rs_win_usb_dialog(
     ui.btn_toggle = CreateWindowExW(0, L"BUTTON", L"Attach / Detach",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_USB_BTN_TOGGLE, hinst, nullptr);
-    ui.btn_install = CreateWindowExW(0, L"BUTTON", L"Install UsbDk...",
+    ui.btn_install = CreateWindowExW(0, L"BUTTON", L"Get UsbDk...",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_USB_BTN_INSTALL, hinst, nullptr);
     ui.btn_close = CreateWindowExW(0, L"BUTTON", L"Close",

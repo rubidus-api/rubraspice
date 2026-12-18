@@ -476,7 +476,7 @@ void rs_win_info_show(
     int ww = rs_win_scale_px(680, odpi);
     int wh = rs_win_scale_px(470, odpi);
     g_info_hwnd = CreateWindowExW(
-        0, k_cls, L"RubraSpice \u2014 Session Info",
+        0, k_cls, L"RubraSpice - Session Info",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, ww, wh,
         owner, nullptr, hinst, nullptr);

@@ -6,6 +6,16 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-18
+
+### Changed
+
+- **Saving `rubraspice.ini` changes only what you changed.** Comments, blank lines, spacing, order, line endings, unknown keys and lines this version cannot read (a hand-typed `password=` line too, which is still ignored) stay exactly as they are; a changed value is written into its own line, a new profile goes at the end, a deleted profile takes its section with it. Before, a save wrote the file anew and dropped comments.
+
+### Fixed
+
+- **A failed save is shown.** When `rubraspice.ini` cannot be written (for example it is read-only), a message box says so; before, only the log did.
+
 ## [0.2.8] - 2026-12-18
 
 ### Fixed

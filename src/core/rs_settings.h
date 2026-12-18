@@ -133,41 +133,34 @@ proven_err_t rs_config_format(
     proven_allocator_t alloc,
     proven_u8str_t *out);
 
-/* What a config file holds that this version cannot read, kept so a save writes it back
- * (plan ini-preserve, R3.14). Lines keep their bytes (a CR included), each ending in "\n". */
+/* Profile sections of a config file that this version cannot read (plan ini-lines, R3.14): they
+ * stay in the file as they are; this list only names them so the app can show and remove them. */
 enum { RS_CONFIG_KEEP_MAX = 96u };
 
-typedef enum {
-    RS_KEEP_LEAD = 0,     /* lines before the first section */
-    RS_KEEP_SETTINGS,     /* [settings] lines with an unknown key or a value refused */
-    RS_KEEP_PROFILE,      /* a loaded profile's lines with an unknown key; name = the profile */
-    RS_KEEP_SECTION,      /* a whole section that did not load, header and comments included */
-} rs_keep_kind_t;
-
 typedef struct {
-    rs_keep_kind_t kind;
-    char           name[RS_PROFILE_NAME_CAP];  /* PROFILE and SECTION; a SECTION name may be cut */
-    bool           name_cut;                   /* the section's name did not fit (or was empty) */
-    proven_u8str_t text;
+    char   name[RS_PROFILE_NAME_CAP];  /* may be cut */
+    bool   name_cut;                   /* the section's name did not fit (or was empty) */
+    size_t section;                    /* index of its header among the file's section headers */
+    bool   dropped;                    /* the user removed it: the next save leaves it out */
 } rs_config_kept_t;
 
 typedef struct {
     rs_config_kept_t items[RS_CONFIG_KEEP_MAX];
     size_t           count;
+    size_t           unlisted;         /* unreadable sections past RS_CONFIG_KEEP_MAX: kept, not listed */
 } rs_config_keep_t;
 
 void rs_config_keep_init(rs_config_keep_t *keep);
 void rs_config_keep_clear(rs_config_keep_t *keep, proven_allocator_t alloc);
-size_t rs_config_keep_sections(const rs_config_keep_t *keep);
+size_t rs_config_keep_sections(const rs_config_keep_t *keep);              /* not dropped */
 const rs_config_kept_t *rs_config_keep_section_at(const rs_config_keep_t *keep, size_t i);
 bool rs_config_keep_has_section(const rs_config_keep_t *keep, proven_u8str_view_t name);
 void rs_config_keep_drop_section(rs_config_keep_t *keep, proven_allocator_t alloc, size_t i);
-void rs_config_keep_drop_profile(rs_config_keep_t *keep, proven_allocator_t alloc, proven_u8str_view_t name);
 
-/* Like rs_config_parse, but a section that does not load (or the 33rd profile) is kept whole,
- * and unknown keys are kept; `keep` must be empty (init or clear) and is filled. Fails only for
- * text that is not text (a NUL byte), more than RS_CONFIG_KEEP_MAX kept sections, or memory;
- * then nothing is changed and `keep` stays empty. */
+/* Like rs_config_parse, but a profile section that does not load (or the 33rd profile) is left
+ * out and named in `keep`, and lines this version does not know are skipped; `keep` must be empty
+ * (init or clear). Fails only for text that is not text (a NUL byte) or memory; then nothing is
+ * changed and `keep` stays empty. */
 proven_err_t rs_config_parse_keep(
     rs_profile_list_t *profiles,
     rs_global_settings_t *settings,
@@ -175,9 +168,15 @@ proven_err_t rs_config_parse_keep(
     proven_allocator_t alloc,
     proven_u8str_view_t text);
 
-/* rs_config_format plus what `keep` holds: lead lines first, kept lines at the end of their
- * section, kept sections last in their original order. */
-proven_err_t rs_config_format_keep(
+/* The file `original` (as loaded) with the values of `profiles` and `settings` written into it:
+ * every line stays byte for byte except a line whose value changed since `original` (its value
+ * is replaced), a key that went away (its lines go), a profile that was deleted (its sections go),
+ * and a section `keep` marks dropped (it goes). Lines with keys this version does not own, secret-
+ * looking ones (`password` and the like) included, are never touched. A new key goes after the last key line of its section, a new profile at the end, in the
+ * file's own line ending ("\n" for an empty file). `keep` may be nullptr. For a file that does
+ * not exist yet, write rs_config_format instead (every setting listed, for hand editing). */
+proven_err_t rs_config_update(
+    proven_u8str_view_t original,
     const rs_profile_list_t *profiles,
     const rs_global_settings_t *settings,
     const rs_config_keep_t *keep,

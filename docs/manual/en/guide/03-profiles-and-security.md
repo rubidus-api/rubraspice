@@ -16,8 +16,10 @@ ca_path=C:\certs\spice-ca.pem
 
 - Up to `32` profiles are supported (`RS_MAX_PROFILES`).
 - Profile names reject control characters, `[`, `]`, and `=`; hosts reject whitespace and control bytes; ports require `1..65535`.
-- A hand-edited `password=` line (or `passwd`, `pass`, `pwd`, `ticket`, `secret`, `token`) is ignored and never written back.
-- **Moving the `.ini` between versions**: what this version cannot read stays in the file. Unknown keys are written back at the end of their section; a profile section it cannot read (written by a newer RubraSpice, or damaged) is kept as it is and shown grey in Saved Connections, where its ✕ removes it; a new profile cannot take its name. If the file cannot be read at all (larger than 1 MiB, unreadable, not text), RubraSpice says so at start and saves nothing until the file is fixed or moved away.
+- **Editing the `.ini` by hand**: a save changes only what you changed in the app. Every other line stays as you wrote it: comments, blank lines, spacing, order, line endings, keys this version does not know, and lines it cannot read. A changed value is written into its own line; a new key goes after the last key of its section; a new profile goes at the end of the file; deleting a profile removes its section.
+- A hand-edited `password=` line (or `passwd`, `pass`, `pwd`, `ticket`, `secret`, `token`) is ignored: RubraSpice never reads a password from the file and never writes one. Like any line it does not own, the line stays as you wrote it, so remove it yourself if you do not want it there.
+- **Moving the `.ini` between versions**: a profile section this version cannot read (written by a newer RubraSpice, or damaged) stays as it is and is shown grey in Saved Connections, where its ✕ removes it; a new profile cannot take its name. If the file cannot be read at all (larger than 1 MiB, unreadable, not text), RubraSpice says so at start and saves nothing until the file is fixed or moved away.
+- If a save fails (for example the file is read-only), RubraSpice says so in a message box.
 - No password or SPICE ticket is ever accepted on the command line.
 
 ## Transport & Surface Guardrails

@@ -274,7 +274,6 @@ static bool rs_conn_delete_profile(rs_win_app_t *app, slit_gui_win *w, int idx) 
         return false;
     }
     proven_u8str_view_t nm = proven_u8str_view_from_cstr(app->profiles.items[idx].name);
-    rs_config_keep_drop_profile(&app->cfg_keep, app->alloc, nm);
     (void)rs_profile_list_remove(&app->profiles, nm);
     (void)rs_save_config_to_disk(app);
     if (idx == app->selected_idx) {

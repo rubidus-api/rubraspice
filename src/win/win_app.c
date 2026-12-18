@@ -62,6 +62,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+        rs_config_show_notice(&app);
     }
 
     if (app.viewer != nullptr) {
@@ -70,7 +71,9 @@ int rs_win_app_run(HINSTANCE hInstance) {
     rs_win_info_close();
     rs_win_guest_help_close();
     rs_win_log_close_window();
+    rs_config_show_notice(&app);   /* a save at exit that failed */
     rs_config_keep_clear(&app.cfg_keep, app.alloc);
+    proven_u8str_destroy(app.alloc, &app.cfg_text);
     rs_win_log_shutdown();
     return (int)msg.wParam;
 }

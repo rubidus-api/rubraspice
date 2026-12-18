@@ -95,10 +95,15 @@ struct rs_win_app {
     wchar_t              ini_path[1024];
     rs_profile_list_t    profiles;
     rs_global_settings_t settings;
-    rs_config_keep_t     cfg_keep;        /* what this version could not read, written back on save (R3.14) */
+    rs_config_keep_t     cfg_keep;        /* profile sections this version cannot read: listed grey (R3.14) */
+    proven_u8str_t       cfg_text;        /* the file's bytes as last read or written: a save edits them */
+    bool                 cfg_exists;      /* there is a file: false writes every setting the first time */
     bool                 cfg_unread;      /* the file exists but was not read: saving is refused */
     bool                 cfg_unread_logged;
     wchar_t              cfg_problem[200];
+    DWORD                cfg_fail_shown;  /* the save failure last shown in a message box (0: none) */
+    bool                 cfg_notice_pending;
+    wchar_t              cfg_notice[400];
     rs_clipboard_mode_t  last_active_clip_mode;
     int                  selected_idx;
 
@@ -205,6 +210,9 @@ bool rs_build_localappdata_path(const wchar_t *leaf, wchar_t *out, size_t cap);
 void rs_init_ini_path(rs_win_app_t *app);
 void rs_load_config_from_disk(rs_win_app_t *app);
 bool rs_save_config_to_disk(rs_win_app_t *app);
+/* Shows a save failure that rs_save_config_to_disk queued (it never opens a box itself, so it
+ * can be called from any window procedure); called from the message loop. */
+void rs_config_show_notice(rs_win_app_t *app);
 bool rs_resolve_downloads_dir(const rs_win_app_t *app, wchar_t *out_dir, size_t cap);
 
 /* win_pw_dlg.c. With out_tunnel_pw_utf8 non-null the dialog also asks the tunnel password

@@ -1,6 +1,6 @@
 # RubraSpice Manual (English)
 
-Online edition: [rubidus-api.github.io/rubraspice/en/manual/](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF edition](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.8-en.pdf)
+Online edition: [rubidus-api.github.io/rubraspice/en/manual/](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF edition](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.9-en.pdf)
 
 ## Part I — Guide
 

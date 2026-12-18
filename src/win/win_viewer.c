@@ -438,6 +438,10 @@ static void rs_viewer_apply_settings_change(rs_viewer_win_t *vw) {
             InvalidateRect(vw->sub_views[k].hwnd, nullptr, FALSE);
         }
     }
+    if (vw->tb_by_handle && !vw->app->settings.toolbar_handle) {
+        vw->tb_by_handle = false;           /* the handle is gone: so is the bar it opened */
+        vw->tb_floating_vis = false;
+    }
     if (!vw->fullscreen) {
         vw->tb_pinned = vw->app->settings.toolbar_pinned;
         if (vw->tb_pinned) {
@@ -906,7 +910,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
     case WM_APP_TOGGLE_CAPTURE:
         rs_viewer_update_capture(vw, !vw->captured);
-        if (!vw->captured && vw->fullscreen) {
+        if (!vw->captured && vw->fullscreen && !vw->app->settings.toolbar_handle) {
             vw->tb_floating_vis = true;
             vw->tb_by_handle = false;
             rs_viewer_layout_toolbar(vw);
@@ -1411,6 +1415,7 @@ bool rs_win_viewer_open(
             const struct { int id; const wchar_t *text; } static_tips[] = {
                 { ID_TB_FULL, k_full_tooltip },
                 { ID_TB_HELP, k_help_tooltip },
+                { ID_TB_DISCONNECT, k_disconnect_tooltip },
             };
             for (size_t i = 0u; i < sizeof(static_tips) / sizeof(static_tips[0]); ++i) {
                 TOOLINFOW ti = {

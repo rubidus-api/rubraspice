@@ -10,12 +10,12 @@
 
 | 컨트롤 | 동작 |
 |---|---|
-| **Pin** | 기본값은 상단 고정(100 % 배율에서 28 px 한 줄; 전체 화면에서는 비활성). 고정을 끄면 마우스를 맨 위 `6`픽셀로 올릴 때 플로팅 툴바가 나타나며, 아래의 툴바 손잡이를 눌러도 됩니다. |
+| **Pin** | 기본값은 상단 고정(100 % 배율에서 28 px 한 줄; 전체 화면에서는 비활성). 고정을 끄면 아래의 툴바 손잡이로 툴바를 엽니다. 손잡이를 끄면 대신 마우스를 맨 위 `6`픽셀로 올릴 때 가운데에 플로팅 툴바가 나타납니다. |
 | **Fit** | 종횡비 맞춤(`Fit`)과 스크롤 가능한 원본(`1:1`) 모드를 빠르게 전환합니다. `Stretch`·`Integer`·`Auto-Resize Guest` 모드는 **Res.**에서 선택합니다. |
 | **F** / **W** | 전체 화면을 전환합니다(`Ctrl+Alt+Enter`와 동일). 창 모드에서는 **F**(Fullscreen), 전체 화면에서는 **W**(Window)로 표시됩니다. |
 | **Key** | **Passthrough Input (`Ctrl+Alt+F12`)**: 포인터를 뷰어 안에 가두고 `Win`·`Alt+Tab`·`Alt+Esc`·`Alt+F4`·`PrintScreen` 등 시스템 키를 `WH_KEYBOARD_LL`로 게스트에 전달합니다(마우스 오버 시 영문 툴팁 안내). |
 | **Clip.** | 게스트 `vdagent` 클립보드 연동 상태 표시 및 전환(게스트 에이전트 미연결 시 비활성, 연결 시 활성/일시중지 및 상세 툴팁 표시). |
-| **Disconnect** | 눌린 키·버튼을 일괄 해제하고 워커 스레드와 SPICE 채널을 종료해 접속 목록 창으로 돌아갑니다. |
+| **✕** (Disconnect) | 눌린 키·버튼을 일괄 해제하고 워커 스레드와 SPICE 채널을 종료해 접속 목록 창으로 돌아갑니다. |
 | **Res.** | **Display & Resolution** 창을 열어 스케일 모드, 모니터 선택(`1..4`), 강제 게스트 해상도(`VD_AGENT_MONITORS_CONFIG` 프리셋·직접 입력), 전체 화면(`Ctrl+Alt+Enter`), **Ctrl+Alt+Del**, **Session Info**, **Messages & Log**, **USB Devices...**, **Received Files**, **Global Settings**에 접근합니다. |
 | **Up** | Windows 기본 파일 열기 대화상자(`GetOpenFileNameW`)로 파일을 선택해 `vdagent`로 업로드합니다(뷰어 창 드래그 앤 드롭도 지원, 폴더는 건너뛰며 결과는 **Messages & Log**에 표시). 저장 위치는 게스트 `vdagent`가 정하며 사용자 Downloads 폴더입니다(Linux는 `~/Downloads`, Windows는 2019년 11월 이후 에이전트부터이며 탐색기로 폴더를 열어 줌). 그보다 오래된 Windows 에이전트는 바탕 화면에 저장하므로 게스트 도구를 다시 설치해 업데이트하세요. |
 | **Share** | WebDAV 공유 폴더(**Settings** → *Enable WebDAV folder sharing* / *Shared folder*)를 탐색기로 엽니다. 게스트 안에서는 `spice-webdavd`가 같은 폴더를 네트워크 드라이브(Windows) 또는 *Spice client folder*(Linux)로 보여 주므로, 여기에 파일을 복사해 게스트와 호스트 사이에 주고받습니다. 게스트가 쓰려면 *Read-only share*를 해제하세요. 공유가 꺼져 있으면 **Settings**를 열지 묻고, 변경은 다음 접속부터 적용됩니다. 마우스를 올리면 상태(Off / Waiting / Read-only / Read/Write)가 표시됩니다. 게스트가 스스로 보낸 파일은 `download_dir`(또는 `<실행폴더>\downloads`)에 저장되며, **Res.** → **Received Files**(전체 화면에서도 가능) 또는 창 메뉴 → *Open Received Files Folder*로 열 수 있습니다. 접속 중에는 게스트가 실제로 보고 있는 폴더를 열며, 접속 후 바뀐 설정은 표시만 하고 다시 접속해야 적용됩니다. |
@@ -29,7 +29,7 @@
 - **누르기**: 그 가장자리에 툴바가 열립니다. 위·아래 가장자리에서는 가로 한 줄, 왼쪽·오른쪽에서는 세로 한 줄입니다. 상자를 다시 누르거나, 게스트 화면 아무 곳이나 누르거나(그 누름은 게스트로 보내지 않습니다), 버튼을 하나 쓰면 닫힙니다.
 - **끌기**: 손가락이나 포인터를 따라오다가 놓으면 가장 가까운 가장자리에 붙습니다. 가장자리와 그 위치는 `rubraspice.ini`(`toolbar_handle_edge`, `toolbar_handle_pos`)에 저장됩니다.
 - 상자 아래의 게스트 화면은 누를 수 없으니 상자를 옮기십시오. **Key**가 포인터를 게스트 안에 가두고 있을 때는 먼저 `Ctrl+Alt+F12`로 푸십시오.
-- **Global Settings** → *Toolbar handle*에서 끌 수 있습니다(`toolbar_handle=0`). 툴바를 고정하면 숨겨집니다.
+- **Global Settings** → *Toolbar handle*에서 끌 수 있습니다(`toolbar_handle=0`). 끄면 맨 위 가장자리 마우스 호버가 대신 동작합니다. 둘 중 하나만 동작합니다. 툴바를 고정하면 숨겨집니다.
 
 게스트 해상도는 뷰어 창 제목(`RubraSpice — <프로필> (WxH)`)에 표시되며, 오류 및 이벤트 메시지는 별도 **Messages & Log** 창에, 실시간 RX/TX 전송률·활성 렌더러(`D3D11`/`WARP`/`GDI`)·인증 방식(`SPICE Ticket` 또는 `SASL (mech, SSF=...)`)·코덱 통계는 **Session Info** 창에 표시됩니다.
 

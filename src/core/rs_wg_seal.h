@@ -94,4 +94,10 @@ typedef enum {
 [[nodiscard]] proven_err_t rs_wg_open_pw(proven_allocator_t alloc, const char *value, proven_mem_view_t pw,
                                          uint8_t *out, size_t cap, size_t *out_len);
 
+/* Change password: rs_wg_open_pw with old_pw, then rs_wg_seal_pw with new_pw (a fresh salt and
+ * nonce, the current default cost). The plaintext never leaves this function and is wiped.
+ * A wrong old password is PROVEN_ERR_UNTRUSTED; on any error `out` is "". */
+[[nodiscard]] proven_err_t rs_wg_reseal_pw(proven_allocator_t alloc, const char *value, proven_mem_view_t old_pw,
+                                           proven_mem_view_t new_pw, char *out, size_t cap);
+
 #endif /* RS_WG_SEAL_H */

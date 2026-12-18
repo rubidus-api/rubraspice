@@ -172,6 +172,9 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
         slit_gui_box wg_pad = { .text = L"", .len = 0, .width = 64 };
         (void)slit_gui_put(w, &wg_pad);
         if (RS_WG_TUNNEL_UI) (void)slit_gui_button(w, ID_CONN_BTN_WG_IMPORT, L"Import .conf...", 0u);
+        if (rs_wg_sealed_kind(app->edit_wg, nullptr, 0) == RS_WG_SEALED_PASSWORD) {
+            (void)slit_gui_button(w, ID_CONN_BTN_WG_PASSWORD, L"Change password...", 0u);
+        }
         if (app->edit_wg[0] != '\0') (void)slit_gui_button(w, ID_CONN_BTN_WG_REMOVE, L"Remove tunnel", 0u);
         (void)slit_gui_break(w);
     }
@@ -321,6 +324,20 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
         SecureZeroMemory(detail, sizeof(detail));
         (void)slit_gui_set_status(w, L"WireGuard .conf imported and encrypted with your password \u2014 Save Profile to keep it");
         rs_win_log_append_utf8("INFO", "[Tunnel] WireGuard .conf imported (encrypted with a password; keys and password not logged)");
+        return true;
+    }
+
+    case ID_CONN_BTN_WG_PASSWORD: {
+        char sealed[RS_PROFILE_WG_CAP];
+        if (!rs_prompt_change_tunnel_password(app->hinst, slit_gui_hwnd(w), app->alloc, app->edit_wg, sealed, sizeof(sealed))) {
+            (void)slit_gui_set_status(w, L"Tunnel password not changed");
+            return false;
+        }
+        memcpy(app->edit_wg, sealed, sizeof(app->edit_wg));
+        SecureZeroMemory(sealed, sizeof(sealed));
+        rs_wg_summarize(app);
+        (void)slit_gui_set_status(w, L"Tunnel password changed \u2014 Save Profile to keep it");
+        rs_win_log_append_utf8("INFO", "[Tunnel] Tunnel password changed (WireGuard settings encrypted again; password not logged)");
         return true;
     }
 

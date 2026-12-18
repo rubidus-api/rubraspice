@@ -180,7 +180,7 @@ static void rs_settings_describe(slit_gui_win *w, void *user) {
     (void)slit_gui_break(w);
     rs_set_check(w, ID_SET_CHK_PIN_TB, L"Pin viewer toolbar by default", c->toolbar_pinned, 0, true);
     (void)slit_gui_break(w);
-    rs_set_check(w, ID_SET_CHK_TB_HANDLE, L"Toolbar handle: a box to drag to any edge; tap it for the toolbar (when not pinned)",
+    rs_set_check(w, ID_SET_CHK_TB_HANDLE, L"Toolbar handle when not pinned (off: the toolbar shows at the top edge on mouse hover)",
                  c->toolbar_handle, 0, true);
     (void)slit_gui_break(w);
     rs_set_check(w, ID_SET_CHK_AUTO_CAP, L"Auto-enable Input Capture in Fullscreen", c->auto_capture_fullscreen, 0, true);

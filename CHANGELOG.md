@@ -6,6 +6,18 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-18
+
+### Added
+
+- **Change the tunnel password**: **Change password...** on the Tunnel row asks the current password and the new one twice and encrypts the WireGuard settings again (fresh salt and nonce, current cost); a wrong current password changes nothing.
+
+### Changed
+
+- **One way to open the unpinned toolbar**: with the toolbar handle on (the default), the top-edge mouse hover no longer opens the toolbar; turning the handle off in **Global Settings** brings the hover back.
+- **Disconnect is an ✕ button** with a "Disconnect" tooltip.
+- **Homepage download button**: the main button on the project homepage (English and Korean) downloads `rubraspice-<version>-win-x64.exe` directly; an *All releases* link keeps the release list.
+
 ## [0.2.4] - 2026-12-18
 
 ### Added

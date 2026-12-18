@@ -194,7 +194,8 @@ uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp) {
 void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
     if (vw->sess == nullptr) return;
     int hover_band = rs_win_scale_px(6, rs_win_get_dpi(vw->hwnd));
-    if (!vw->tb_pinned && cy >= 0 && cy <= hover_band) {
+    /* The 6 px hover band and the toolbar handle are alternatives (R3.10): the handle wins. */
+    if (!vw->tb_pinned && !vw->app->settings.toolbar_handle && cy >= 0 && cy <= hover_band) {
         if (!vw->tb_floating_vis) {
             vw->tb_floating_vis = true;
             vw->tb_by_handle = false;

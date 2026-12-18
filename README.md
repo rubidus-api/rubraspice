@@ -1,4 +1,4 @@
-[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.4-en.pdf)
+[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.5-en.pdf)
 
 # RubraSpice
 
@@ -15,18 +15,18 @@ Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib
 
 ## Download & Usage
 
-Download the single standalone executable (`rubraspice-0.2.4-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable. USB redirection optionally uses the open-source [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) filter driver if installed on Windows (the **USB Devices...** dialog offers an **Install UsbDk...** button opening a visible `winget` terminal for user confirmation).
+Download the single standalone executable (`rubraspice-0.2.5-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable. USB redirection optionally uses the open-source [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) filter driver if installed on Windows (the **USB Devices...** dialog offers an **Install UsbDk...** button opening a visible `winget` terminal for user confirmation).
 
 ![RubraSpice Connections panel](screenshots/connections-panel.png)
 
 1. Enter or select a SPICE endpoint in the **Connections** panel (`Host`, `Port`, `Verify TLS`, optional `CA PEM` via **Browse...**) and optionally click **Save Profile**, **Settings**, or **Messages**.
 2. Click **Connect** and enter the SPICE ticket password (or leave blank if unpassworded).
    For a server behind a WireGuard VPN, **Import .conf...** attaches the WireGuard client configuration to the profile, stored encrypted with a password you choose (Argon2id + XChaCha20-Poly1305); RubraSpice then reaches the server through its own built-in tunnel, with no VPN adapter and no administrator rights, asking that password at each Connect.
-3. Use the compact 11-control top toolbar: **Pin**, **Fit**, **F**/**W** *(Fullscreen / back to Window)*, **Key** *(Passthrough Input, `Ctrl+Alt+F12`)*, **Clip.** *(live `vdagent` clipboard status/toggle)*, **Disconnect**, **Res.** *(scaling, forced guest resolution, `Ctrl+Alt+Del`, Session Info, Messages, Settings)*, **Up**, **Share** *(open the WebDAV shared folder)*, **Log** *(Messages & Log window)*, and **?** *(Guest Setup help: live guest status and virtio-win / spice-webdavd / audio install steps)*.
+3. Use the compact 11-control top toolbar: **Pin**, **Fit**, **F**/**W** *(Fullscreen / back to Window)*, **Key** *(Passthrough Input, `Ctrl+Alt+F12`)*, **Clip.** *(live `vdagent` clipboard status/toggle)*, **✕** *(Disconnect)*, **Res.** *(scaling, forced guest resolution, `Ctrl+Alt+Del`, Session Info, Messages, Settings)*, **Up**, **Share** *(open the WebDAV shared folder)*, **Log** *(Messages & Log window)*, and **?** *(Guest Setup help: live guest status and virtio-win / spice-webdavd / audio install steps)*.
 
 ## Current Scope
 
-- **Supported (`v0.2.4`)**: SPICE ticket password (`AUTH_SPICE`) and SASL (`AUTH_SASL`: SSPI Kerberos `GSSAPI` + `PLAIN`-over-TLS), verified TLS or opt-in plaintext TCP, Direct3D 11 / DXGI presentation (`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) with GDI fallback, Main / Display (up to 4 monitors) / Cursor / Inputs channels, `vdagent` clipboard sync, file upload/download, HiDPI & `MONITORS_CONFIG` resolution control, Audio (`Playback`/`Record`), Shared Folder WebDAV (`spice-webdavd`), Smartcard (PC/SC), USB redirection (`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG decoding, live bandwidth/codec diagnostics, and separate timestamped **Messages & Log** window.
+- **Supported (`v0.2.5`)**: SPICE ticket password (`AUTH_SPICE`) and SASL (`AUTH_SASL`: SSPI Kerberos `GSSAPI` + `PLAIN`-over-TLS), verified TLS or opt-in plaintext TCP, Direct3D 11 / DXGI presentation (`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) with GDI fallback, Main / Display (up to 4 monitors) / Cursor / Inputs channels, `vdagent` clipboard sync, file upload/download, HiDPI & `MONITORS_CONFIG` resolution control, Audio (`Playback`/`Record`), Shared Folder WebDAV (`spice-webdavd`), Smartcard (PC/SC), USB redirection (`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG decoding, live bandwidth/codec diagnostics, and separate timestamped **Messages & Log** window.
 - **Planned / Deferred**: Extended P5 30-minute streaming soak, static `libopus` fallback, Virgl 3D (`GL` scanout), and live H.264 streams from a GStreamer-enabled SPICE server (decoding is verified with real H.264/VP8/VP9/HEVC frames on Windows 11).
 
 ## Architecture

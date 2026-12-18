@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Password dialogs: the SPICE Authentication dialog asked at Connect (with a Tunnel password
  * field when the profile's WireGuard settings are password-sealed, D14), and the dialog that
- * sets that password at import. One small layout serves both: a note, edit fields, an
+ * sets that password at import, and the one that changes it. One small layout serves all: a note, edit fields, an
  * optional check box, two buttons. Typed text is wiped from the controls and the buffers. */
 #ifdef _WIN32
 
@@ -40,6 +40,7 @@ typedef struct rs_pw_modal {
     int nf;
     /* On OK: nullptr accepts; otherwise the text to show, and the field to focus in *focus. */
     const wchar_t *(*check)(const struct rs_pw_modal *m, int *focus);
+    void *user;                         /* for `check` */
     HFONT ui_font, hint_font, edit_font;
     bool accepted, done;
 } rs_pw_modal_t;
@@ -341,6 +342,65 @@ bool rs_prompt_new_tunnel_password(HINSTANCE hinst, HWND owner, char *out_pw_utf
     m.f[m.nf++] = (rs_pw_field_t){ .label = L"Password again:", .secret = true, .limit = RS_PW_BUF - 1 };
     bool ok = rs_pw_run(hinst, owner, &m, 0) && rs_wide_to_utf8(m.f[0].buf, out_pw_utf8, pw_cap);
     if (!ok) SecureZeroMemory(out_pw_utf8, pw_cap);
+    rs_pw_wipe_fields(&m);
+    return ok;
+}
+
+typedef struct {
+    proven_allocator_t alloc;
+    const char *sealed;
+    char *out;
+    size_t cap;
+} rs_pw_change_t;
+
+/* Checks the three fields, then re-seals right here, so a wrong current password keeps the
+ * dialog open. Argon2id runs twice (open, seal): a wait cursor meanwhile. */
+static const wchar_t *rs_pw_check_change(const rs_pw_modal_t *m, int *focus) {
+    rs_pw_change_t *c = (rs_pw_change_t *)m->user;
+    *focus = 0;
+    if (m->f[0].buf[0] == L'\0') return L"Enter the current tunnel password.";
+    *focus = 1;
+    const wchar_t *why = rs_pw_tunnel_problem(m->f[1].buf);
+    if (why != nullptr) return why;
+    if (wcscmp(m->f[1].buf, m->f[2].buf) != 0) return L"The two new passwords differ. Type the same password twice.";
+    char oldp[RS_WG_PW_MAX * 3 + 1], newp[RS_WG_PW_MAX + 1];
+    proven_err_t e = PROVEN_ERR_LIMIT;
+    if (rs_wide_to_utf8(m->f[0].buf, oldp, sizeof oldp) && rs_wide_to_utf8(m->f[1].buf, newp, sizeof newp)) {
+        HCURSOR old_cur = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        e = rs_wg_reseal_pw(c->alloc, c->sealed, (proven_mem_view_t){ .ptr = (const proven_byte_t *)oldp, .size = strlen(oldp) },
+                            (proven_mem_view_t){ .ptr = (const proven_byte_t *)newp, .size = strlen(newp) }, c->out, c->cap);
+        SetCursor(old_cur);
+    }
+    SecureZeroMemory(oldp, sizeof oldp);
+    SecureZeroMemory(newp, sizeof newp);
+    if (proven_is_ok(e)) return nullptr;
+    *focus = 0;
+    return e == PROVEN_ERR_UNTRUSTED ? L"The current password is wrong (nothing was changed)."
+         : e == PROVEN_ERR_LIMIT ? L"The current password is too long."
+         : e == PROVEN_ERR_NOMEM ? L"Not enough memory to encrypt the WireGuard settings."
+         : e == PROVEN_ERR_IO ? L"No random numbers from Windows: nothing was changed."
+         : L"The WireGuard settings could not be encrypted again: nothing was changed.";
+}
+
+bool rs_prompt_change_tunnel_password(HINSTANCE hinst, HWND owner, proven_allocator_t alloc, const char *sealed,
+                                      char *out_sealed, size_t cap) {
+    if (out_sealed == nullptr || cap == 0u || sealed == nullptr) return false;
+    out_sealed[0] = '\0';
+    rs_pw_change_t c = { .alloc = alloc, .sealed = sealed, .out = out_sealed, .cap = cap };
+    rs_pw_modal_t m = {
+        .title = L"Change the Tunnel Password",
+        .note_text = L"The WireGuard settings are encrypted again with the new password. "
+                     L"Save Profile afterwards to keep it; copies of rubraspice.ini elsewhere keep the old one.",
+        .note_lines = 3,
+        .ok_label = L"Change",
+        .check = rs_pw_check_change,
+        .user = &c,
+    };
+    m.f[m.nf++] = (rs_pw_field_t){ .label = L"Current password:", .secret = true, .limit = RS_PW_BUF - 1 };
+    m.f[m.nf++] = (rs_pw_field_t){ .label = L"New password:", .secret = true, .limit = RS_PW_BUF - 1 };
+    m.f[m.nf++] = (rs_pw_field_t){ .label = L"New password again:", .secret = true, .limit = RS_PW_BUF - 1 };
+    bool ok = rs_pw_run(hinst, owner, &m, 0) && out_sealed[0] != '\0';
+    if (!ok) SecureZeroMemory(out_sealed, cap);
     rs_pw_wipe_fields(&m);
     return ok;
 }

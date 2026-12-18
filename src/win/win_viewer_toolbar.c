@@ -86,6 +86,8 @@ void rs_tb_refresh_share_tip(rs_viewer_win_t *vw) {
 
 const wchar_t k_full_tooltip[] =
     L"F: Fullscreen / W: back to Window (Ctrl+Alt+Enter)";
+const wchar_t k_disconnect_tooltip[] = L"Disconnect (close this session)";
+
 const wchar_t k_help_tooltip[] =
     L"Guest Setup Help\r\n\r\n"
     L"Shows which guest pieces are working (vdagent, shared folder, audio) "
@@ -148,7 +150,7 @@ void rs_tb_sync_tooltips(rs_viewer_win_t *vw) {
     SendMessageW(vw->tb_tooltip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti_clip);
     SendMessageW(vw->tb_tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti_clip);
 
-    static const int k_static_tip_ids[] = { ID_TB_FULL, ID_TB_HELP };
+    static const int k_static_tip_ids[] = { ID_TB_FULL, ID_TB_HELP, ID_TB_DISCONNECT };
     for (size_t i = 0u; i < sizeof(k_static_tip_ids) / sizeof(k_static_tip_ids[0]); ++i) {
         TOOLINFOW ti = {
             .cbSize = sizeof(ti),
@@ -371,7 +373,7 @@ void rs_tb_describe(slit_gui_win *w, void *user) {
         vw, w, ID_TB_CLIP, L"Clip.", SLIT_GUI_B_TOGGLE,
         clip_on ? 1 : 0, vd_ok ? 0u : SLIT_GUI_DISABLED);
     rs_tb_put_item(
-        vw, w, ID_TB_DISCONNECT, L"Disconnect", SLIT_GUI_B_PRESS,
+        vw, w, ID_TB_DISCONNECT, L"\u2715", SLIT_GUI_B_PRESS,
         0, SLIT_GUI_CANCEL);
     rs_tb_put_item(
         vw, w, ID_TB_RES, L"Res.", SLIT_GUI_B_PRESS,
@@ -402,7 +404,8 @@ bool rs_tb_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
         if (!vw->fullscreen) {
             vw->tb_pinned = (e->value != 0);
             vw->tb_by_handle = false;
-            if (!vw->tb_pinned) vw->tb_floating_vis = true;
+            /* Unpinned: with the handle on it takes over (no hover bar); without it the hover bar shows. */
+            if (!vw->tb_pinned) vw->tb_floating_vis = !vw->app->settings.toolbar_handle;
             rs_viewer_layout_toolbar(vw);
             rs_viewer_sync_scrollbars(vw);
             InvalidateRect(vw->hwnd, nullptr, FALSE);

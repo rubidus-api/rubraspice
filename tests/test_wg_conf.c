@@ -319,6 +319,38 @@ static int test_seal_rejects(void) {
 }
 
 /* Passwords, the KDF seam, and the largest settings still fit a profile. */
+/* Change password: the new value opens with the new password only; a wrong old one changes nothing. */
+static int test_seal_reseal(void) {
+    const seal_kat_t *k = &k_seal_kat[1];   /* 8 MiB: a cheap source; the result has the default cost */
+    proven_allocator_t a = proven_heap_allocator();
+    const proven_mem_view_t oldp = { .ptr = (const proven_byte_t *)k->pw, .size = strlen(k->pw) };
+    const proven_mem_view_t newp = { .ptr = (const proven_byte_t *)"a new pass", .size = 10 };
+    char out[RS_PROFILE_WG_CAP];
+    WC_ASSERT(rs_wg_reseal_pw(a, k->sealed, oldp, newp, out, sizeof out) == PROVEN_OK);
+    WC_ASSERT(rs_wg_sealed_kind(out, nullptr, 0) == RS_WG_SEALED_PASSWORD && strcmp(out, k->sealed) != 0);
+    rs_wg_seal_params_t got, def = rs_wg_seal_default();
+    uint8_t salt[RS_WG_SALT_LEN];
+    WC_ASSERT(rs_wg_sealed_params(out, &got, salt, nullptr, 0) == PROVEN_OK && memcmp(&got, &def, sizeof got) == 0 &&
+              memcmp(salt, k->salt, sizeof salt) != 0);
+    uint8_t back[RS_WG_PLAIN_CAP];
+    size_t bl = 0;
+    WC_ASSERT(rs_wg_open_pw(a, out, newp, back, sizeof back, &bl) == PROVEN_OK &&
+              bl == strlen(k_seal_plain) && memcmp(back, k_seal_plain, bl) == 0);
+    WC_ASSERT(rs_wg_open_pw(a, out, oldp, back, sizeof back, &bl) == PROVEN_ERR_UNTRUSTED && all_zero(back, sizeof back));
+    /* a wrong old password, an empty or too long new one, a value of the test build: nothing */
+    char none[RS_PROFILE_WG_CAP];
+    memset(none, 'x', sizeof none);
+    WC_ASSERT(rs_wg_reseal_pw(a, k->sealed, newp, newp, none, sizeof none) == PROVEN_ERR_UNTRUSTED && all_zero((const uint8_t *)none, sizeof none));
+    WC_ASSERT(rs_wg_reseal_pw(a, k->sealed, oldp, (proven_mem_view_t){ .ptr = (const proven_byte_t *)"", .size = 0 },
+                              none, sizeof none) == PROVEN_ERR_INVALID_ARG && none[0] == 0);
+    static char big[RS_WG_PW_MAX + 1];
+    memset(big, 'p', sizeof big);
+    WC_ASSERT(rs_wg_reseal_pw(a, k->sealed, oldp, (proven_mem_view_t){ .ptr = (const proven_byte_t *)big, .size = sizeof big },
+                              none, sizeof none) == PROVEN_ERR_LIMIT && none[0] == 0);
+    WC_ASSERT(rs_wg_reseal_pw(a, "AAAABBBBCCCC", oldp, newp, none, sizeof none) != PROVEN_OK && none[0] == 0);
+    return 0;
+}
+
 static int test_seal_limits(void) {
     proven_allocator_t a = proven_heap_allocator();
     rs_wg_seal_params_t def = rs_wg_seal_default();
@@ -394,7 +426,8 @@ int test_wg_conf_run_all(void) {
     if (test_seal_kat()) return 1;
     if (test_seal_rejects()) return 1;
     if (test_seal_limits()) return 1;
-    printf("rubraspice test_wg_conf: .conf reading, rejects, wiping, canonical form, profile field, password sealing (%s; "
+    if (test_seal_reseal()) return 1;
+    printf("rubraspice test_wg_conf: .conf reading, rejects, wiping, canonical form, profile field, password sealing and change (%s; "
            "64 MiB/10/1 derive %ld ms) passed\n",
            RS_WG_ARGON2ID_AVAILABLE ? "Argon2id vectors" : "Argon2id NOT RUN: not in proven yet", g_default_kdf_ms);
     return 0;

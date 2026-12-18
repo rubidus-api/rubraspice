@@ -292,3 +292,18 @@ proven_err_t rs_wg_open_pw(proven_allocator_t alloc, const char *value, proven_m
     wipe(key, sizeof key);
     return e;
 }
+
+proven_err_t rs_wg_reseal_pw(proven_allocator_t alloc, const char *value, proven_mem_view_t old_pw,
+                             proven_mem_view_t new_pw, char *out, size_t cap) {
+    if (!out || cap == 0) return PROVEN_ERR_INVALID_ARG;
+    out[0] = 0;
+    if (!new_pw.ptr || new_pw.size == 0) return PROVEN_ERR_INVALID_ARG;
+    if (new_pw.size > RS_WG_PW_MAX) return PROVEN_ERR_LIMIT;
+    uint8_t plain[RS_WG_PLAIN_CAP];
+    size_t n = 0;
+    proven_err_t e = rs_wg_open_pw(alloc, value, old_pw, plain, sizeof plain, &n);
+    if (proven_is_ok(e)) e = rs_wg_seal_pw(alloc, new_pw, (proven_mem_view_t){ .ptr = plain, .size = n }, out, cap);
+    wipe(plain, sizeof plain);
+    if (!proven_is_ok(e)) wipe(out, cap);
+    return e;
+}

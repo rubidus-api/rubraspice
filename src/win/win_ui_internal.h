@@ -46,6 +46,7 @@ enum {
     ID_CONN_BTN_LOG          = 2015,
     ID_CONN_BTN_WG_IMPORT    = 2016,
     ID_CONN_BTN_WG_REMOVE    = 2017,
+    ID_CONN_BTN_WG_PASSWORD  = 2018,
 
     ID_TB_PIN                = 3001,
     ID_TB_FIT                = 3002,
@@ -208,6 +209,10 @@ bool rs_prompt_password_modal(
     bool *out_prefer_sasl);
 /* The password that seals an imported .conf, typed twice; false on Cancel. */
 bool rs_prompt_new_tunnel_password(HINSTANCE hinst, HWND owner, char *out_pw_utf8, size_t pw_cap);
+/* Asks the current password and a new one twice and re-seals `sealed` into out_sealed (the
+ * dialog stays open on a wrong current password); false on Cancel. */
+bool rs_prompt_change_tunnel_password(HINSTANCE hinst, HWND owner, proven_allocator_t alloc, const char *sealed,
+                                      char *out_sealed, size_t cap);
 
 /* win_clipboard.c */
 void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw);
@@ -217,6 +222,7 @@ void rs_viewer_apply_guest_clipboard(rs_viewer_win_t *vw);
 extern const wchar_t k_key_tooltip[];
 extern const wchar_t k_full_tooltip[];
 extern const wchar_t k_help_tooltip[];
+extern const wchar_t k_disconnect_tooltip[];
 void rs_tb_sync_tooltips(rs_viewer_win_t *vw);
 void rs_tb_refresh_share_tip(rs_viewer_win_t *vw);
 rs_share_state_t rs_viewer_share_state(rs_viewer_win_t *vw, bool *out_reconnect);

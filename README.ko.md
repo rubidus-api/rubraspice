@@ -4,8 +4,6 @@
 
 [`proven_c_lib`](vendor/proven/VENDORED.md), [`slit_gui_lib`](vendor/slit/VENDORED.md), 그리고 직접적인 Win32/WinAPI만으로 구현한 ISO C23 네이티브 Windows x64 SPICE 클라이언트입니다.
 
-![RubraSpice 뷰어와 상단 플로팅 툴바](screenshots/viewer-toolbar.png)
-
 ## 주요 특징
 
 - **가벼운 단일 네이티브 바이너리**: GTK, GLib, GStreamer, `spice-client-glib`, 외부 DLL 의존성 없이 정적 링크된 Windows x64 단일 실행 파일(`rubraspice.exe`)로 바로 실행됩니다.

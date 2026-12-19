@@ -4,8 +4,6 @@
 
 Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib`](vendor/proven/VENDORED.md), [`slit_gui_lib`](vendor/slit/VENDORED.md), and direct Win32/WinAPI.
 
-![RubraSpice viewer and floating top toolbar](screenshots/viewer-toolbar.png)
-
 ## Features
 
 - **Minimal native footprint**: Single statically linked Windows x64 executable (`rubraspice.exe`) with zero GTK, GLib, GStreamer, `spice-client-glib`, or external DLL dependencies.

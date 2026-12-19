@@ -4,7 +4,7 @@
 
 필요한 것은 뷰어와 같습니다. SPICE 포트와 비밀번호만 있으면 됩니다. 호스트 관리자 권한, `virsh`, QMP는 필요 없습니다.
 
-> 현재 상태: Linux용은 릴리스 페이지에서 `rubraspice-cli-<버전>-linux-x86_64` 실행 파일 하나로 따로 내려받습니다. 설치본이나 압축 파일에 들어 있지 않으며, 내려받은 뒤 `chmod +x`로 실행 권한을 주세요. 소스에서는 `./nob build`가 `build/linux/rubraspice-cli`를 만듭니다. Windows용 `rubraspice-cli.exe`는 이후 릴리스에서 역시 따로 내려받는 파일로 나옵니다. Linux용 파일에는 glibc 2.34 이상(Debian 12, Ubuntu 22.04 이후)만 있으면 됩니다.
+**현재 상태:** Linux용은 릴리스 페이지에서 `rubraspice-cli-<버전>-linux-x86_64` 실행 파일 하나로 따로 내려받습니다. 설치본이나 압축 파일에 들어 있지 않으며, 내려받은 뒤 `chmod +x`로 실행 권한을 주세요. 소스에서는 `./nob build`가 `build/linux/rubraspice-cli`를 만듭니다. Windows용 `rubraspice-cli.exe`는 이후 릴리스에서 역시 따로 내려받는 파일로 나옵니다. Linux용 파일에는 glibc 2.34 이상(Debian 12, Ubuntu 22.04 이후)만 있으면 됩니다.
 
 ## 실행
 

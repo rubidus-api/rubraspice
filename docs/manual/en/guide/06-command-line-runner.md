@@ -4,7 +4,7 @@
 
 It needs only what a viewer needs: the SPICE port and its password. It needs no host admin rights, `virsh` or QMP.
 
-> Status: the Linux build is a separate download on the release page, `rubraspice-cli-<version>-linux-x86_64`, a bare executable not inside an installer or an archive (`chmod +x` it after downloading). `./nob build` also writes `build/linux/rubraspice-cli` from source. The Windows `rubraspice-cli.exe` comes in a later release, also as its own file. The Linux file needs only glibc 2.34 or newer (Debian 12, Ubuntu 22.04 and later).
+**Status:** the Linux build is a separate download on the release page, `rubraspice-cli-<version>-linux-x86_64`, a bare executable not inside an installer or an archive (`chmod +x` it after downloading). `./nob build` also writes `build/linux/rubraspice-cli` from source. The Windows `rubraspice-cli.exe` comes in a later release, also as its own file. The Linux file needs only glibc 2.34 or newer (Debian 12, Ubuntu 22.04 and later).
 
 ## Running
 

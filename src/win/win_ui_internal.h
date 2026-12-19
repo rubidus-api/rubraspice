@@ -155,6 +155,7 @@ struct rs_viewer_win {
     HPOWERNOTIFY         power_note;    /* monitor on/off notices (GUID_CONSOLE_DISPLAY_STATE) */
     bool                 occluded_logged;
     int                  last_head;     /* rs_head_state_t last logged; -1 before the first */
+    uint32_t             view_mon;      /* one-window mode: the guest monitor this window shows (0-based) */
     ULONGLONG            blank_since;   /* GetTickCount64 when the guest's new screen was seen blank; 0: not blank */
     bool                 blank_logged;
     uint32_t             keeps_seen;    /* rs_win_session_primary_keeps already handled */
@@ -319,6 +320,13 @@ rs_viewport_layout_t rs_viewer_layout_calc(
     uint32_t gh);
 const char *rs_viewer_renderer_name(const rs_viewer_win_t *vw);
 void rs_viewer_sync_scrollbars(rs_viewer_win_t *vw);
+/* The guest monitor the main window shows: 0, or in one-window mode (monitors_one_window) the
+ * one picked in Res. while it is on. */
+uint32_t rs_viewer_shown_monitor(const rs_viewer_win_t *vw);
+/* The size of that monitor; false before the guest has a screen. */
+bool rs_viewer_guest_size(const rs_viewer_win_t *vw, uint32_t *w, uint32_t *h);
+/* The SPICE Inputs display id of that monitor (0 for the first). */
+uint8_t rs_viewer_shown_display_id(const rs_viewer_win_t *vw);
 void rs_viewer_sync_info_ctx(const rs_viewer_win_t *vw);
 void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list);
 void rs_viewer_close_to_list(rs_viewer_win_t *vw);

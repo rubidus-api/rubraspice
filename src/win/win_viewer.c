@@ -26,7 +26,7 @@ void rs_viewer_sync_scrollbars(rs_viewer_win_t *vw) {
     vw->in_scroll_sync = true;
 
     uint32_t gw = 0u, gh = 0u;
-    bool has_sz = (vw->sess != nullptr && rs_win_session_get_surface_size(vw->sess, &gw, &gh));
+    bool has_sz = (vw->sess != nullptr && rs_viewer_guest_size(vw, &gw, &gh));
     if (vw->scale_mode != RS_SCALE_ONE_TO_ONE || !has_sz) {
         vw->scroll_x = 0;
         vw->scroll_y = 0;
@@ -84,14 +84,52 @@ void rs_viewer_sync_scrollbars(rs_viewer_win_t *vw) {
     vw->in_scroll_sync = false;
 }
 
+uint32_t rs_viewer_shown_monitor(const rs_viewer_win_t *vw) {
+    if (vw == nullptr || vw->sess == nullptr || vw->app == nullptr ||
+        !vw->app->settings.monitors_one_window || vw->view_mon == 0u) {
+        return 0u;
+    }
+    rs_win_monitor_info_t mi = { 0 };
+    if (rs_win_session_get_monitor_info(vw->sess, vw->view_mon, &mi) &&
+        mi.active && mi.width > 0u && mi.height > 0u) {
+        return vw->view_mon;
+    }
+    return 0u;                                   /* that monitor went away: show the first */
+}
+
+bool rs_viewer_guest_size(const rs_viewer_win_t *vw, uint32_t *w, uint32_t *h) {
+    if (vw == nullptr || vw->sess == nullptr || w == nullptr || h == nullptr) return false;
+    uint32_t m = rs_viewer_shown_monitor(vw);
+    if (m == 0u) return rs_win_session_get_surface_size(vw->sess, w, h);
+    rs_win_monitor_info_t mi = { 0 };
+    if (!rs_win_session_get_monitor_info(vw->sess, m, &mi) || mi.width == 0u || mi.height == 0u) return false;
+    *w = mi.width;
+    *h = mi.height;
+    return true;
+}
+
+uint8_t rs_viewer_shown_display_id(const rs_viewer_win_t *vw) {
+    uint32_t m = rs_viewer_shown_monitor(vw);
+    if (m == 0u) return 0u;
+    rs_win_monitor_info_t mi = { 0 };
+    return rs_win_session_get_monitor_info(vw->sess, m, &mi) ? mi.display_id : 0u;
+}
+
 static void rs_viewer_update_title(const rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->hwnd == nullptr) return;
     wchar_t title[192];
+    uint32_t max_m = 0u;
+    uint32_t mons = (vw->sess != nullptr) ? rs_win_session_get_monitor_count(vw->sess, &max_m) : 0u;
+    wchar_t mon[24] = L"";
+    if (vw->app != nullptr && vw->app->settings.monitors_one_window && mons > 1u) {
+        _snwprintf(mon, 24u, L" - Monitor %u", (unsigned)(rs_viewer_shown_monitor(vw) + 1u));
+        mon[23] = L'\0';
+    }
     if (vw->last_gw > 0u && vw->last_gh > 0u) {
-        _snwprintf(title, 192u, L"RubraSpice - %ls (%ux%u)",
-                   vw->prof_name, (unsigned)vw->last_gw, (unsigned)vw->last_gh);
+        _snwprintf(title, 192u, L"RubraSpice - %ls%ls (%ux%u)",
+                   vw->prof_name, mon, (unsigned)vw->last_gw, (unsigned)vw->last_gh);
     } else {
-        _snwprintf(title, 192u, L"RubraSpice - %ls", vw->prof_name);
+        _snwprintf(title, 192u, L"RubraSpice - %ls%ls", vw->prof_name, mon);
     }
     title[191] = L'\0';
     SetWindowTextW(vw->hwnd, title);
@@ -131,7 +169,7 @@ static void rs_viewer_frame_size(rs_viewer_win_t *vw, int *fw, int *fh) {
 static bool rs_viewer_on_sizing(rs_viewer_win_t *vw, int edge, RECT *rc) {
     if (!rs_viewer_keep_aspect_active(vw) || vw->sess == nullptr || rc == nullptr) return false;
     uint32_t gw = 0u, gh = 0u;
-    if (!rs_win_session_get_surface_size(vw->sess, &gw, &gh)) return false;
+    if (!rs_viewer_guest_size(vw, &gw, &gh)) return false;
     int fw = 0, fh = 0;
     rs_viewer_frame_size(vw, &fw, &fh);
     int32_t r[4] = { rc->left, rc->top, rc->right, rc->bottom };
@@ -153,7 +191,7 @@ void rs_viewer_snap_to_aspect(rs_viewer_win_t *vw) {
 void rs_viewer_size_to_guest(rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->hwnd == nullptr || vw->fullscreen || vw->sess == nullptr) return;
     uint32_t gw = 0u, gh = 0u;
-    if (!rs_win_session_get_surface_size(vw->sess, &gw, &gh) || gw == 0u || gh == 0u) {
+    if (!rs_viewer_guest_size(vw, &gw, &gh) || gw == 0u || gh == 0u) {
         rs_win_log_append_utf8("INFO", "[Viewer] Size: no guest screen yet");
         return;
     }
@@ -607,8 +645,16 @@ static void rs_viewer_redraw_guest(rs_viewer_win_t *vw) {
 }
 
 /* Auto-Resize Guest: ask the guest for the window's size now (not only on the next resize). */
+/* Auto-Resize asks for one monitor of the window's size; with several guest monitors that request
+ * would switch the others off, so it is not sent then. */
+static bool rs_viewer_single_monitor(const rs_viewer_win_t *vw) {
+    uint32_t max_m = 0u;
+    return vw->sess == nullptr || rs_win_session_get_monitor_count(vw->sess, &max_m) <= 1u;
+}
+
 static void rs_viewer_auto_resize_now(rs_viewer_win_t *vw) {
     if (vw->sess == nullptr || vw->scale_mode != RS_SCALE_AUTO_RESIZE || vw->app->settings.force_resolution) return;
+    if (!rs_viewer_single_monitor(vw)) return;
     RECT cr_now;
     GetClientRect(vw->hwnd, &cr_now);
     int avail_w = cr_now.right - cr_now.left;
@@ -644,7 +690,7 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
     RECT cr;
     GetClientRect(vw->hwnd, &cr);
     uint32_t gw = 0u, gh = 0u;
-    if (vw->sess != nullptr) (void)rs_win_session_get_surface_size(vw->sess, &gw, &gh);
+    if (vw->sess != nullptr) (void)rs_viewer_guest_size(vw, &gw, &gh);
     int dpi = rs_win_get_dpi(vw->hwnd);
     uint32_t max_mons = 1u;
     uint32_t act_mons = (vw->sess != nullptr)
@@ -666,6 +712,8 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
         .active_monitors = act_mons,
         .max_monitors = max_mons,
         .desired_monitors = act_mons,
+        .one_window = vw->app->settings.monitors_one_window,
+        .view_mon = rs_viewer_shown_monitor(vw),
         .action = RS_RES_ACT_APPLY,
     };
     rs_viewer_modal_enter(vw);
@@ -681,7 +729,18 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
     vw->app->settings.force_resolution = st.force_resolution;
     vw->app->settings.forced_width = st.forced_width;
     vw->app->settings.forced_height = st.forced_height;
+    bool mon_changed = (st.one_window != vw->app->settings.monitors_one_window) ||
+                       (st.one_window && st.view_mon != rs_viewer_shown_monitor(vw));
+    vw->app->settings.monitors_one_window = st.one_window;
+    vw->view_mon = st.one_window ? st.view_mon : 0u;
     (void)rs_save_config_to_disk(vw->app);
+    if (mon_changed) {
+        rs_sub_viewers_sync(vw);
+        rs_viewer_update_title(vw);
+        rs_win_log_appendf_utf8("INFO", st.one_window ? "[Display] One window: showing guest monitor %u"
+                                                      : "[Display] Each guest monitor in its own window",
+                                (unsigned)(rs_viewer_shown_monitor(vw) + 1u));
+    }
 
     if (fs_changed) {
         rs_viewer_set_fullscreen(vw, st.fullscreen);
@@ -984,7 +1043,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             }
             uint32_t gw = 0u, gh = 0u;
             bool has_frame = vw->sess != nullptr && ph != RS_SESS_ERROR && rs_win_session_has_frame(vw->sess);
-            rs_head_state_t head = has_frame ? rs_win_session_head_state(vw->sess, 0u) : RS_HEAD_NO_SURFACE;
+            rs_head_state_t head = has_frame ? rs_win_session_head_state(vw->sess, rs_viewer_shown_monitor(vw)) : RS_HEAD_NO_SURFACE;
             if (has_frame && (int)head != vw->last_head) {
                 static const char *const k_head_names[] = { "no surface", "off", "changing", "shown" };
                 if (vw->last_head >= 0 || head != RS_HEAD_SHOWN) {
@@ -1032,7 +1091,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 KillTimer(hwnd, IDT_BLANK);
             }
             if (has_frame && head == RS_HEAD_SHOWN && !blank &&
-                rs_win_session_get_surface_size(vw->sess, &gw, &gh)) {
+                rs_viewer_guest_size(vw, &gw, &gh)) {
                 rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cw, ch, gw, gh);
                 RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
                 RECT src = { vp.src_rect.left, vp.src_rect.top, vp.src_rect.right, vp.src_rect.bottom };
@@ -1060,7 +1119,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                             dst.left, dst.top - canvas_y, dst.right, dst.bottom - canvas_y,
                         };
                         presented_d3d = rs_win_session_present_monitor_d3d11(
-                            vw->sess, 0u, vw->d3d, src, cdst, cw, canvas_h, vp.crisp_nearest);
+                            vw->sess, rs_viewer_shown_monitor(vw), vw->d3d, src, cdst, cw, canvas_h, vp.crisp_nearest);
                         if (presented_d3d && rs_win_d3d11_occluded(vw->d3d)) {
                             if (!vw->occluded_logged) {
                                 vw->occluded_logged = true;
@@ -1083,7 +1142,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                                 rs_win_log_appendf_utf8("INFO", "[Renderer] D3D11 device lost (display sleep or "
                                                         "driver reset): making a new one (%u)", (unsigned)vw->d3d_resets);
                                 InvalidateRect(hwnd, nullptr, FALSE);   /* the next paint creates it */
-                            } else if (rs_win_session_head_state(vw->sess, 0u) != RS_HEAD_SHOWN) {
+                            } else if (rs_win_session_head_state(vw->sess, rs_viewer_shown_monitor(vw)) != RS_HEAD_SHOWN) {
                                 InvalidateRect(hwnd, nullptr, FALSE);   /* the guest changed mode meanwhile */
                             } else {
                                 vw->d3d_failed = true;
@@ -1104,7 +1163,12 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                     if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
                     if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
                     if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
-                    (void)rs_win_session_paint_surface_ex(vw->sess, hdc, src, dst, vp.crisp_nearest);
+                    uint32_t smon = rs_viewer_shown_monitor(vw);
+                    if (smon == 0u) {
+                        (void)rs_win_session_paint_surface_ex(vw->sess, hdc, src, dst, vp.crisp_nearest);
+                    } else {
+                        (void)rs_win_session_paint_monitor(vw->sess, smon, hdc, src, dst, vp.crisp_nearest);
+                    }
                 }
             } else {
                 if (vw->canvas_hwnd != nullptr && IsWindowVisible(vw->canvas_hwnd)) {
@@ -1153,10 +1217,13 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         rs_win_session_ack_frame(vw->sess, (uint32_t)wp);
         if (wp > 0) {
             rs_sub_viewers_invalidate(vw, wp);
+            if (rs_viewer_shown_monitor(vw) != 0u && rs_viewer_shown_display_id(vw) == (uint8_t)wp) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             return 0;
         }
         uint32_t gw = 0u, gh = 0u;
-        if (vw->sess != nullptr && rs_win_session_get_surface_size(vw->sess, &gw, &gh)) {
+        if (vw->sess != nullptr && rs_viewer_guest_size(vw, &gw, &gh)) {
             if (gw != vw->last_gw || gh != vw->last_gh) {
                 vw->last_gw = gw;
                 vw->last_gh = gh;
@@ -1172,6 +1239,9 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_APP_MONITORS_CHANGED:
         rs_sub_viewers_sync(vw);
         rs_viewer_sync_info_ctx(vw);
+        rs_viewer_update_title(vw);
+        rs_viewer_sync_scrollbars(vw);
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
     case WM_APP_TOGGLE_CAPTURE:
@@ -1331,7 +1401,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         } else if (wp == IDT_AUTO_RESIZE) {
             KillTimer(hwnd, IDT_AUTO_RESIZE);
             if (vw->scale_mode == RS_SCALE_AUTO_RESIZE && !vw->app->settings.force_resolution &&
-                vw->sess != nullptr) {
+                vw->sess != nullptr && rs_viewer_single_monitor(vw)) {
                 RECT cr;
                 GetClientRect(hwnd, &cr);
                 int cw = cr.right - cr.left;
@@ -1343,7 +1413,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                         (uint32_t)rs_win_get_dpi(hwnd), &tw, &th);
                     uint32_t gw = 0u, gh = 0u;
                     if (tw >= RS_FORCED_W_MIN && th >= RS_FORCED_H_MIN &&
-                        (!rs_win_session_get_surface_size(vw->sess, &gw, &gh) ||
+                        (!rs_viewer_guest_size(vw, &gw, &gh) ||
                          gw != tw || gh != th)) {
                         rs_win_session_send_monitors_config(vw->sess, tw, th);
                     }
@@ -1358,7 +1428,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (GetCursorPos(&pt)) {
                 ScreenToClient(hwnd, &pt);
                 uint32_t gw = 0u, gh = 0u;
-                if (rs_win_session_get_surface_size(vw->sess, &gw, &gh)) {
+                if (rs_viewer_guest_size(vw, &gw, &gh)) {
                     RECT cr;
                     GetClientRect(hwnd, &cr);
                     rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cr.right, cr.bottom, gw, gh);

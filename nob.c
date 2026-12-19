@@ -36,7 +36,7 @@ static const char *include_dirs[] = {
     "-Ivendor/proven/codec/include", "-Ivendor/proven/codec/platform",
     "-Ivendor/proven/net/include", "-Ivendor/proven/net/platform",
     "-Ivendor/slit/src",
-    "-Isrc/core", "-Isrc/codec", "-Isrc/win",
+    "-Isrc/core", "-Isrc/codec", "-Isrc/win", "-Isrc/cli",
 };
 
 typedef struct {
@@ -225,6 +225,32 @@ static bool build(const Target *t, const char **test_exe_out) {
         if (!cmd_run(&cmd)) return false;
     }
     if (test_exe_out) *test_exe_out = test_exe;
+
+    /* rubraspice-cli (plan script-runner): Linux for now; the Windows build is P3. */
+    if (!t->windows) {
+        File_Paths cli_deps = { 0 }, cli_objs = { 0 };
+        headers_of("src/core", &cli_deps);
+        headers_of("src/codec", &cli_deps);
+        headers_of("src/cli", &cli_deps);
+        const char *cli_dirs[] = { "src/cli" };
+        if (!compile_dirs(t, cli_dirs, 1, temp_sprintf("%s/cli", t->out), cli_deps, &cli_objs)) {
+            return false;
+        }
+        const char *cli_exe = temp_sprintf("%s/rubraspice-cli", t->out);
+        File_Paths cli_link_deps = { 0 };
+        for (size_t i = 0; i < cli_objs.count; ++i) da_append(&cli_link_deps, cli_objs.items[i]);
+        da_append(&cli_link_deps, libcore);
+        da_append(&cli_link_deps, libproven);
+        if (nob_needs_rebuild(cli_exe, cli_link_deps.items, cli_link_deps.count) != 0) {
+            Cmd cmd = { 0 };
+            cmd_append(&cmd, t->cc, "-g");
+            if (t->sanitize) cmd_append(&cmd, "-fsanitize=address,undefined");
+            cmd_append(&cmd, "-o", cli_exe);
+            for (size_t i = 0; i < cli_objs.count; ++i) cmd_append(&cmd, cli_objs.items[i]);
+            cmd_append(&cmd, libcore, libproven, "-pthread", "-ldl", "-lm");
+            if (!cmd_run(&cmd)) return false;
+        }
+    }
 
     if (t->windows) {
         File_Paths slit_deps = { 0 }, slit_objs = { 0 };

@@ -1,11 +1,13 @@
 #!/bin/sh
-# Stage a standalone Windows x64 executable + manuals + SHA256SUMS into dist/.
+# Stage the standalone Windows x64 executable, the command-line runner as its own bare file
+# (D20: never inside an installer or archive), the manuals and SHA256SUMS into dist/.
 # Usage: sh scripts/dist.sh [version]
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 ver=${1:-$(tr -d ' \t\r\n' < "$root/VERSION")}
 exe_name="rubraspice-$ver-win-x64.exe"
+cli_linux_name="rubraspice-cli-$ver-linux-x86_64"
 dist="$root/dist"
 
 cd "$root"
@@ -23,6 +25,7 @@ if [ -f "$root/ops/scripts/usbdk-link.py" ]; then
   esac
 fi
 ./nob build -target windows
+./nob build -target linux
 
 [ -f "$root/build/windows/rubraspice.exe" ] || {
   echo "dist: missing build/windows/rubraspice.exe" >&2
@@ -30,11 +33,19 @@ fi
 }
 
 mkdir -p "$dist"
-rm -f "$dist"/rubraspice-*-win-x64.* "$dist"/rubraspice-manual-*.pdf "$dist/SHA256SUMS"
+rm -f "$dist"/rubraspice-*-win-x64.* "$dist"/rubraspice-cli-*-linux-x86_64 "$dist"/rubraspice-manual-*.pdf "$dist/SHA256SUMS"
 cp "$root/build/windows/rubraspice.exe" "$dist/$exe_name"
 if command -v x86_64-w64-mingw32-strip >/dev/null 2>&1; then
   x86_64-w64-mingw32-strip --strip-unneeded "$dist/$exe_name"
 fi
+
+[ -x "$root/build/linux/rubraspice-cli" ] || {
+  echo "dist: missing build/linux/rubraspice-cli" >&2
+  exit 1
+}
+cp "$root/build/linux/rubraspice-cli" "$dist/$cli_linux_name"
+strip --strip-unneeded "$dist/$cli_linux_name"
+chmod 0755 "$dist/$cli_linux_name"
 
 for lang in en ko; do
   pdf_src="$root/build/pages/download/rubraspice-manual-$ver-$lang.pdf"
@@ -45,7 +56,7 @@ done
 
 (
   cd "$dist"
-  files="$exe_name"
+  files="$exe_name $cli_linux_name"
   for lang in en ko; do
     pdf="rubraspice-manual-$ver-$lang.pdf"
     if [ -s "$pdf" ]; then

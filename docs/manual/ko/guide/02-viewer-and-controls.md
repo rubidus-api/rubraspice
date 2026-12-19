@@ -38,7 +38,7 @@
 
 ## 멀티모니터·오디오·공유 폴더·스마트카드·USB
 
-- **멀티모니터**: 최대 4개 게스트 디스플레이를 지원합니다(`win_viewer_sub.c`). 보조 디스플레이는 각각 Per-Monitor DPI v2 창으로 열리며 `MONITORS_CONFIG`로 전체 가상 화면 배치를 협상합니다.
+- **멀티모니터**: 최대 4개 게스트 디스플레이를 지원합니다(`win_viewer_sub.c`). 보조 디스플레이는 각각 Per-Monitor DPI v2 창으로 열리며 `MONITORS_CONFIG`로 전체 가상 화면 배치를 협상합니다. **Res.** → *Monitors*에서 게스트가 쓸 모니터 수를 정합니다(게스트 에이전트 필요, QXL 장치가 하나인 Windows 게스트는 1개). *Monitor windows*에서 *Each monitor in its own window*(기본: 모니터마다 창)와 *One window, switch monitors*(창 하나로 전환)를 고릅니다. 창 하나로 전환하면 세션 창이 *Show monitor*에서 고른 모니터를 보여 주고 제목에 표시합니다(`- Monitor 2`). 이 선택은 저장됩니다(`monitors_one_window`). 게스트 모니터가 여럿이면 Auto-Resize Guest는 해상도를 요청하지 않습니다. 모니터 하나짜리 요청이 나머지 모니터를 꺼 버리기 때문입니다.
 - **오디오 (`Playback` / `Record`)**: WASAPI 출력/녹음과 Windows Media Foundation `MSOpusDecoder`(RFC 7845 `OpusHead`) 또는 원시 PCM 폴백으로 오디오를 재생·전송합니다(**Global Settings**에서 활성화/해제 가능).
 - **공유 폴더 및 스마트카드**: 지정한 로컬 폴더(`shared_dir`)를 `spice-webdavd` HTTP/1.1로 공유(읽기 전용/읽기-쓰기)하고 Windows `winscard.dll`을 통해 로컬 PC/SC 스마트카드 리더기를 게스트로 전달합니다.
 - **USB 리디렉션 및 HiDPI 동기화**: **Global Settings**에서 Host <-> Guest **HiDPI Sync**(`logical`, `guest_native`, `client_only`)를 선택할 수 있습니다. **USB Devices...** 창은 `UsbDkHelper.dll`로 연결된 USB 장치를 나열하며, 미설치 시 **Get UsbDk...**(링크와 주소 복사 버튼이 있는 다운로드 안내)를 보여 줍니다.

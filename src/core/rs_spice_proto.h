@@ -246,6 +246,9 @@ enum {
     RS_SPICE_CLIP_RECTS = 1,
 };
 
+/* spice.proto flags8 stream_flags */
+enum { RS_SPICE_STREAM_FLAG_TOP_DOWN = (1u << 0) };
+
 enum {
     RS_SPICE_BRUSH_NONE = 0,
     RS_SPICE_BRUSH_SOLID = 1,

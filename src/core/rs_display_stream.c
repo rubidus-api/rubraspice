@@ -161,6 +161,21 @@ proven_err_t rs_handle_stream_data(
             st->cb_ctx, id, vs->codec_type, payload, w, h, frame_mem.value.ptr, px_bytes);
     }
 
+    if (proven_is_ok(err) && (vs->flags & RS_SPICE_STREAM_FLAG_TOP_DOWN) == 0u && h > 1u) {
+        /* Like spice-gtk: a stream without TOP_DOWN carries its rows bottom first */
+        size_t row = (size_t)w * 4u;
+        uint8_t *top = frame_mem.value.ptr;
+        uint8_t *bot = top + (size_t)(h - 1u) * row;
+        while (top < bot) {
+            for (size_t k = 0u; k < row; ++k) {
+                uint8_t t = top[k];
+                top[k] = bot[k];
+                bot[k] = t;
+            }
+            top += row;
+            bot -= row;
+        }
+    }
     if (proven_is_ok(err)) {
         uint32_t area_w = w;
         uint32_t area_h = h;

@@ -305,6 +305,8 @@ static proven_err_t rs_apply_setting_kv(
         s->toolbar_pinned = rs_parse_bool_view(val, s->toolbar_pinned);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("keep_aspect")) != 0) {
         s->keep_aspect = rs_parse_bool_view(val, s->keep_aspect);
+    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("monitors_one_window")) != 0) {
+        s->monitors_one_window = rs_parse_bool_view(val, s->monitors_one_window);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle")) != 0) {
         s->toolbar_handle = rs_parse_bool_view(val, s->toolbar_handle);
     } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle_edge")) != 0) {
@@ -535,6 +537,7 @@ proven_err_t rs_config_format(
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_pinned", norm.toolbar_pinned ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle", norm.toolbar_handle ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "keep_aspect", norm.keep_aspect ? "1" : "0")) ||
+        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "monitors_one_window", norm.monitors_one_window ? "1" : "0")) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_edge", rs_tb_edge_name(norm.toolbar_handle_edge))) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_pos", tbp_buf)) ||
         !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "scale_mode", rs_scale_mode_name(norm.scale_mode))) ||
@@ -581,7 +584,7 @@ static const char *const k_rs_setting_keys[] = {
     "capture_on_connect", "clipboard_mode", "file_xfer_enabled", "download_policy", "download_dir",
     "force_resolution", "forced_width", "forced_height", "hidpi_sync", "renderer", "audio_playback",
     "audio_record", "webdav_enabled", "webdav_readonly", "webdav_share_dir", "smartcard_enabled",
-    "log_auto_open_on_error", "log_verbose",
+    "log_auto_open_on_error", "log_verbose", "monitors_one_window",
 };
 
 static const char *const k_rs_profile_keys[] = { "host", "port", "tls", "ca_path", "wg_conf_sealed" };

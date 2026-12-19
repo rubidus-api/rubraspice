@@ -37,6 +37,8 @@ typedef struct {
     uint32_t        active_monitors;
     uint32_t        max_monitors;
     uint32_t        desired_monitors;
+    bool            one_window;        /* guest monitors: one window that switches, or one window each */
+    uint32_t        view_mon;          /* one window: the monitor it shows (0-based) */
     rs_res_action_t action;
 } rs_res_dlg_state_t;
 

@@ -55,20 +55,16 @@ proven_err_t rs_parse_clip(
     if (ctype != RS_SPICE_CLIP_RECTS) {
         return PROVEN_ERR_INVALID_FORMAT;
     }
+    /* spice.proto: `ClipRects rects @to_ptr` -- num_rects and the rects follow the type inline */
     if (msg.size - *io_pos < 4u) return PROVEN_ERR_INVALID_FORMAT;
-    uint32_t rects_off = rs_get_u32_le(msg.ptr + *io_pos);
-    *io_pos += 4u;
-    if (rects_off == 0u) return PROVEN_OK;
-    if ((size_t)rects_off > msg.size || msg.size - (size_t)rects_off < 4u) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
-    uint32_t num = rs_get_u32_le(msg.ptr + rects_off);
+    uint32_t num = rs_get_u32_le(msg.ptr + *io_pos);
+    size_t rects_pos = *io_pos + 4u;
     if (num > RS_DISPLAY_MAX_CLIP_RECTS) return PROVEN_ERR_OVERFLOW;
     size_t need = 0u;
-    if (PROVEN_CKD_MUL(&need, (size_t)num, 16u) ||
-        msg.size - ((size_t)rects_off + 4u) < need) {
+    if (PROVEN_CKD_MUL(&need, (size_t)num, 16u) || msg.size - rects_pos < need) {
         return PROVEN_ERR_INVALID_FORMAT;
     }
+    *io_pos = rects_pos + need;
 
     rs_spice_rect_t *dst_rects = out_clip->inline_rects;
     if (num > RS_DISPLAY_INLINE_CLIP_RECTS) {
@@ -85,7 +81,7 @@ proven_err_t rs_parse_clip(
     out_clip->has_clip = true;
     out_clip->count = num;
     for (uint32_t i = 0; i < num; ++i) {
-        dst_rects[i] = rs_read_rect(msg.ptr + rects_off + 4u + (size_t)i * 16u);
+        dst_rects[i] = rs_read_rect(msg.ptr + rects_pos + (size_t)i * 16u);
     }
     return PROVEN_OK;
 }

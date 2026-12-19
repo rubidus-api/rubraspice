@@ -306,7 +306,7 @@ void rs_sub_viewers_sync(rs_viewer_win_t *vw) {
         uint32_t mon_idx = k + 1u;
         rs_sub_viewer_t *sv = &vw->sub_views[k];
         rs_win_monitor_info_t mi = { 0 };
-        bool active = (mon_idx < mon_count) &&
+        bool active = !(vw->app != nullptr && vw->app->settings.monitors_one_window) && (mon_idx < mon_count) &&
                       rs_win_session_get_monitor_info(vw->sess, mon_idx, &mi) &&
                       mi.active && mi.width > 0u && mi.height > 0u;
         if (active) {

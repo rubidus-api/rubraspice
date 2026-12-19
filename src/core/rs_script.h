@@ -83,6 +83,19 @@ bool rs_script_ascii_key(uint8_t ch, uint32_t *scancode, bool *shift);
 
 const char *rs_script_cmd_name(rs_cmd_kind_t kind);
 
+/* The screen region a command names (x, y, w, h), or the whole screen when it names none. False
+ * when the screen is empty or the region does not lie wholly inside it. */
+bool rs_script_region(const rs_script_cmd_t *c, uint32_t screen_w, uint32_t screen_h,
+                      uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+
+/* A 64-bit FNV-1a of the region's blue, green and red bytes (the fourth byte of a pixel is ignored)
+ * of a 32-bit BGRX image `stride` bytes per row; the region must lie inside the image. */
+uint64_t rs_script_region_hash(const uint8_t *pixels, size_t stride,
+                               uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+
+/* True when the BGRX pixel is within `tolerance` of 0xRRGGBB on every channel. */
+bool rs_script_pixel_match(const uint8_t bgrx[4], uint32_t rgb, uint32_t tolerance);
+
 /* Appends `s` to `out` as a JSON string body (no quotes): ", \, controls escaped; bytes >= 0x80
  * copied (the text is UTF-8). */
 [[nodiscard]] proven_err_t rs_script_json_escape(proven_allocator_t alloc, proven_u8str_t *out, proven_u8str_view_t s);

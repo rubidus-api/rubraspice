@@ -17,6 +17,8 @@ enum {
     ID_RES_CHK_FULL      = 7006,
     ID_RES_CMB_HIDPI     = 7007,
     ID_RES_CMB_MONITORS  = 7008,
+    ID_RES_CMB_MONWIN    = 7009,
+    ID_RES_CMB_SHOWMON   = 7016,
     ID_RES_BTN_CAD       = 7010,
     ID_RES_BTN_INFO      = 7011,
     ID_RES_BTN_MESSAGES  = 7012,
@@ -39,6 +41,10 @@ typedef struct {
     HWND cmb_hidpi;
     HWND lbl_mon;
     HWND cmb_mon;
+    HWND lbl_monwin;
+    HWND cmb_monwin;
+    HWND lbl_show;
+    HWND cmb_show;
     HWND chk_force;
     HWND cmb_preset;
     HWND edt_w;
@@ -95,6 +101,13 @@ static void rs_res_sync_force_enabled(rs_res_dlg_ui_t *ui) {
     EnableWindow(ui->edt_h, en);
 }
 
+/* "Show" picks a monitor only in one-window mode with more than one monitor. */
+static void rs_res_sync_monwin_enabled(rs_res_dlg_ui_t *ui) {
+    bool one = SendMessageW(ui->cmb_monwin, CB_GETCURSEL, 0, 0) == 1;
+    LRESULT n = SendMessageW(ui->cmb_show, CB_GETCOUNT, 0, 0);
+    EnableWindow(ui->cmb_show, (one && n > 1) ? TRUE : FALSE);
+}
+
 static void rs_res_read_fields(rs_res_dlg_ui_t *ui) {
     rs_res_dlg_state_t *st = ui->state;
     LRESULT si = SendMessageW(ui->cmb_scale, CB_GETCURSEL, 0, 0);
@@ -124,6 +137,9 @@ static void rs_res_read_fields(rs_res_dlg_ui_t *ui) {
             st->desired_monitors = (uint32_t)mi + 1u;
         }
     }
+    st->one_window = SendMessageW(ui->cmb_monwin, CB_GETCURSEL, 0, 0) == 1;
+    LRESULT vi = SendMessageW(ui->cmb_show, CB_GETCURSEL, 0, 0);
+    st->view_mon = (vi > 0) ? (uint32_t)vi : 0u;
 }
 
 static void rs_res_apply_layout(rs_res_dlg_ui_t *ui, int dpi) {
@@ -139,20 +155,24 @@ static void rs_res_apply_layout(rs_res_dlg_ui_t *ui, int dpi) {
         { ui->cmb_hidpi, 150,  76, 294, 150 },
         { ui->lbl_mon,    16, 114, 130,  22 },
         { ui->cmb_mon,   150, 110, 294, 150 },
-        { ui->chk_force,  16, 148, 280,  24 },
-        { ui->cmb_preset, 36, 178, 160, 180 },
-        { ui->edt_w,     208, 178,  92,  26 },
-        { ui->lbl_x,     304, 181,  18,  22 },
-        { ui->edt_h,     326, 178,  92,  26 },
-        { ui->chk_full,   16, 216, 280,  24 },
-        { ui->btn_cad,    16, 252,  80,  30 },
-        { ui->btn_info,  103, 252,  80,  30 },
-        { ui->btn_msg,   190, 252,  80,  30 },
-        { ui->btn_set,   277, 252,  80,  30 },
-        { ui->btn_usb,   364, 252,  80,  30 },
-        { ui->btn_recv,   16, 300, 150,  32 },
-        { ui->btn_ok,    248, 300,  94,  32 },
-        { ui->btn_cancel,350, 300,  94,  32 },
+        { ui->lbl_monwin, 16, 148, 130,  22 },
+        { ui->cmb_monwin,150, 144, 294, 120 },
+        { ui->lbl_show,   16, 182, 130,  22 },
+        { ui->cmb_show,  150, 178, 294, 150 },
+        { ui->chk_force,  16, 216, 280,  24 },
+        { ui->cmb_preset, 36, 246, 160, 180 },
+        { ui->edt_w,     208, 246,  92,  26 },
+        { ui->lbl_x,     304, 249,  18,  22 },
+        { ui->edt_h,     326, 246,  92,  26 },
+        { ui->chk_full,   16, 284, 280,  24 },
+        { ui->btn_cad,    16, 320,  80,  30 },
+        { ui->btn_info,  103, 320,  80,  30 },
+        { ui->btn_msg,   190, 320,  80,  30 },
+        { ui->btn_set,   277, 320,  80,  30 },
+        { ui->btn_usb,   364, 320,  80,  30 },
+        { ui->btn_recv,   16, 368, 150,  32 },
+        { ui->btn_ok,    248, 368,  94,  32 },
+        { ui->btn_cancel,350, 368,  94,  32 },
     };
     for (size_t i = 0u; i < sizeof(items) / sizeof(items[0]); ++i) {
         if (items[i].h != nullptr) {
@@ -182,6 +202,10 @@ static LRESULT CALLBACK rs_res_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     }
     case WM_COMMAND:
         if (ui == nullptr) break;
+        if (LOWORD(wp) == ID_RES_CMB_MONWIN && HIWORD(wp) == CBN_SELCHANGE) {
+            rs_res_sync_monwin_enabled(ui);
+            return 0;
+        }
         if (LOWORD(wp) == ID_RES_CHK_FORCE) {
             rs_res_sync_force_enabled(ui);
             return 0;
@@ -320,7 +344,7 @@ bool rs_win_res_dialog(
     int odpi = rs_win_get_dpi(owner != nullptr ? owner : GetDesktopWindow());
     int w = 0, h = 0;
     rs_win_adjust_window_size(
-        rs_win_scale_px(460, odpi), rs_win_scale_px(350, odpi),
+        rs_win_scale_px(460, odpi), rs_win_scale_px(418, odpi),
         k_style, k_ex_style, odpi, &w, &h);
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     RECT or = { 0 };
@@ -341,7 +365,7 @@ bool rs_win_res_dialog(
     int dpi = rs_win_get_dpi(dlg);
     if (dpi != odpi) {
         rs_win_adjust_window_size(
-            rs_win_scale_px(460, dpi), rs_win_scale_px(350, dpi),
+            rs_win_scale_px(460, dpi), rs_win_scale_px(418, dpi),
             k_style, k_ex_style, dpi, &w, &h);
         if (owner != nullptr && GetWindowRect(owner, &or)) {
             x = or.left + ((or.right - or.left) - w) / 2;
@@ -405,6 +429,29 @@ bool rs_win_res_dialog(
     }
     SendMessageW(ui.cmb_mon, CB_SETCURSEL, (WPARAM)(act_mons - 1u), 0);
     if (max_mons <= 1u) EnableWindow(ui.cmb_mon, FALSE);
+
+    ui.lbl_monwin = CreateWindowExW(0, L"STATIC", L"Monitor windows:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    ui.cmb_monwin = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CMB_MONWIN, hinst, nullptr);
+    SendMessageW(ui.cmb_monwin, CB_ADDSTRING, 0, (LPARAM)L"Each monitor in its own window");
+    SendMessageW(ui.cmb_monwin, CB_ADDSTRING, 0, (LPARAM)L"One window, switch monitors");
+    SendMessageW(ui.cmb_monwin, CB_SETCURSEL, inout_state->one_window ? 1 : 0, 0);
+    ui.lbl_show = CreateWindowExW(0, L"STATIC", L"Show monitor:", WS_CHILD | WS_VISIBLE,
+        0, 0, 0, 0, dlg, nullptr, hinst, nullptr);
+    ui.cmb_show = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        0, 0, 0, 0, dlg, (HMENU)(INT_PTR)ID_RES_CMB_SHOWMON, hinst, nullptr);
+    for (uint32_t mi = 1u; mi <= act_mons; ++mi) {
+        wchar_t slbl[32];
+        _snwprintf(slbl, 32u, L"Monitor %u", (unsigned)mi);
+        slbl[31] = L'\0';
+        SendMessageW(ui.cmb_show, CB_ADDSTRING, 0, (LPARAM)slbl);
+    }
+    uint32_t vm = (inout_state->view_mon < act_mons) ? inout_state->view_mon : 0u;
+    SendMessageW(ui.cmb_show, CB_SETCURSEL, (WPARAM)vm, 0);
+    rs_res_sync_monwin_enabled(&ui);
 
     ui.chk_force = CreateWindowExW(0, L"BUTTON", L"Force guest resolution (vdagent):",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,

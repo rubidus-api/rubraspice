@@ -6,6 +6,20 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-19
+
+### Added
+
+- `rubraspice-cli` for Linux x86-64, a separate download (`rubraspice-cli-0.2.12-linux-x86_64`): runs a script of commands against one SPICE server with no window: connect, keys, text, mouse, waits on the screen (`wait-display`, `wait-change`, `wait-still`, `wait-pixel`), region screenshots as PNG, guest resolution. Prints one JSON line per command. Reads commands one at a time with `--stdin`. The password comes from `--password-env NAME` or the terminal, never from an argument. Manual chapter 6. It is its own bare executable, never inside an installer or archive (D20); the Windows build comes later.
+- Linux: JPEG images and video streams (MJPEG, H.264, VP8, VP9, HEVC) are decoded with the system's FFmpeg 7, opened at run time (D19). Nothing of FFmpeg is linked or shipped. The decoded pixels equal the `ffmpeg` binary's own decode.
+- **Res.** → *Monitor windows*: guest monitors can be shown each in its own window (as before) or in one window that switches between them (*Show monitor*). The choice is saved as `monitors_one_window`.
+
+### Fixed
+
+- Drawings and video limited to part of the screen (a clip) were read wrong: SPICE sends the clip rectangles inline, but they were read as an offset. These drawings were dropped or drawn from shifted data (odd, flipped-looking account icons on the Windows sign-in screen), and every video clip update failed (`DISPLAY_STREAM_CLIP ... the value does not fit` in the log).
+- Video streams the server marks as bottom-up are now turned the right way up, as spice-gtk does. Before, parts of a playing video could show upside down.
+- With several guest monitors, Auto-Resize Guest no longer sends a one-monitor resolution request that would switch the other guest monitors off.
+
 ## [0.2.11] - 2026-12-19
 
 ### Changed

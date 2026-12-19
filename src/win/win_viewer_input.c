@@ -226,7 +226,7 @@ void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
     }
 
     uint32_t gw = 0u, gh = 0u;
-    if (!rs_win_session_get_surface_size(vw->sess, &gw, &gh)) return;
+    if (!rs_viewer_guest_size(vw, &gw, &gh)) return;
 
     if (rs_win_session_is_abs_mouse(vw->sess)) {
         RECT cr;
@@ -238,7 +238,7 @@ void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
                 .kind = RS_INP_CMD_MOUSE_POS,
                 .u1 = gx,
                 .u2 = gy,
-                .u8 = 0u,
+                .u8 = rs_viewer_shown_display_id(vw),
             };
             rs_win_session_enqueue_input(vw->sess, &cmd);
         }

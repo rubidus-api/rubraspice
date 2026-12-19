@@ -108,11 +108,10 @@ static int test_c01_copy_bits_overflow_and_clip(void) {
     rs_put_u32_le(cb_clip + 0, 0u);
     sec_put_rect(cb_clip + 4, 4, 4, 6, 6);
     cb_clip[20] = RS_SPICE_CLIP_RECTS;
-    rs_put_u32_le(cb_clip + 21, 33u); /* SpiceClip.rects_off */
-    rs_put_i32_le(cb_clip + 25, 0);   /* src_x */
-    rs_put_i32_le(cb_clip + 29, 0);   /* src_y */
-    rs_put_u32_le(cb_clip + 33, 1u);  /* num_rects */
-    sec_put_rect(cb_clip + 37, 4, 4, 5, 5); /* Only (4,4) inside clip */
+    rs_put_u32_le(cb_clip + 21, 1u);  /* num_rects, rects inline */
+    sec_put_rect(cb_clip + 25, 4, 4, 5, 5); /* Only (4,4) inside clip */
+    rs_put_i32_le(cb_clip + 41, 0);   /* src_x */
+    rs_put_i32_le(cb_clip + 45, 0);   /* src_y */
     SEC_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_COPY_BITS,
         (proven_mem_view_t){ .ptr = cb_clip, .size = sizeof(cb_clip) }) == PROVEN_OK);
@@ -1200,7 +1199,7 @@ static int test_toolbar_handle_settings(void) {
     rs_global_settings_t gs;
     rs_settings_defaults(&gs);
     SEC_ASSERT(gs.toolbar_handle && gs.toolbar_handle_edge == RS_TB_EDGE_TOP && gs.toolbar_handle_pos == 500u);
-    SEC_ASSERT(!gs.keep_aspect);
+    SEC_ASSERT(!gs.keep_aspect && !gs.monitors_one_window);
     proven_allocator_t a = proven_heap_allocator();
     static const char *const edges[] = { "top", "right", "bottom", "left" };
     for (int e = 0; e < (int)RS_TB_EDGE_COUNT; ++e) {
@@ -1211,6 +1210,7 @@ static int test_toolbar_handle_settings(void) {
         gs.toolbar_handle_edge = (rs_tb_edge_t)e;
         gs.toolbar_handle_pos = (uint32_t)(e * 333);
         gs.keep_aspect = (e % 2) == 1;   /* Fit menu, Keep Aspect Ratio */
+        gs.monitors_one_window = e >= 2;  /* Res., Monitor windows */
         proven_u8str_t text = { 0 };
         SEC_ASSERT(rs_config_format(&pl, &gs, a, &text) == PROVEN_OK);
         char want[64];
@@ -1220,7 +1220,8 @@ static int test_toolbar_handle_settings(void) {
         rs_settings_defaults(&back);
         SEC_ASSERT(rs_config_parse(&pl, &back, proven_u8str_as_view(&text)) == PROVEN_OK);
         SEC_ASSERT(back.toolbar_handle == gs.toolbar_handle && back.toolbar_handle_edge == gs.toolbar_handle_edge &&
-                   back.toolbar_handle_pos == gs.toolbar_handle_pos && back.keep_aspect == gs.keep_aspect);
+                   back.toolbar_handle_pos == gs.toolbar_handle_pos && back.keep_aspect == gs.keep_aspect &&
+                   back.monitors_one_window == gs.monitors_one_window);
         proven_u8str_destroy(a, &text);
     }
     static const char ini_bad[] = "[settings]\ntoolbar_handle=off\ntoolbar_handle_edge=middle\ntoolbar_handle_pos=4000\n";

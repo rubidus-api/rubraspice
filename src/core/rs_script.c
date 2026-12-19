@@ -536,3 +536,44 @@ proven_err_t rs_script_json_escape(proven_allocator_t alloc, proven_u8str_t *out
     }
     return err;
 }
+
+/* ---- screen checks ---- */
+
+bool rs_script_region(const rs_script_cmd_t *c, uint32_t screen_w, uint32_t screen_h,
+                      uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
+    if (c == nullptr || x == nullptr || y == nullptr || w == nullptr || h == nullptr) return false;
+    if (screen_w == 0u || screen_h == 0u) return false;
+    if (!c->has_rect) {
+        *x = 0u; *y = 0u; *w = screen_w; *h = screen_h;
+        return true;
+    }
+    if (c->x < 0 || c->y < 0 || c->w <= 0 || c->h <= 0) return false;
+    uint64_t rx = (uint64_t)c->x, ry = (uint64_t)c->y, rw = (uint64_t)c->w, rh = (uint64_t)c->h;
+    if (rx + rw > screen_w || ry + rh > screen_h) return false;
+    *x = (uint32_t)rx; *y = (uint32_t)ry; *w = (uint32_t)rw; *h = (uint32_t)rh;
+    return true;
+}
+
+uint64_t rs_script_region_hash(const uint8_t *pixels, size_t stride,
+                               uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint64_t hv = 0xcbf29ce484222325ull;
+    if (pixels == nullptr) return hv;
+    for (uint32_t row = 0u; row < h; ++row) {
+        const uint8_t *p = pixels + (size_t)(y + row) * stride + (size_t)x * 4u;
+        for (uint32_t col = 0u; col < w; ++col, p += 4) {
+            hv = (hv ^ p[0]) * 0x100000001b3ull;
+            hv = (hv ^ p[1]) * 0x100000001b3ull;
+            hv = (hv ^ p[2]) * 0x100000001b3ull;
+        }
+    }
+    return hv;
+}
+
+static uint32_t rs_absdiff(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
+
+bool rs_script_pixel_match(const uint8_t bgrx[4], uint32_t rgb, uint32_t tolerance) {
+    if (bgrx == nullptr) return false;
+    return rs_absdiff(bgrx[2], (rgb >> 16) & 0xffu) <= tolerance &&
+           rs_absdiff(bgrx[1], (rgb >> 8) & 0xffu) <= tolerance &&
+           rs_absdiff(bgrx[0], rgb & 0xffu) <= tolerance;
+}

@@ -134,24 +134,22 @@ static int test_draw_copy_bitmap_cache_and_clip(void) {
 
     /*
      * Build DRAW_COPY with Clip RECTS ([1,1,3,3)) + bottom-up 24-bit 2x2 BITMAP + CACHE_ME.
-     * Header before src_bitmap: 20 + (1 + 4 clip_off) + 4(src_bmp) + 16(src_area) + 2(rop) + 1 + 13 = 61.
+     * The clip rects sit inline after the clip type (spice.proto `ClipRects rects @to_ptr`).
+     * Header: 20 + (1 + 4 num + 16 rect) + 4(src_bmp) + 16(src_area) + 2(rop) + 1 + 13 = 77.
      */
     uint8_t msg[256];
     memset(msg, 0, sizeof(msg));
     rs_put_u32_le(msg + 0, 0u);
     put_rect(msg + 4, 0, 0, 2, 2);
     msg[20] = RS_SPICE_CLIP_RECTS;
-    uint32_t clip_off = 61u;
-    uint32_t img_off = 61u + 20u; /* 1 rect = 4 + 16 = 20 bytes */
-    uint32_t pix_off = img_off + 18u + 14u + 4u; /* img_desc(18)+bmp(14)+pal_off(4); pixels inline */
-    rs_put_u32_le(msg + 21, clip_off);
-    rs_put_u32_le(msg + 25, img_off);
-    put_rect(msg + 29, 0, 0, 2, 2);
-    rs_put_u16_le(msg + 45, RS_SPICE_ROPD_OP_PUT);
-
     /* ClipRects: 1 rect [1,1,2,2) */
-    rs_put_u32_le(msg + clip_off, 1u);
-    put_rect(msg + clip_off + 4u, 1, 1, 2, 2);
+    rs_put_u32_le(msg + 21, 1u);
+    put_rect(msg + 25, 1, 1, 2, 2);
+    uint32_t img_off = 77u;
+    uint32_t pix_off = img_off + 18u + 14u + 4u; /* img_desc(18)+bmp(14)+pal_off(4); pixels inline */
+    rs_put_u32_le(msg + 41, img_off);
+    put_rect(msg + 45, 0, 0, 2, 2);
+    rs_put_u16_le(msg + 61, RS_SPICE_ROPD_OP_PUT);
 
     /* SpiceImageDescriptor: id=42, BITMAP, CACHE_ME, 2x2 */
     rs_put_u64_le(msg + img_off + 0, 42u);
@@ -590,13 +588,12 @@ static int test_stream_v2_create_clip_and_crop(void) {
         (proven_mem_view_t){ .ptr = stc, .size = sizeof(stc) }) == PROVEN_OK);
 
     /* STREAM_CLIP: restrict id=7 to clip rect [1,1,3,3) */
-    uint8_t sclip[29];
+    uint8_t sclip[25];
     memset(sclip, 0, sizeof(sclip));
     rs_put_u32_le(sclip + 0, 7u);
     sclip[4] = RS_SPICE_CLIP_RECTS;
-    rs_put_u32_le(sclip + 5, 9u);
-    rs_put_u32_le(sclip + 9, 1u);
-    put_rect(sclip + 13, 1, 1, 3, 3);
+    rs_put_u32_le(sclip + 5, 1u); /* rects inline, as a real server sends them */
+    put_rect(sclip + 9, 1, 1, 3, 3);
     P2_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_STREAM_CLIP,
         (proven_mem_view_t){ .ptr = sclip, .size = sizeof(sclip) }) == PROVEN_OK);
@@ -632,6 +629,62 @@ static int test_stream_v2_create_clip_and_crop(void) {
     P2_ASSERT(rs_get_u32_le(prim->pixels + 0u) == 0u);
     uint32_t c22 = rs_get_u32_le(prim->pixels + (2u * 4u + 2u) * 4u);
     P2_ASSERT((c22 & 0xffu) == 2u && ((c22 >> 8) & 0xffu) == 2u && ((c22 >> 16) & 0xffu) == 0x55u);
+
+    rs_display_destroy(&st);
+    return 0;
+}
+
+/* A stream without TOP_DOWN is flipped (spice-gtk does the same); the create's clip rects are inline */
+static int test_stream_bottom_up_and_inline_clip(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+    rs_display_state_t st;
+    rs_display_init(&st, alloc, 1024u * 1024u);
+    st.decode_video_fn = p2_mock_video_gradient;
+
+    uint8_t sc[20];
+    rs_put_u32_le(sc + 0, 0u);
+    rs_put_u32_le(sc + 4, 4u);
+    rs_put_u32_le(sc + 8, 4u);
+    rs_put_u32_le(sc + 12, RS_SPICE_SURFACE_FMT_32_xRGB);
+    rs_put_u32_le(sc + 16, RS_SPICE_SURFACE_FLAG_PRIMARY);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+        (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) }) == PROVEN_OK);
+
+    /* STREAM_CREATE 4x4, flags = 0 (bottom-up), clip RECTS {1 rect: rows 0-2} inline */
+    uint8_t stc[71];
+    memset(stc, 0, sizeof(stc));
+    rs_put_u32_le(stc + 4, 9u);
+    stc[8] = 0u;
+    stc[9] = RS_SPICE_VIDEO_CODEC_H264;
+    rs_put_u32_le(stc + 18, 4u);
+    rs_put_u32_le(stc + 22, 4u);
+    rs_put_u32_le(stc + 26, 4u);
+    rs_put_u32_le(stc + 30, 4u);
+    put_rect(stc + 34, 0, 0, 4, 4);
+    stc[50] = RS_SPICE_CLIP_RECTS;
+    rs_put_u32_le(stc + 51, 1u);
+    put_rect(stc + 55, 0, 0, 3, 4);
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
+        (proven_mem_view_t){ .ptr = stc, .size = sizeof(stc) }) == PROVEN_OK);
+
+    uint8_t sdata[13] = { 0 };
+    rs_put_u32_le(sdata + 0, 9u);
+    rs_put_u32_le(sdata + 8, 1u);
+    sdata[12] = 0x01u;
+    P2_ASSERT(rs_display_handle_msg(
+        &st, RS_SPICE_MSG_DISPLAY_STREAM_DATA,
+        (proven_mem_view_t){ .ptr = sdata, .size = sizeof(sdata) }) == PROVEN_OK);
+    P2_ASSERT(st.stats.stream_frames == 1u);
+
+    const rs_surface_t *prim = rs_display_primary(&st);
+    P2_ASSERT(prim != nullptr);
+    /* Decoder row 3 (G=4) lands on screen row 0, decoder row 1 (G=2) on screen row 2 */
+    P2_ASSERT(((rs_get_u32_le(prim->pixels + 0u) >> 8) & 0xffu) == 4u);
+    P2_ASSERT(((rs_get_u32_le(prim->pixels + (2u * 4u) * 4u) >> 8) & 0xffu) == 2u);
+    /* Row 3 is outside the clip */
+    P2_ASSERT(rs_get_u32_le(prim->pixels + (3u * 4u) * 4u) == 0u);
 
     rs_display_destroy(&st);
     return 0;
@@ -1428,12 +1481,11 @@ static int test_display_batch1b_draw_qmask_cache_and_limits(void) {
     rs_put_u32_le(cb2_msg + 0, 0u);
     put_rect(cb2_msg + 4, 1, 0, 3, 2);
     cb2_msg[20] = RS_SPICE_CLIP_RECTS;
-    rs_put_u32_le(cb2_msg + 21, 33u);
-    rs_put_i32_le(cb2_msg + 25, 0); /* src_x = 0 */
-    rs_put_i32_le(cb2_msg + 29, 0); /* src_y = 0 (dy = +1) */
-    rs_put_u32_le(cb2_msg + 33, 2u);
-    put_rect(cb2_msg + 37, 1, 0, 2, 2); /* clip 0 overwrites row 1 with row 0 */
-    put_rect(cb2_msg + 53, 2, 0, 3, 2); /* clip 1 copies row 1 -> MUST see old row 1 (0x00112233), not 0xaabbcc! */
+    rs_put_u32_le(cb2_msg + 21, 2u);
+    put_rect(cb2_msg + 25, 1, 0, 2, 2); /* clip 0 overwrites row 1 with row 0 */
+    put_rect(cb2_msg + 41, 2, 0, 3, 2); /* clip 1 copies row 1 -> MUST see old row 1 (0x00112233), not 0xaabbcc! */
+    rs_put_i32_le(cb2_msg + 57, 0); /* src_x = 0 */
+    rs_put_i32_le(cb2_msg + 61, 0); /* src_y = 0 (dy = +1) */
     P2_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_COPY_BITS,
         (proven_mem_view_t){ .ptr = cb2_msg, .size = sizeof(cb2_msg) }) == PROVEN_OK);
@@ -1551,9 +1603,8 @@ static int test_display_batch1b_draw_qmask_cache_and_limits(void) {
     rs_put_u32_le(cb + 0, 0u);
     put_rect(cb + 4, 0, 0, 1, 1);
     cb[20] = RS_SPICE_CLIP_RECTS;
-    rs_put_u32_le(cb + 21, 33u);
-    rs_put_u32_le(cb + 33, 300u);
-    put_rect(cb + 37, 0, 0, 1, 1);
+    rs_put_u32_le(cb + 21, 300u);
+    put_rect(cb + 25, 0, 0, 1, 1);
     P2_ASSERT(rs_display_handle_msg(
         &st, RS_SPICE_MSG_DISPLAY_COPY_BITS,
         (proven_mem_view_t){ .ptr = cb, .size = big_clip_sz }) == PROVEN_OK);
@@ -1592,6 +1643,7 @@ int test_p2_run_all(void) {
     if (test_lz_lz4_and_quic_bounds() != 0) return 1;
     if (test_display_mode_msg_list_transparent_and_lz_rgba() != 0) return 1;
     if (test_stream_v2_create_clip_and_crop() != 0) return 1;
+    if (test_stream_bottom_up_and_inline_clip() != 0) return 1;
     if (test_codec_v2_lz_glz_lz4_and_alpha() != 0) return 1;
     if (test_quic_v2_roundtrip_all_formats() != 0) return 1;
     if (test_display_batch1b_draw_qmask_cache_and_limits() != 0) return 1;

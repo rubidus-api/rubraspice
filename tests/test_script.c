@@ -345,12 +345,62 @@ static int test_script_fuzz(void) {
     return 0;
 }
 
+/* The screen checks behind shot, wait-change, wait-still and wait-pixel. */
+static int test_script_screen(void) {
+    enum { W = 8, H = 6 };
+    static uint8_t px[H][W * 4];
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            px[y][x * 4 + 0] = (uint8_t)(x * 10);        /* B */
+            px[y][x * 4 + 1] = (uint8_t)(y * 20);        /* G */
+            px[y][x * 4 + 2] = (uint8_t)(100 + x + y);   /* R */
+            px[y][x * 4 + 3] = 0xffu;
+        }
+    }
+    uint32_t x = 9u, y = 9u, w = 9u, h = 9u;
+    SCR_ASSERT(scr_ok("wait-change", RS_CMD_WAIT_CHANGE));
+    SCR_ASSERT(rs_script_region(&g_cmd, W, H, &x, &y, &w, &h) && x == 0u && y == 0u && w == W && h == H);
+    SCR_ASSERT(!rs_script_region(&g_cmd, 0u, H, &x, &y, &w, &h));
+    SCR_ASSERT(scr_ok("shot a.png 2 1 6 5", RS_CMD_SHOT));
+    SCR_ASSERT(rs_script_region(&g_cmd, W, H, &x, &y, &w, &h) && x == 2u && y == 1u && w == 6u && h == 5u);
+    SCR_ASSERT(scr_ok("shot a.png 2 1 7 5", RS_CMD_SHOT));     /* one column past the right edge */
+    SCR_ASSERT(!rs_script_region(&g_cmd, W, H, &x, &y, &w, &h));
+    SCR_ASSERT(scr_ok("shot a.png 0 2 8 5", RS_CMD_SHOT));     /* one row past the bottom */
+    SCR_ASSERT(!rs_script_region(&g_cmd, W, H, &x, &y, &w, &h));
+    SCR_ASSERT(scr_ok("wait-still 5 5 9999 9999 1s", RS_CMD_WAIT_STILL));
+    SCR_ASSERT(!rs_script_region(&g_cmd, W, H, &x, &y, &w, &h));
+
+    uint64_t whole = rs_script_region_hash(&px[0][0], W * 4u, 0u, 0u, W, H);
+    uint64_t part = rs_script_region_hash(&px[0][0], W * 4u, 2u, 1u, 3u, 2u);
+    px[0][3] = 0x00u;                                           /* the fourth byte does not count */
+    SCR_ASSERT(rs_script_region_hash(&px[0][0], W * 4u, 0u, 0u, W, H) == whole);
+    px[4][7 * 4 + 1] ^= 1u;                                     /* one bit outside the part */
+    uint64_t whole2 = rs_script_region_hash(&px[0][0], W * 4u, 0u, 0u, W, H);
+    SCR_ASSERT(whole2 != whole);
+    SCR_ASSERT(rs_script_region_hash(&px[0][0], W * 4u, 2u, 1u, 3u, 2u) == part);
+    px[2][4 * 4 + 2] ^= 0x80u;                                  /* one bit inside the part */
+    SCR_ASSERT(rs_script_region_hash(&px[0][0], W * 4u, 2u, 1u, 3u, 2u) != part);
+    px[2][4 * 4 + 2] ^= 0x80u;
+    px[4][7 * 4 + 1] ^= 1u;
+    SCR_ASSERT(rs_script_region_hash(&px[0][0], W * 4u, 0u, 0u, W, H) == whole);
+
+    const uint8_t pix[4] = { 0x30, 0x20, 0x10, 0x00 };        /* rgb #102030 */
+    SCR_ASSERT(rs_script_pixel_match(pix, 0x102030u, 0u));
+    SCR_ASSERT(!rs_script_pixel_match(pix, 0x302010u, 0u));    /* channel order */
+    SCR_ASSERT(!rs_script_pixel_match(pix, 0x102031u, 0u));
+    SCR_ASSERT(rs_script_pixel_match(pix, 0x102031u, 1u));
+    SCR_ASSERT(rs_script_pixel_match(pix, 0x0d1d2du, 3u) && !rs_script_pixel_match(pix, 0x0c1d2du, 3u));
+    SCR_ASSERT(rs_script_pixel_match(pix, 0xffffffu, 255u));
+    return 0;
+}
+
 int test_script_run_all(void) {
     if (test_script_parse() != 0) return 1;
     if (test_script_keys() != 0) return 1;
     if (test_script_json() != 0) return 1;
     if (test_png() != 0) return 1;
     if (test_script_fuzz() != 0) return 1;
-    printf("rubraspice test_script: script parser, key names, JSON, PNG writer and 20000-line fuzz passed\n");
+    if (test_script_screen() != 0) return 1;
+    printf("rubraspice test_script: script parser, key names, JSON, PNG writer, 20000-line fuzz and screen checks passed\n");
     return 0;
 }

@@ -2,6 +2,8 @@
 
 인증이 완료되면 접속 목록 창이 숨겨지고 Per-Monitor v2 DPI를 인식하는 뷰어 창이 열려 Direct3D 11 / DXGI(WARP 및 Win32 GDI `StretchDIBits` 자동 폴백 지원, **Global Settings**에서 `renderer=auto|d3d11|gdi` 선택 가능)로 게스트 화면을 출력합니다.
 
+![상단 SlitGUI 툴바 아래에 원격 데스크톱 화면을 렌더링한 RubraSpice 뷰어 창](../../../../screenshots/viewer-toolbar.png)
+
 ## 상단 툴바
 
 뷰어 창 상단에는 `slit_gui_lib` 기반 컴팩트 7개 컨트롤 툴바(**Pin**, **Fit**, **F**/**W**, **Size**, **Res.**, **M**, **✕**)가 배치됩니다. 덜 쓰는 명령은 **M** 메뉴에 있습니다(아래 표의 *M →* 줄). 창이 좁아 여러 줄로 감기면 마우스 휠로 1줄씩 스크롤합니다:

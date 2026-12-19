@@ -2,6 +2,8 @@
 
 Once authenticated, RubraSpice hides the Connections panel and opens a Per-Monitor v2 DPI-aware viewer window presenting the guest display through Direct3D 11 / DXGI (with automatic WARP and Win32 GDI `StretchDIBits` fallback, selectable via `renderer=auto|d3d11|gdi` in **Global Settings**).
 
+![RubraSpice viewer rendering a remote workstation desktop beneath the compact SlitGUI top toolbar](../../../../screenshots/viewer-toolbar.png)
+
 ## Top Toolbar
 
 A compact 7-control `slit_gui_lib` child toolbar sits at the top edge of the viewer window (**Pin**, **Fit**, **F**/**W**, **Size**, **Res.**, **M**, **✕**; row-by-row wheel scrolling when wrapped in narrow windows). Less used commands are in the **M** menu (rows marked *M →* below):

@@ -6,6 +6,12 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-19
+
+### Changed
+
+- New screenshots in the README, the manual (web and PDF) and the homepage: the current Connections window with **Duplicate**, the sign-in dialog, and a live session window. The viewer screenshot of 0.2.10 was taken down because the test Windows was not activated yet. The program is the same as 0.2.10.
+
 ## [0.2.10] - 2026-12-19
 
 ### Added

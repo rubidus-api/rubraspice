@@ -26,6 +26,14 @@ void rs_win_d3d11_destroy(rs_win_d3d11_t *d3d);
 
 const char *rs_win_d3d11_backend_name(const rs_win_d3d11_t *d3d);
 
+/* The device was lost (display sleep, driver reset or update, GPU hang): destroy it and create a
+ * new one; the picture is uploaded whole on every present, so nothing else is needed. */
+bool rs_win_d3d11_lost(const rs_win_d3d11_t *d3d);
+/* The last present succeeded but was not shown (monitor off, session locked, window covered). */
+bool rs_win_d3d11_occluded(const rs_win_d3d11_t *d3d);
+/* For an occluded swap chain: true once a present would be shown again (DXGI_PRESENT_TEST). */
+bool rs_win_d3d11_shown_again(rs_win_d3d11_t *d3d);
+
 bool rs_win_d3d11_present_bgra(
     rs_win_d3d11_t *d3d,
     const uint8_t *pixels,
@@ -39,6 +47,8 @@ bool rs_win_d3d11_present_bgra(
     bool crisp_nearest);
 
 rs_win_d3d11_nv12_conv_t *rs_win_d3d11_nv12_create(proven_allocator_t alloc);
+/* The converter's device was lost: destroy it and create a new one. */
+bool rs_win_d3d11_nv12_lost(const rs_win_d3d11_nv12_conv_t *conv);
 void rs_win_d3d11_nv12_destroy(rs_win_d3d11_nv12_conv_t *conv);
 
 bool rs_win_d3d11_nv12_to_bgra(

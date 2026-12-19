@@ -10,14 +10,15 @@
 #include <stdio.h>
 #include <string.h>
 
-void rs_sess_post_ui(rs_win_session_t *s, UINT msg, WPARAM wp, LPARAM lp) {
-    if (s == nullptr || InterlockedCompareExchange(&s->stop_req, 0, 0) != 0) return;
+bool rs_sess_post_ui(rs_win_session_t *s, UINT msg, WPARAM wp, LPARAM lp) {
+    if (s == nullptr || InterlockedCompareExchange(&s->stop_req, 0, 0) != 0) return false;
     EnterCriticalSection(&s->state_lock);
     HWND hwnd = s->notify_hwnd;
     LeaveCriticalSection(&s->state_lock);
     if (hwnd != nullptr && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        (void)PostMessageW(hwnd, msg, wp, lp);
+        return PostMessageW(hwnd, msg, wp, lp) != FALSE;
     }
+    return false;
 }
 
 void rs_sess_set_status(
@@ -1418,6 +1419,47 @@ void rs_win_session_ack_frame(rs_win_session_t *s, uint32_t channel_id) {
             InterlockedExchange(&s->extra_disp[k].frame_pending, 0);
         }
     }
+}
+
+rs_head_state_t rs_win_session_head_state(rs_win_session_t *s, uint32_t mon_idx) {
+    if (s == nullptr) return RS_HEAD_NO_SURFACE;
+    EnterCriticalSection(&s->display_lock);
+    rs_head_state_t st = RS_HEAD_SHOWN;          /* monitors on their own channels: drawn as they are */
+    if (s->extra_disp_count == 0u) st = rs_display_head_state(&s->disp, mon_idx);
+    LeaveCriticalSection(&s->display_lock);
+    return st;
+}
+
+bool rs_win_session_primary_blank(rs_win_session_t *s) {
+    if (s == nullptr) return false;
+    EnterCriticalSection(&s->display_lock);
+    bool blank = s->extra_disp_count == 0u && rs_display_primary_blank(&s->disp);
+    LeaveCriticalSection(&s->display_lock);
+    return blank;
+}
+
+uint32_t rs_win_session_primary_keeps(rs_win_session_t *s) {
+    if (s == nullptr) return 0u;
+    EnterCriticalSection(&s->display_lock);
+    uint32_t n = s->disp.primary_keeps;
+    LeaveCriticalSection(&s->display_lock);
+    return n;
+}
+
+bool rs_win_session_redraw_size(rs_win_session_t *s, uint32_t *out_w, uint32_t *out_h) {
+    if (s == nullptr || out_w == nullptr || out_h == nullptr) return false;
+    uint32_t w = 0u, h = 0u;
+    EnterCriticalSection(&s->display_lock);
+    const rs_surface_t *prim = rs_display_primary(&s->disp);
+    if (s->extra_disp_count == 0u && s->disp.head_count <= 1u && prim != nullptr) {
+        w = prim->width;
+        h = prim->height;
+    }
+    LeaveCriticalSection(&s->display_lock);
+    if (w < RS_FORCED_W_MIN || h < RS_FORCED_H_MIN || w > RS_FORCED_W_MAX || h > RS_FORCED_H_MAX) return false;
+    *out_w = w;
+    *out_h = h;
+    return true;
 }
 
 bool rs_win_session_has_frame(rs_win_session_t *s) {

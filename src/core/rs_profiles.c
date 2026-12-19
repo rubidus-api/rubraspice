@@ -94,6 +94,36 @@ const rs_profile_t *rs_profile_list_find(const rs_profile_list_t *list, proven_u
     return nullptr;
 }
 
+bool rs_profile_copy_name(const rs_profile_list_t *list, const char *src,
+                          bool (*taken)(void *ctx, proven_u8str_view_t name), void *ctx,
+                          char out[RS_PROFILE_NAME_CAP]) {
+    if (out != nullptr) out[0] = '\0';
+    if (list == nullptr || src == nullptr || out == nullptr || list->count > RS_MAX_PROFILES) return false;
+    size_t slen = strnlen(src, RS_PROFILE_NAME_CAP);
+    if (slen == 0u || slen >= RS_PROFILE_NAME_CAP) return false;
+    for (unsigned n = 1u; n <= 99u; ++n) {
+        char suffix[16];
+        int sl = (n == 1u) ? snprintf(suffix, sizeof(suffix), " (copy)")
+                           : snprintf(suffix, sizeof(suffix), " (copy %u)", n);
+        if (sl <= 0 || (size_t)sl >= sizeof(suffix)) return false;
+        size_t base = slen;
+        if (base + (size_t)sl > RS_PROFILE_NAME_CAP - 1u) base = RS_PROFILE_NAME_CAP - 1u - (size_t)sl;
+        while (base > 0u && ((unsigned char)src[base] & 0xc0u) == 0x80u) --base;  /* no split character */
+        while (base > 0u && src[base - 1u] == ' ') --base;
+        if (base == 0u) return false;
+        memcpy(out, src, base);
+        memcpy(out + base, suffix, (size_t)sl + 1u);
+        proven_u8str_view_t v = proven_u8str_view_from_cstr(out);
+        bool used = taken != nullptr && taken(ctx, v);
+        for (size_t i = 0u; !used && i < list->count; ++i) {
+            used = proven_u8str_view_eq_ascii_ci(proven_u8str_view_from_cstr(list->items[i].name), v) != 0;
+        }
+        if (!used) return true;
+    }
+    out[0] = '\0';
+    return false;
+}
+
 proven_err_t rs_profile_list_add_or_update(rs_profile_list_t *list, const rs_profile_t *p) {
     if (list == nullptr) return PROVEN_ERR_INVALID_ARG;
     if (list->count > RS_MAX_PROFILES) return PROVEN_ERR_INVALID_STATE;

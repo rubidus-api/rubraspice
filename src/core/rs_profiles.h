@@ -39,6 +39,13 @@ proven_err_t rs_profile_validate(const rs_profile_t *p);
 proven_err_t rs_profile_list_add_or_update(rs_profile_list_t *list, const rs_profile_t *p);
 proven_err_t rs_profile_list_remove(rs_profile_list_t *list, proven_u8str_view_t name);
 const rs_profile_t *rs_profile_list_find(const rs_profile_list_t *list, proven_u8str_view_t name);
+/* A free name for a copy of the profile named `src`: "src (copy)", then "src (copy 2)" up to
+ * "(copy 99)". `src` is cut at a character boundary (and trailing spaces dropped) so the name fits
+ * RS_PROFILE_NAME_CAP. A name is free when no profile in `list` and nothing `taken` reports (may
+ * be nullptr) has it, ASCII case ignored. `out` holds RS_PROFILE_NAME_CAP bytes; false: none free. */
+bool rs_profile_copy_name(const rs_profile_list_t *list, const char *src,
+                          bool (*taken)(void *ctx, proven_u8str_view_t name), void *ctx,
+                          char out[RS_PROFILE_NAME_CAP]);
 
 proven_err_t rs_profiles_parse(rs_profile_list_t *list, proven_u8str_view_t text);
 /* Appends one profile's section (header and keys, no blank line after); validates it first. */

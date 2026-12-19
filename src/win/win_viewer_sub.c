@@ -111,10 +111,21 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                 if (sv->d3d != nullptr) {
                     presented_d3d = rs_win_session_present_monitor_d3d11(
                         vw->sess, sv->mon_idx, sv->d3d, src, dst, cw, ch, vp.crisp_nearest);
+                    if (presented_d3d && rs_win_d3d11_occluded(sv->d3d)) {
+                        SetTimer(hwnd, IDT_REPRESENT, 250u, nullptr);
+                    } else if (presented_d3d) {
+                        sv->d3d_resets = 0u;
+                    }
                     if (!presented_d3d) {
+                        bool lost = rs_win_d3d11_lost(sv->d3d);
                         rs_win_d3d11_destroy(sv->d3d);
                         sv->d3d = nullptr;
-                        sv->d3d_failed = true;
+                        if (lost && sv->d3d_resets < RS_D3D_RESETS_MAX) {
+                            ++sv->d3d_resets;                 /* a new device on the next paint */
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        } else {
+                            sv->d3d_failed = true;
+                        }
                     }
                 }
             }
@@ -233,6 +244,13 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         return 0;
     }
 
+    case WM_TIMER:
+        if (wp == IDT_REPRESENT && (sv->d3d == nullptr || rs_win_d3d11_shown_again(sv->d3d))) {
+            KillTimer(hwnd, IDT_REPRESENT);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;
@@ -245,6 +263,7 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         }
         sv->hwnd = nullptr;
         sv->d3d_failed = false;
+        sv->d3d_resets = 0u;
         sv->last_w = 0u;
         sv->last_h = 0u;
         sv->closing_programmatic = false;

@@ -233,6 +233,15 @@ bool rs_win_session_present_monitor_d3d11(
     int canvas_h,
     bool crisp_nearest);
 bool rs_win_session_has_frame(rs_win_session_t *sess);
+/* What monitor `mon_idx` of the display channel shows (rs_display_head_state); RS_HEAD_SHOWN when
+ * the guest uses one display channel per monitor. */
+rs_head_state_t rs_win_session_head_state(rs_win_session_t *sess, uint32_t mon_idx);
+/* The guest made its screen again and has drawn nothing on it yet (rs_display_primary_blank). */
+bool rs_win_session_primary_blank(rs_win_session_t *sess);
+/* How many times the guest made its screen again at the same size and the last picture was kept. */
+uint32_t rs_win_session_primary_keeps(rs_win_session_t *sess);
+/* The size of the guest's single screen, for Redraw Guest Screen; false with several monitors or none. */
+bool rs_win_session_redraw_size(rs_win_session_t *sess, uint32_t *w, uint32_t *h);
 /* The UI calls this when it receives WM_APP_FRAME_READY (wparam = 0 for the
  * primary display, else the extra display's channel id). It re-arms the
  * "frame ready" notice so the next frame posts again, even if the repaint it

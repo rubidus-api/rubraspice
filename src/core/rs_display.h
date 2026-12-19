@@ -163,6 +163,16 @@ typedef struct {
     uint32_t           head_count;
     uint32_t           max_heads;
     uint32_t           heads_generation;
+    uint64_t           primary_draws;   /* draw messages since the primary surface was last made */
+    bool               ever_drawn;      /* some draw arrived this session */
+    /* The last primary's pixels, kept when it is destroyed: a guest whose display slept makes its
+       screen again at the same size and redraws only what changes, as a real monitor keeps its
+       picture. Used once by the next primary of the same size and format, then freed. */
+    uint8_t           *kept_pixels;
+    size_t             kept_size;
+    uint32_t           kept_w, kept_h, kept_fmt;
+    bool               primary_kept;    /* the current primary started from the kept picture */
+    uint32_t           primary_keeps;   /* how many times a kept picture was used */
 } rs_display_state_t;
 
 void rs_display_init(
@@ -183,6 +193,21 @@ bool rs_display_get_head_rect(
     uint32_t head_idx,
     uint32_t *out_surface_id,
     rs_spice_rect_t *out_rect);
+
+/* What a viewer can show for one head (monitor). */
+typedef enum {
+    RS_HEAD_NO_SURFACE = 0,  /* no primary surface yet: still connecting */
+    RS_HEAD_OFF,             /* the guest lists the head with no size: its display is off (power saving) or unused */
+    RS_HEAD_CHANGING,        /* the head names a surface that is missing or too small: a mode change in flight */
+    RS_HEAD_SHOWN,           /* get_head_rect gives a rectangle to draw */
+} rs_head_state_t;
+
+/* The state of head `head_idx`; RS_HEAD_SHOWN exactly when rs_display_get_head_rect succeeds. */
+[[nodiscard]] rs_head_state_t rs_display_head_state(const rs_display_state_t *st, uint32_t head_idx);
+
+/* True when the guest made its primary surface again (after it slept, a reset, a mode change)
+   and has drawn nothing on it yet: the new surface starts black, so the picture is not the guest's. */
+[[nodiscard]] bool rs_display_primary_blank(const rs_display_state_t *st);
 
 void rs_display_clear_dirty(rs_display_state_t *st);
 

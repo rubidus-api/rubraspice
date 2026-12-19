@@ -152,6 +152,7 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
     (void)slit_gui_button(w, ID_CONN_BTN_CONN, L"Connect", SLIT_GUI_DEFAULT);
     (void)slit_gui_button(w, ID_CONN_BTN_SAVE, L"Save Profile", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_NEW, L"New", 0u);
+    (void)slit_gui_button(w, ID_CONN_BTN_DUP, L"Duplicate", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_DEL, L"Delete", 0u);  /* never Esc: it deleted the profile */
     (void)slit_gui_button(w, ID_CONN_BTN_SETTINGS, L"Settings", 0u);
     (void)slit_gui_button(w, ID_CONN_BTN_LOG, L"Messages", 0u);
@@ -283,6 +284,35 @@ static bool rs_conn_delete_profile(rs_win_app_t *app, slit_gui_win *w, int idx) 
         app->selected_idx -= 1;
     }
     (void)slit_gui_set_status(w, L"Deleted profile");
+    return true;
+}
+
+static bool rs_conn_kept_taken(void *ctx, proven_u8str_view_t name) {
+    return rs_config_keep_has_section((const rs_config_keep_t *)ctx, name);
+}
+
+/* Copies the selected saved profile into a new draft named "<name> (copy)": every field, the
+ * sealed tunnel included, as saved (edits not yet saved are not copied). Nothing is written until
+ * Save Profile, so the name can be changed first. */
+static bool rs_conn_duplicate(rs_win_app_t *app, slit_gui_win *w) {
+    if (app->selected_idx < 0 || (size_t)app->selected_idx >= app->profiles.count) {
+        (void)slit_gui_set_status(w, L"Select a saved connection to duplicate");
+        return false;
+    }
+    if (app->profiles.count >= RS_MAX_PROFILES) {
+        (void)slit_gui_set_status(w, L"No room for another profile (32 at most): delete one first");
+        return false;
+    }
+    char name[RS_PROFILE_NAME_CAP];
+    if (!rs_profile_copy_name(&app->profiles, app->profiles.items[app->selected_idx].name,
+                              rs_conn_kept_taken, &app->cfg_keep, name)) {
+        (void)slit_gui_set_status(w, L"No free name for a copy: rename or delete older copies");
+        return false;
+    }
+    rs_load_editor_from_selected(app);       /* the saved values, not an unsaved draft */
+    rs_utf8_to_wide(name, app->edit_name, RS_PROFILE_NAME_CAP);
+    app->selected_idx = -1;
+    (void)slit_gui_set_status(w, L"Copy made: change the name if you like, then Save Profile");
     return true;
 }
 
@@ -450,6 +480,9 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
         rs_load_editor_from_selected(app);
         (void)slit_gui_set_status(w, L"New profile draft");
         return true;
+
+    case ID_CONN_BTN_DUP:
+        return rs_conn_duplicate(app, w);
 
     case ID_CONN_BTN_SAVE: {
         rs_profile_t p;

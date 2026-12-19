@@ -168,7 +168,122 @@ static int test_display_monitors_config(void) {
     return 0;
 }
 
+static int sec_monitors(rs_display_state_t *disp, uint32_t w, uint32_t h, uint32_t sid) {
+    uint8_t mc[4u + 28u];
+    rs_put_u16_le(mc + 0u, 1u);
+    rs_put_u16_le(mc + 2u, 1u);
+    put_head_wire(mc + 4u, 0u, sid, w, h, 0u, 0u, 0u);
+    return proven_is_ok(rs_display_handle_msg(
+        disp, RS_SPICE_MSG_DISPLAY_MONITORS_CONFIG,
+        (proven_mem_view_t){ .ptr = mc, .size = sizeof(mc) })) ? 0 : 1;
+}
+
+static int sec_surface(rs_display_state_t *disp, uint32_t w, uint32_t h) {
+    uint8_t sc[20];
+    rs_put_u32_le(sc + 0u, 0u);
+    rs_put_u32_le(sc + 4u, w);
+    rs_put_u32_le(sc + 8u, h);
+    rs_put_u32_le(sc + 12u, RS_SPICE_SURFACE_FMT_32_xRGB);
+    rs_put_u32_le(sc + 16u, RS_SPICE_SURFACE_FLAG_PRIMARY);
+    return proven_is_ok(rs_display_handle_msg(
+        disp, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+        (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) })) ? 0 : 1;
+}
+
+/* The guest display going to sleep and back, and a mode change in flight: what the viewer may show. */
+static int test_display_head_state(void) {
+    rs_display_state_t disp;
+    rs_display_init(&disp, proven_heap_allocator(), RS_DISPLAY_DEFAULT_QUOTA);
+    ASSERT_TRUE(rs_display_head_state(nullptr, 0u) == RS_HEAD_NO_SURFACE);
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_NO_SURFACE);
+    ASSERT_TRUE(sec_monitors(&disp, 1024u, 768u, 0u) == 0);           /* heads before any surface */
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_NO_SURFACE);
+    ASSERT_TRUE(sec_surface(&disp, 1024u, 768u) == 0);
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_SHOWN);
+    ASSERT_TRUE(rs_display_head_state(&disp, 1u) == RS_HEAD_OFF);
+    ASSERT_TRUE(sec_monitors(&disp, 0u, 0u, 0u) == 0);                 /* the guest display sleeps */
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_OFF);
+    ASSERT_TRUE(sec_monitors(&disp, 1024u, 768u, 0u) == 0);           /* and wakes */
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_SHOWN);
+    ASSERT_TRUE(sec_monitors(&disp, 1920u, 1080u, 0u) == 0);          /* new mode before the new surface */
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_CHANGING);
+    ASSERT_TRUE(sec_surface(&disp, 1920u, 1080u) == 0);
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_SHOWN);
+    ASSERT_TRUE(sec_monitors(&disp, 1920u, 1080u, 7u) == 0);          /* a surface that does not exist */
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_CHANGING);
+    ASSERT_TRUE(proven_is_ok(rs_display_handle_msg(
+        &disp, RS_SPICE_MSG_DISPLAY_RESET, (proven_mem_view_t){ .ptr = nullptr, .size = 0u })));
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_NO_SURFACE);
+    ASSERT_TRUE(sec_surface(&disp, 800u, 600u) == 0);                  /* no MONITORS_CONFIG at all */
+    ASSERT_TRUE(rs_display_head_state(&disp, 0u) == RS_HEAD_SHOWN);
+    ASSERT_TRUE(rs_display_head_state(&disp, 1u) == RS_HEAD_OFF);
+    /* SHOWN exactly when get_head_rect succeeds, for every head count and size */
+    for (uint32_t w = 0u; w <= 900u; w += 300u) {
+        ASSERT_TRUE(sec_monitors(&disp, w, 600u, 0u) == 0);
+        for (uint32_t i = 0u; i < 3u; ++i) {
+            rs_spice_rect_t r;
+            ASSERT_TRUE((rs_display_head_state(&disp, i) == RS_HEAD_SHOWN) ==
+                        rs_display_get_head_rect(&disp, i, nullptr, &r));
+        }
+    }
+    rs_display_destroy(&disp);
+    return 0;
+}
+
+static int sec_fill(rs_display_state_t *disp) {
+    uint8_t fm[20 + 1 + 1 + 4 + 2 + 13];
+    memset(fm, 0, sizeof(fm));
+    rs_put_u32_le(fm + 0u, 0u);
+    rs_put_u32_le(fm + 4u, 0u);  rs_put_u32_le(fm + 8u, 0u);   /* top, left */
+    rs_put_u32_le(fm + 12u, 2u); rs_put_u32_le(fm + 16u, 2u);  /* bottom, right */
+    fm[20] = RS_SPICE_CLIP_NONE;
+    fm[21] = RS_SPICE_BRUSH_SOLID;
+    rs_put_u32_le(fm + 22u, 0x00112233u);
+    rs_put_u16_le(fm + 26u, RS_SPICE_ROPD_OP_PUT);
+    return proven_is_ok(rs_display_handle_msg(
+        disp, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = fm, .size = sizeof(fm) })) ? 0 : 1;
+}
+
+/* The guest makes its screen again (after its display slept) and draws nothing yet: blank, not "shown". */
+static int test_display_primary_blank(void) {
+    rs_display_state_t disp;
+    rs_display_init(&disp, proven_heap_allocator(), RS_DISPLAY_DEFAULT_QUOTA);
+    ASSERT_TRUE(!rs_display_primary_blank(nullptr));
+    ASSERT_TRUE(!rs_display_primary_blank(&disp));
+    ASSERT_TRUE(sec_surface(&disp, 64u, 48u) == 0);
+    ASSERT_TRUE(!rs_display_primary_blank(&disp));                     /* first screen: still connecting */
+    ASSERT_TRUE(sec_fill(&disp) == 0);
+    ASSERT_TRUE(!rs_display_primary_blank(&disp));
+    ASSERT_TRUE(sec_surface(&disp, 64u, 48u) == 0);                    /* same size, made again */
+    ASSERT_TRUE(!rs_display_primary_blank(&disp) && disp.primary_kept && disp.primary_keeps == 1u);
+    const rs_surface_t *p = rs_display_primary(&disp);
+    ASSERT_TRUE(p != nullptr && rs_get_u32_le(p->pixels + (1u * 64u + 1u) * 4u) == 0xff112233u);  /* last picture */
+    ASSERT_TRUE(disp.kept_pixels == nullptr);
+    ASSERT_TRUE(sec_surface(&disp, 80u, 60u) == 0);                    /* another size: starts black */
+    ASSERT_TRUE(!disp.primary_kept && disp.primary_keeps == 1u && disp.kept_pixels == nullptr);
+    ASSERT_TRUE(rs_display_primary_blank(&disp));
+    ASSERT_TRUE(sec_monitors(&disp, 80u, 60u, 0u) == 0);               /* monitors config is not a draw */
+    ASSERT_TRUE(rs_display_primary_blank(&disp));
+    ASSERT_TRUE(sec_fill(&disp) == 0);                                 /* the guest draws again */
+    ASSERT_TRUE(!rs_display_primary_blank(&disp));
+    uint8_t sid[4];
+    rs_put_u32_le(sid, 0u);
+    ASSERT_TRUE(proven_is_ok(rs_display_handle_msg(
+        &disp, RS_SPICE_MSG_DISPLAY_SURFACE_DESTROY, (proven_mem_view_t){ .ptr = sid, .size = 4u })));
+    ASSERT_TRUE(!rs_display_primary_blank(&disp) && disp.kept_pixels != nullptr);   /* no surface; picture kept */
+    ASSERT_TRUE(sec_surface(&disp, 100u, 60u) == 0);
+    ASSERT_TRUE(rs_display_primary_blank(&disp) && disp.kept_pixels == nullptr);
+    ASSERT_TRUE(proven_is_ok(rs_display_handle_msg(
+        &disp, RS_SPICE_MSG_DISPLAY_MARK, (proven_mem_view_t){ .ptr = nullptr, .size = 0u })));
+    ASSERT_TRUE(!rs_display_primary_blank(&disp));                     /* the server says it is ready */
+    rs_display_destroy(&disp);
+    return 0;
+}
+
 int test_multimon_run_all(void) {
+    if (test_display_primary_blank() != 0) return 1;
+    if (test_display_head_state() != 0) return 1;
     if (test_vdagent_monitors_multi() != 0) return 1;
     if (test_display_monitors_config() != 0) return 1;
     return 0;

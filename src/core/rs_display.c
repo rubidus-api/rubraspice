@@ -44,10 +44,26 @@ rs_surface_t *rs_find_surface_mut(rs_display_state_t *st, uint32_t id) {
     return nullptr;
 }
 
+static void rs_drop_kept(rs_display_state_t *st) {
+    if (st->kept_pixels != nullptr && proven_alloc_is_valid(st->alloc)) {
+        st->alloc.free_fn(st->alloc.ctx, st->kept_pixels);
+    }
+    st->kept_pixels = nullptr;
+    st->kept_size = 0u;
+    st->kept_w = st->kept_h = st->kept_fmt = 0u;
+}
+
 static void rs_destroy_surface_slot(rs_display_state_t *st, rs_surface_t *s) {
     if (!s->active) return;
     bool was_primary = (s->id == 0u) || ((s->flags & RS_SPICE_SURFACE_FLAG_PRIMARY) != 0u);
-    if (s->pixels != nullptr && proven_alloc_is_valid(st->alloc)) {
+    if (s->pixels != nullptr && was_primary && st->ever_drawn && proven_alloc_is_valid(st->alloc)) {
+        rs_drop_kept(st);
+        st->kept_pixels = s->pixels;
+        st->kept_size = s->pixels_size;
+        st->kept_w = s->width;
+        st->kept_h = s->height;
+        st->kept_fmt = s->format;
+    } else if (s->pixels != nullptr && proven_alloc_is_valid(st->alloc)) {
         st->alloc.free_fn(st->alloc.ctx, s->pixels);
     }
     memset(s, 0, sizeof(*s));
@@ -55,6 +71,7 @@ static void rs_destroy_surface_slot(rs_display_state_t *st, rs_surface_t *s) {
         ++st->primary_generation;
         st->dirty_valid = false;
         st->marked = false;
+        st->primary_draws = 0u;
     }
 }
 
@@ -91,6 +108,7 @@ void rs_display_destroy(rs_display_state_t *st) {
         st->surfaces = nullptr;
         st->surface_cap = 0u;
     }
+    rs_drop_kept(st);
     rs_cache_clear(st);
     rs_palette_cache_clear(st->alloc, &st->pal_cache);
     rs_glz_dict_reset(st->alloc, &st->glz_dict);
@@ -119,6 +137,27 @@ const rs_surface_t *rs_display_find_surface(
         }
     }
     return nullptr;
+}
+
+bool rs_display_primary_blank(const rs_display_state_t *st) {
+    if (st == nullptr || !st->ever_drawn || st->marked || st->primary_kept || st->primary_draws > 0u) return false;
+    const rs_surface_t *prim = rs_display_primary(st);
+    return prim != nullptr && prim->pixels != nullptr && prim->width > 0u && prim->height > 0u;
+}
+
+rs_head_state_t rs_display_head_state(const rs_display_state_t *st, uint32_t head_idx) {
+    if (st == nullptr) return RS_HEAD_NO_SURFACE;
+    rs_spice_rect_t r;
+    if (rs_display_get_head_rect(st, head_idx, nullptr, &r)) return RS_HEAD_SHOWN;
+    const rs_surface_t *prim = rs_display_primary(st);
+    if (prim == nullptr || prim->pixels == nullptr || prim->width == 0u || prim->height == 0u) {
+        return RS_HEAD_NO_SURFACE;
+    }
+    if (st->head_count == 0u) return (head_idx == 0u) ? RS_HEAD_CHANGING : RS_HEAD_OFF;
+    if (head_idx >= st->head_count || head_idx >= RS_DISPLAY_MAX_HEADS) return RS_HEAD_OFF;
+    const rs_display_head_t *h = &st->heads[head_idx];
+    if (!h->active || h->width == 0u || h->height == 0u) return RS_HEAD_OFF;
+    return RS_HEAD_CHANGING;
 }
 
 bool rs_display_get_head_rect(
@@ -244,9 +283,21 @@ static proven_err_t rs_handle_surface_create_params(
         slot = &st->surfaces[old_cap];
     }
 
-    proven_result_mem_mut_t mem = st->alloc.alloc_fn(st->alloc.ctx, px_size, 16u);
-    if (!proven_is_ok(mem.err)) return mem.err;
-    memset(mem.value.ptr, 0, px_size);
+    bool primary = (sid == 0u || (flags & RS_SPICE_SURFACE_FLAG_PRIMARY) != 0u);
+    uint8_t *pixels = nullptr;
+    bool kept = false;
+    if (primary && st->kept_pixels != nullptr && st->kept_size == px_size &&
+        st->kept_w == w && st->kept_h == h && st->kept_fmt == fmt) {
+        pixels = st->kept_pixels;                 /* same screen size again: start from the last picture */
+        st->kept_pixels = nullptr;
+        kept = true;
+    } else {
+        proven_result_mem_mut_t mem = st->alloc.alloc_fn(st->alloc.ctx, px_size, 16u);
+        if (!proven_is_ok(mem.err)) return mem.err;
+        memset(mem.value.ptr, 0, px_size);
+        pixels = mem.value.ptr;
+    }
+    if (primary) rs_drop_kept(st);
 
     slot->active = true;
     slot->id = sid;
@@ -254,13 +305,16 @@ static proven_err_t rs_handle_surface_create_params(
     slot->height = h;
     slot->format = fmt;
     slot->flags = flags;
-    slot->pixels = mem.value.ptr;
+    slot->pixels = pixels;
     slot->pixels_size = px_size;
 
     ++st->stats.surface_creates;
     if (sid == 0u || (flags & RS_SPICE_SURFACE_FLAG_PRIMARY) != 0u) {
         ++st->primary_generation;
         st->marked = false;
+        st->primary_draws = 0u;
+        st->primary_kept = kept;
+        if (kept) ++st->primary_keeps;
         rs_mark_dirty(st, slot, (rs_spice_rect_t){ 0, 0, (int32_t)h, (int32_t)w });
     }
     return PROVEN_OK;
@@ -503,6 +557,13 @@ static proven_err_t rs_display_handle_msg_depth(
     if (!proven_is_ok(err)) {
         st->stats.last_error_msg_type = msg_type;
         st->stats.last_error = err;
+    } else if ((msg_type >= RS_SPICE_MSG_DISPLAY_DRAW_FILL && msg_type <= RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND) ||
+               msg_type == RS_SPICE_MSG_DISPLAY_DRAW_COMPOSITE ||
+               msg_type == RS_SPICE_MSG_DISPLAY_COPY_BITS ||
+               msg_type == RS_SPICE_MSG_DISPLAY_STREAM_DATA ||
+               msg_type == RS_SPICE_MSG_DISPLAY_STREAM_DATA_SIZED) {
+        ++st->primary_draws;
+        st->ever_drawn = true;
     }
     return err;
 }

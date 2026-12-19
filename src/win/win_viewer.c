@@ -188,9 +188,13 @@ static LRESULT CALLBACK rs_canvas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
+        /* The picture is presented by the viewer's WM_PAINT, which skips this child (WS_CLIPCHILDREN):
+         * a repaint Windows asks of the canvas (monitor on again, unlocked, uncovered) goes there. */
         PAINTSTRUCT ps;
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
+        HWND parent = GetParent(hwnd);
+        if (parent != nullptr) InvalidateRect(parent, nullptr, FALSE);
         return 0;
     }
     default:
@@ -198,6 +202,30 @@ static LRESULT CALLBACK rs_canvas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
+
+/* Shows the canvas at (0, y) w x h; no call when it is already there, so painting does not
+ * invalidate the canvas and loop through its WM_PAINT. */
+static void rs_viewer_place_canvas(rs_viewer_win_t *vw, int y, int w, int h) {
+    RECT r;
+    if (IsWindowVisible(vw->canvas_hwnd) && GetWindowRect(vw->canvas_hwnd, &r)) {
+        MapWindowPoints(nullptr, vw->hwnd, (POINT *)&r, 2u);
+        if (r.left == 0 && r.top == y && r.right - r.left == w && r.bottom - r.top == h) return;
+    }
+    SetWindowPos(vw->canvas_hwnd, HWND_BOTTOM, 0, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+}
+
+/* Paints the viewer and its monitor windows again (monitor on, resume, display change). */
+static void rs_viewer_repaint_all(rs_viewer_win_t *vw) {
+    InvalidateRect(vw->hwnd, nullptr, FALSE);
+    for (uint32_t k = 0u; k < RS_WIN_MAX_MONITORS - 1u; ++k) {
+        if (vw->sub_views[k].hwnd != nullptr) InvalidateRect(vw->sub_views[k].hwnd, nullptr, FALSE);
+    }
+}
+
+/* GUID_CONSOLE_DISPLAY_STATE, spelled out so no extra import library is needed. */
+static const GUID k_rs_console_display_state = {
+    0x6fe69556u, 0x704au, 0x47a0u, { 0x8fu, 0x24u, 0xc2u, 0x8du, 0x93u, 0x6fu, 0xdau, 0x47u },
+};
 
 static void rs_viewer_teardown_d3d11(rs_viewer_win_t *vw) {
     if (vw == nullptr) return;
@@ -292,6 +320,13 @@ void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
     vw->disconnecting = true;
     KillTimer(vw->hwnd, IDT_TB_AUTOHIDE);
     KillTimer(vw->hwnd, IDT_AUTO_RESIZE);
+    KillTimer(vw->hwnd, IDT_REPRESENT);
+    KillTimer(vw->hwnd, IDT_BLANK);
+    KillTimer(vw->hwnd, IDT_REDRAW);
+    if (vw->power_note != nullptr) {
+        (void)UnregisterPowerSettingNotification(vw->power_note);
+        vw->power_note = nullptr;
+    }
     if (vw->clip_listening && vw->hwnd != nullptr) {
         (void)RemoveClipboardFormatListener(vw->hwnd);
         vw->clip_listening = false;
@@ -505,6 +540,7 @@ static void rs_viewer_apply_settings_change(rs_viewer_win_t *vw) {
     }
     vw->scale_mode = vw->app->settings.scale_mode;
     vw->d3d_failed = false;
+    vw->d3d_resets = 0u;
     if (vw->app->settings.renderer == RS_RENDERER_GDI) {
         rs_viewer_teardown_d3d11(vw);
     }
@@ -542,6 +578,32 @@ static void rs_viewer_apply_settings_change(rs_viewer_win_t *vw) {
     if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
     rs_tb_sync_tooltips(vw);
     InvalidateRect(vw->hwnd, nullptr, FALSE);
+}
+
+/* Redraw Guest Screen (M menu): a Windows guest whose display slept may redraw only what changes,
+ * leaving black or stale parts. A mode change makes it redraw everything, so the guest agent is asked
+ * for a size 8 pixels narrower and, RS_REDRAW_BACK_MS later, for the size it had. Only when the user
+ * asks: the guest screen flickers once. */
+static void rs_viewer_redraw_guest(rs_viewer_win_t *vw) {
+    if (vw->sess == nullptr || vw->redraw_w != 0u) return;
+    if (!rs_win_session_is_vdagent_connected(vw->sess)) {
+        rs_win_log_append_utf8("WARN", "[Display] Redraw Guest Screen needs the SPICE agent in the guest "
+                               "(M > Help: Guest Setup)");
+        return;
+    }
+    uint32_t w = 0u, h = 0u;
+    if (!rs_win_session_redraw_size(vw->sess, &w, &h)) {
+        rs_win_log_append_utf8("WARN", "[Display] Redraw Guest Screen works with one guest monitor only; "
+                               "change the resolution in Res. instead");
+        return;
+    }
+    uint32_t bump = (w - 8u >= RS_FORCED_W_MIN) ? w - 8u : w + 8u;
+    vw->redraw_w = w;
+    vw->redraw_h = h;
+    rs_win_session_send_monitors_config(vw->sess, bump, h);
+    rs_win_log_appendf_utf8("INFO", "[Display] Redraw Guest Screen: %ux%u for a moment, then back",
+                            (unsigned)bump, (unsigned)h);
+    SetTimer(vw->hwnd, IDT_REDRAW, RS_REDRAW_BACK_MS, nullptr);
 }
 
 /* Auto-Resize Guest: ask the guest for the window's size now (not only on the next resize). */
@@ -694,6 +756,13 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         if (!vw->disconnecting) {
             KillTimer(hwnd, IDT_TB_AUTOHIDE);
             KillTimer(hwnd, IDT_AUTO_RESIZE);
+            KillTimer(hwnd, IDT_REPRESENT);
+            KillTimer(hwnd, IDT_BLANK);
+            KillTimer(hwnd, IDT_REDRAW);
+            if (vw->power_note != nullptr) {
+                (void)UnregisterPowerSettingNotification(vw->power_note);
+                vw->power_note = nullptr;
+            }
             if (vw->clip_listening) {
                 (void)RemoveClipboardFormatListener(hwnd);
                 vw->clip_listening = false;
@@ -756,6 +825,9 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             return 0;
         case ID_SYS_CAD:
             rs_viewer_send_ctrl_alt_del(vw);
+            return 0;
+        case ID_SYS_REDRAW:
+            rs_viewer_redraw_guest(vw);
             return 0;
         case ID_SYS_CANCEL_XFER:
             if (vw->sess != nullptr) rs_win_session_cancel_xfers(vw->sess);
@@ -835,7 +907,27 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         if (vw->captured && !IsIconic(hwnd)) {
             rs_viewer_update_capture(vw, true);
         }
+        if (msg == WM_DISPLAYCHANGE) rs_viewer_repaint_all(vw);
         break;
+
+    case WM_DWMCOMPOSITIONCHANGED:
+        rs_viewer_repaint_all(vw);
+        break;
+
+    case WM_POWERBROADCAST:
+        /* Monitor on or dimmed again, or resumed from sleep: the swap chain may have lost the picture
+         * while the guest sends nothing new, so present it again. */
+        if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+            rs_viewer_repaint_all(vw);
+        } else if (wp == PBT_POWERSETTINGCHANGE && lp != 0) {
+            const POWERBROADCAST_SETTING *ps = (const POWERBROADCAST_SETTING *)lp;
+            DWORD state = 0u;
+            if (IsEqualGUID(&ps->PowerSetting, &k_rs_console_display_state) && ps->DataLength >= sizeof(DWORD)) {
+                memcpy(&state, ps->Data, sizeof(state));
+                if (state != 0u) rs_viewer_repaint_all(vw);
+            }
+        }
+        return TRUE;
 
     case WM_ENTERMENULOOP:
     case WM_CANCELMODE:
@@ -891,8 +983,55 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 ph = rs_win_session_get_status(vw->sess, s_msg, 384u);
             }
             uint32_t gw = 0u, gh = 0u;
-            if (vw->sess != nullptr && ph != RS_SESS_ERROR &&
-                rs_win_session_has_frame(vw->sess) &&
+            bool has_frame = vw->sess != nullptr && ph != RS_SESS_ERROR && rs_win_session_has_frame(vw->sess);
+            rs_head_state_t head = has_frame ? rs_win_session_head_state(vw->sess, 0u) : RS_HEAD_NO_SURFACE;
+            if (has_frame && (int)head != vw->last_head) {
+                static const char *const k_head_names[] = { "no surface", "off", "changing", "shown" };
+                if (vw->last_head >= 0 || head != RS_HEAD_SHOWN) {
+                    rs_win_log_appendf_utf8("INFO", "[Display] Guest monitor 1: %s", k_head_names[(int)head & 3]);
+                }
+                vw->last_head = (int)head;
+            }
+            if (has_frame && head == RS_HEAD_OFF) {
+                wcscpy(s_msg, L"The guest turned its display off (power saving).\r\n"
+                              L"Press Shift in this window to wake it.");
+            } else if (has_frame && head == RS_HEAD_CHANGING) {
+                wcscpy(s_msg, L"The guest display is changing...");
+            }
+            if (vw->sess != nullptr) {
+                uint32_t keeps = rs_win_session_primary_keeps(vw->sess);
+                if (keeps != vw->keeps_seen) {
+                    vw->keeps_seen = keeps;
+                    rs_win_log_append_utf8("INFO", "[Display] The guest made its screen again (often after its "
+                                           "display slept); the last picture is kept. If parts look stale, "
+                                           "use M > Redraw Guest Screen");
+                }
+            }
+            bool blank = has_frame && head == RS_HEAD_SHOWN && rs_win_session_primary_blank(vw->sess);
+            if (blank) {
+                ULONGLONG now = GetTickCount64();
+                if (vw->blank_since == 0u) vw->blank_since = now;
+                ULONGLONG waited = now - vw->blank_since;
+                if (waited < RS_BLANK_NOTE_MS) {
+                    wcscpy(s_msg, L"The guest display is changing...");
+                    SetTimer(hwnd, IDT_BLANK, (UINT)(RS_BLANK_NOTE_MS - waited) + 10u, nullptr);
+                } else {
+                    if (!vw->blank_logged) {
+                        vw->blank_logged = true;
+                        rs_win_log_append_utf8("INFO", "[Display] The guest made a new screen and has not drawn it "
+                                               "(often after its display slept)");
+                    }
+                    wcscpy(s_msg, L"The guest made a new screen (often after its display slept)\r\n"
+                                  L"and has not drawn it yet.\r\n"
+                                  L"If it stays black: M > Redraw Guest Screen.");
+                }
+            } else if (vw->blank_since != 0u && has_frame && head == RS_HEAD_SHOWN) {
+                if (vw->blank_logged) rs_win_log_append_utf8("INFO", "[Display] The guest drew its screen again");
+                vw->blank_since = 0u;
+                vw->blank_logged = false;
+                KillTimer(hwnd, IDT_BLANK);
+            }
+            if (has_frame && head == RS_HEAD_SHOWN && !blank &&
                 rs_win_session_get_surface_size(vw->sess, &gw, &gh)) {
                 rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cw, ch, gw, gh);
                 RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
@@ -916,19 +1055,41 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                         }
                     }
                     if (vw->d3d != nullptr) {
-                        SetWindowPos(
-                            vw->canvas_hwnd, HWND_BOTTOM, 0, canvas_y, cw, canvas_h,
-                            SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                        rs_viewer_place_canvas(vw, canvas_y, cw, canvas_h);
                         RECT cdst = {
                             dst.left, dst.top - canvas_y, dst.right, dst.bottom - canvas_y,
                         };
                         presented_d3d = rs_win_session_present_monitor_d3d11(
                             vw->sess, 0u, vw->d3d, src, cdst, cw, canvas_h, vp.crisp_nearest);
+                        if (presented_d3d && rs_win_d3d11_occluded(vw->d3d)) {
+                            if (!vw->occluded_logged) {
+                                vw->occluded_logged = true;
+                                rs_win_log_append_utf8("INFO", "[Renderer] Picture not shown (monitor off, locked or "
+                                                       "covered): shown again when visible");
+                            }
+                            SetTimer(hwnd, IDT_REPRESENT, 250u, nullptr);
+                        } else if (presented_d3d) {
+                            vw->d3d_resets = 0u;         /* counts losses in a row, not per session */
+                            if (vw->occluded_logged) {
+                                vw->occluded_logged = false;
+                                rs_win_log_append_utf8("INFO", "[Renderer] Picture shown again");
+                            }
+                        }
                         if (!presented_d3d) {
+                            bool lost = rs_win_d3d11_lost(vw->d3d);
                             rs_viewer_teardown_d3d11(vw);
-                            vw->d3d_failed = true;
-                            rs_win_log_append_utf8("WARN", "[Renderer] D3D11 present failed, falling back to GDI");
-                            rs_viewer_sync_info_ctx(vw);
+                            if (lost && vw->d3d_resets < RS_D3D_RESETS_MAX) {
+                                ++vw->d3d_resets;
+                                rs_win_log_appendf_utf8("INFO", "[Renderer] D3D11 device lost (display sleep or "
+                                                        "driver reset): making a new one (%u)", (unsigned)vw->d3d_resets);
+                                InvalidateRect(hwnd, nullptr, FALSE);   /* the next paint creates it */
+                            } else if (rs_win_session_head_state(vw->sess, 0u) != RS_HEAD_SHOWN) {
+                                InvalidateRect(hwnd, nullptr, FALSE);   /* the guest changed mode meanwhile */
+                            } else {
+                                vw->d3d_failed = true;
+                                rs_win_log_append_utf8("WARN", "[Renderer] D3D11 present failed, falling back to GDI");
+                                rs_viewer_sync_info_ctx(vw);
+                            }
                         }
                     }
                 } else if (vw->canvas_hwnd != nullptr && IsWindowVisible(vw->canvas_hwnd)) {
@@ -1150,6 +1311,22 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                     KillTimer(hwnd, IDT_TB_AUTOHIDE);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            }
+        } else if (wp == IDT_BLANK) {
+            KillTimer(hwnd, IDT_BLANK);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (wp == IDT_REDRAW) {
+            KillTimer(hwnd, IDT_REDRAW);
+            if (vw->sess != nullptr && vw->redraw_w != 0u) {
+                rs_win_session_send_monitors_config(vw->sess, vw->redraw_w, vw->redraw_h);
+                rs_win_log_appendf_utf8("INFO", "[Display] Redraw Guest Screen: back to %ux%u",
+                                        (unsigned)vw->redraw_w, (unsigned)vw->redraw_h);
+            }
+            vw->redraw_w = vw->redraw_h = 0u;
+        } else if (wp == IDT_REPRESENT) {
+            if (vw->d3d == nullptr || rs_win_d3d11_shown_again(vw->d3d)) {
+                KillTimer(hwnd, IDT_REPRESENT);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
         } else if (wp == IDT_AUTO_RESIZE) {
             KillTimer(hwnd, IDT_AUTO_RESIZE);
@@ -1377,6 +1554,7 @@ bool rs_win_viewer_open(
     rs_viewer_win_t *vw = (rs_viewer_win_t *)vm.value.ptr;
     memset(vw, 0, sizeof(*vw));
     vw->app = app;
+    vw->last_head = -1;
     vw->tb_pinned = app->settings.toolbar_pinned;
     vw->scale_mode = app->settings.scale_mode;
     vw->cursor_visible = true;
@@ -1437,6 +1615,7 @@ bool rs_win_viewer_open(
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_SETTINGS, L"Global Settings...");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_FULLSCREEN, L"Toggle Fullscreen (Ctrl+Alt+Enter)");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_CAD, L"Send Ctrl+Alt+Del");
+        AppendMenuW(sys_menu, MF_STRING, ID_SYS_REDRAW, L"Redraw Guest Screen");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_USB, L"USB Devices...");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_GUEST_HELP, L"Guest Setup Help...");
         AppendMenuW(sys_menu, MF_STRING, ID_SYS_RECEIVED, L"Open Received Files Folder");
@@ -1444,6 +1623,8 @@ bool rs_win_viewer_open(
     }
 
     DragAcceptFiles(vw->hwnd, TRUE);
+    vw->power_note = RegisterPowerSettingNotification(vw->hwnd, &k_rs_console_display_state,
+                                                      DEVICE_NOTIFY_WINDOW_HANDLE);
     vw->clip_listening = (AddClipboardFormatListener(vw->hwnd) != FALSE);
 
     vw->canvas_hwnd = CreateWindowExW(

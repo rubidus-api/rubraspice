@@ -19,7 +19,7 @@ bool rs_win_parse_u32_strict(
 
 int rs_win_get_dpi(HWND hwnd);
 
-/* "RubraSpice 0.2.9 - <what>" (or without the dash when what is null): window titles and
+/* "RubraSpice 0.2.10 - <what>" (or without the dash when what is null): window titles and
  * the help window's first line show the version, read from rs_version_string() only. */
 void rs_win_title_with_version(wchar_t *out, size_t cap, const wchar_t *what);
 

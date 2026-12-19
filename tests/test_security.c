@@ -2025,6 +2025,73 @@ static int test_ini_keep(void) {
     return 0;
 }
 
+static bool sec_copy_taken(void *ctx, proven_u8str_view_t name) {
+    const char *t = (const char *)ctx;
+    return proven_u8str_view_eq_ascii_ci(proven_u8str_view_from_cstr(t), name) != 0;
+}
+
+static bool sec_copy_all_taken(void *ctx, proven_u8str_view_t name) {
+    (void)ctx;
+    (void)name;
+    return true;
+}
+
+/* A duplicated profile gets a free "(copy)" name that always fits and validates. */
+static int test_profile_copy_name(void) {
+    rs_profile_list_t pl;
+    rs_profile_list_init(&pl);
+    rs_profile_t p;
+    memset(&p, 0, sizeof(p));
+    snprintf(p.name, sizeof(p.name), "web");
+    snprintf(p.host, sizeof(p.host), "example.test");
+    p.port = 5900u;
+    SEC_ASSERT(proven_is_ok(rs_profile_list_add_or_update(&pl, &p)));
+    char out[RS_PROFILE_NAME_CAP];
+    SEC_ASSERT(rs_profile_copy_name(&pl, "web", nullptr, nullptr, out));
+    SEC_ASSERT(strcmp(out, "web (copy)") == 0);
+    snprintf(p.name, sizeof(p.name), "WEB (COPY)");   /* ASCII case ignored */
+    SEC_ASSERT(proven_is_ok(rs_profile_list_add_or_update(&pl, &p)));
+    SEC_ASSERT(rs_profile_copy_name(&pl, "web", nullptr, nullptr, out));
+    SEC_ASSERT(strcmp(out, "web (copy 2)") == 0);
+    SEC_ASSERT(rs_profile_copy_name(&pl, "web", sec_copy_taken, (void *)"Web (Copy 2)", out));
+    SEC_ASSERT(strcmp(out, "web (copy 3)") == 0);       /* a kept section's name is not reused */
+    SEC_ASSERT(!rs_profile_copy_name(&pl, "web", sec_copy_all_taken, nullptr, out));
+    SEC_ASSERT(out[0] == '\0');
+    SEC_ASSERT(!rs_profile_copy_name(&pl, "", nullptr, nullptr, out));
+
+    /* the longest names: ASCII, 3-byte characters, inner spaces at the cut */
+    char longest[RS_PROFILE_NAME_CAP];
+    memset(longest, 'x', RS_PROFILE_NAME_CAP - 1u);
+    longest[RS_PROFILE_NAME_CAP - 1u] = '\0';
+    SEC_ASSERT(rs_profile_copy_name(&pl, longest, nullptr, nullptr, out));
+    SEC_ASSERT(strlen(out) == RS_PROFILE_NAME_CAP - 1u);
+    SEC_ASSERT(strcmp(out + RS_PROFILE_NAME_CAP - 1u - 7u, " (copy)") == 0);
+    char hangul[RS_PROFILE_NAME_CAP] = { 0 };
+    for (size_t i = 0u; i + 3u < RS_PROFILE_NAME_CAP; i += 3u) memcpy(hangul + i, "\xea\xb0\x80", 3u);
+    SEC_ASSERT(rs_profile_copy_name(&pl, hangul, nullptr, nullptr, out));
+    size_t base = strlen(out) - 7u;
+    SEC_ASSERT(base % 3u == 0u && base > 0u);           /* no character split */
+    SEC_ASSERT(memcmp(out, hangul, base) == 0 && strcmp(out + base, " (copy)") == 0);
+    char spaced[RS_PROFILE_NAME_CAP];
+    memset(spaced, ' ', RS_PROFILE_NAME_CAP - 1u);
+    spaced[0] = 'a';
+    spaced[RS_PROFILE_NAME_CAP - 2u] = 'b';
+    spaced[RS_PROFILE_NAME_CAP - 1u] = '\0';
+    SEC_ASSERT(rs_profile_copy_name(&pl, spaced, nullptr, nullptr, out));
+    SEC_ASSERT(strcmp(out, "a (copy)") == 0);           /* no space before the suffix twice */
+
+    /* every name made for every length validates as a profile name */
+    for (size_t len = 1u; len < RS_PROFILE_NAME_CAP; ++len) {
+        char src[RS_PROFILE_NAME_CAP] = { 0 };
+        for (size_t i = 0u; i < len; ++i) src[i] = (char)('a' + (i % 26u));
+        rs_profile_t q = p;
+        SEC_ASSERT(rs_profile_copy_name(&pl, src, nullptr, nullptr, q.name));
+        SEC_ASSERT(proven_is_ok(rs_profile_validate(&q)));
+        SEC_ASSERT(proven_is_ok(rs_profile_list_add_or_update(&pl, &q)) || pl.count == RS_MAX_PROFILES);
+    }
+    return 0;
+}
+
 int test_security_run_all(void) {
     if (test_c01_copy_bits_overflow_and_clip() != 0) return 1;
     if (test_c02_quic_cross_line_rle() != 0) return 1;
@@ -2039,6 +2106,7 @@ int test_security_run_all(void) {
     if (test_r3_ini_and_config_hardening() != 0) return 1;
     if (test_toolbar_handle_settings() != 0) return 1;
     if (test_ini_keep() != 0) return 1;
+    if (test_profile_copy_name() != 0) return 1;
     if (test_batch2_link_and_conn_hardening() != 0) return 1;
     printf("rubraspice test_security: all RFC-0002/0003 adversarial tests passed\n");
     return 0;

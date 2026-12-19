@@ -197,12 +197,19 @@ static bool rs_d3d_create_dev(
     return false;
 }
 
+/* The device is gone (display sleep, driver update or reset, GPU hang): make a new one. */
+static bool rs_d3d_hr_lost(HRESULT hr) {
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+           hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
 struct rs_win_d3d11 {
     proven_allocator_t       alloc;
     HWND                     hwnd;
     D3D_DRIVER_TYPE          driver_type;
     bool                     flip_model;
     bool                     lost;
+    bool                     occluded;   /* the last Present was not shown (monitor off, locked, covered) */
 
     ID3D11Device            *dev;
     ID3D11DeviceContext     *ctx;
@@ -251,7 +258,7 @@ static bool rs_d3d_resize_swap(rs_win_d3d11_t *d, int w, int h) {
     HRESULT hr = IDXGISwapChain_ResizeBuffers(
         d->swap, 0u, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0u);
     if (FAILED(hr)) {
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        if (rs_d3d_hr_lost(hr)) {
             d->lost = true;
         }
         return false;
@@ -483,6 +490,26 @@ void rs_win_d3d11_destroy(rs_win_d3d11_t *d) {
     alloc.free_fn(alloc.ctx, d);
 }
 
+bool rs_win_d3d11_nv12_lost(const rs_win_d3d11_nv12_conv_t *c);
+
+bool rs_win_d3d11_lost(const rs_win_d3d11_t *d) {
+    return d != nullptr && d->lost;
+}
+
+bool rs_win_d3d11_occluded(const rs_win_d3d11_t *d) {
+    return d != nullptr && d->occluded;
+}
+
+bool rs_win_d3d11_shown_again(rs_win_d3d11_t *d) {
+    if (d == nullptr || d->lost || d->swap == nullptr) return true;
+    HRESULT hr = IDXGISwapChain_Present(d->swap, 0u, DXGI_PRESENT_TEST);
+    if (FAILED(hr)) {
+        if (rs_d3d_hr_lost(hr)) d->lost = true;
+        return true;                    /* the next paint finds out and recreates */
+    }
+    return hr != DXGI_STATUS_OCCLUDED;
+}
+
 const char *rs_win_d3d11_backend_name(const rs_win_d3d11_t *d) {
     if (d == nullptr) return "GDI";
     return (d->driver_type == D3D_DRIVER_TYPE_WARP) ? "D3D11 (WARP)" : "D3D11 (Hardware)";
@@ -531,7 +558,7 @@ bool rs_win_d3d11_present_bgra(
     HRESULT hr = ID3D11DeviceContext_Map(
         d->ctx, (ID3D11Resource *)d->tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped);
     if (FAILED(hr)) {
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) d->lost = true;
+        if (rs_d3d_hr_lost(hr)) d->lost = true;
         return false;
     }
     if (mapped.pData == nullptr || (size_t)mapped.RowPitch < row_bytes) {
@@ -550,7 +577,7 @@ bool rs_win_d3d11_present_bgra(
     hr = ID3D11DeviceContext_Map(
         d->ctx, (ID3D11Resource *)d->cb, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &cbm);
     if (FAILED(hr)) {
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) d->lost = true;
+        if (rs_d3d_hr_lost(hr)) d->lost = true;
         return false;
     }
     if (cbm.pData == nullptr) {
@@ -594,9 +621,10 @@ bool rs_win_d3d11_present_bgra(
 
     hr = IDXGISwapChain_Present(d->swap, 1u, 0u);
     if (FAILED(hr)) {
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) d->lost = true;
+        if (rs_d3d_hr_lost(hr)) d->lost = true;
         return false;
     }
+    d->occluded = (hr == DXGI_STATUS_OCCLUDED);
     return true;
 }
 
@@ -791,7 +819,7 @@ bool rs_win_d3d11_nv12_to_bgra(
     HRESULT hr = ID3D11DeviceContext_Map(
         c->ctx, (ID3D11Resource *)c->y_tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &ym);
     if (FAILED(hr)) {
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) c->lost = true;
+        if (rs_d3d_hr_lost(hr)) c->lost = true;
         return false;
     }
     if (ym.pData == nullptr || (size_t)ym.RowPitch < (size_t)width) {
@@ -811,7 +839,7 @@ bool rs_win_d3d11_nv12_to_bgra(
     hr = ID3D11DeviceContext_Map(
         c->ctx, (ID3D11Resource *)c->uv_tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &uvm);
     if (FAILED(hr)) {
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) c->lost = true;
+        if (rs_d3d_hr_lost(hr)) c->lost = true;
         return false;
     }
     if (uvm.pData == nullptr || (size_t)uvm.RowPitch < uv_row_bytes) {
@@ -849,7 +877,7 @@ bool rs_win_d3d11_nv12_to_bgra(
     hr = ID3D11DeviceContext_Map(
         c->ctx, (ID3D11Resource *)c->stg_tex, 0u, D3D11_MAP_READ, 0u, &sm);
     if (FAILED(hr)) {
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) c->lost = true;
+        if (rs_d3d_hr_lost(hr)) c->lost = true;
         return false;
     }
     size_t bgra_row = (size_t)width * 4u;
@@ -864,6 +892,10 @@ bool rs_win_d3d11_nv12_to_bgra(
     }
     ID3D11DeviceContext_Unmap(c->ctx, (ID3D11Resource *)c->stg_tex, 0u);
     return true;
+}
+
+bool rs_win_d3d11_nv12_lost(const rs_win_d3d11_nv12_conv_t *c) {
+    return c != nullptr && c->lost;
 }
 
 #endif /* _WIN32 */

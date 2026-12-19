@@ -6,6 +6,19 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-19
+
+### Added
+
+- **M** menu: **Redraw Guest Screen** makes the guest redraw its whole screen (it sets the guest resolution 8 pixels narrower for a moment and back), for a Windows guest that comes back from display sleep black or in pieces. Needs the guest agent and one guest monitor.
+- Connections: **Duplicate** copies the selected saved connection into a new draft named `<name> (copy)`; change the name and Save Profile.
+
+### Fixed
+
+- The session window could stay black, mostly after connecting or after the monitor went to sleep. A picture that was not shown (monitor off, screen locked or covered) is now presented again once it would be shown. A repaint Windows asks for, the monitor waking, the PC resuming and a display change all present the picture again. A lost graphics device is recreated instead of switching to the slower GDI renderer for the rest of the session. These cases are now logged in Messages (`[Renderer]`, `[Display]`).
+- When the guest turns its display off (power saving), the window says so and how to wake it instead of staying black. During a mode change it shows "changing" instead of giving up the GPU renderer.
+- A Windows guest with a QXL display could come back from display sleep as a black screen that filled in only piece by piece where the mouse moved: the guest makes its screen again and redraws only what changes. RubraSpice now keeps the last picture when the guest makes its screen again at the same size, and a new screen that stays undrawn shows a message instead of black (`[Display]` lines in Messages).
+
 ## [0.2.9] - 2026-12-18
 
 ### Changed

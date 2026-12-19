@@ -136,8 +136,9 @@ static proven_err_t rs_disp_sub_cb(void *vctx, uint16_t sub_type, proven_mem_vie
     if (heads_changed || size_changed) {
         rs_sess_post_ui(s, WM_APP_MONITORS_CHANGED, 0, 0);
     }
-    if (InterlockedExchange(&s->frame_pending, 1) == 0) {
-        rs_sess_post_ui(s, WM_APP_FRAME_READY, 0, 0);
+    if (InterlockedExchange(&s->frame_pending, 1) == 0 &&
+        !rs_sess_post_ui(s, WM_APP_FRAME_READY, 0, 0)) {
+        InterlockedExchange(&s->frame_pending, 0);   /* a lost notice must not stop every later one */
     }
     return PROVEN_OK;
 }
@@ -457,8 +458,9 @@ static proven_err_t rs_extra_disp_sub_cb(void *vctx, uint16_t sub_type, proven_m
     if (size_changed || heads_changed) {
         rs_sess_post_ui(s, WM_APP_MONITORS_CHANGED, (WPARAM)ed->channel_id, 0);
     }
-    if (InterlockedExchange(&ed->frame_pending, 1) == 0) {
-        rs_sess_post_ui(s, WM_APP_FRAME_READY, (WPARAM)ed->channel_id, 0);
+    if (InterlockedExchange(&ed->frame_pending, 1) == 0 &&
+        !rs_sess_post_ui(s, WM_APP_FRAME_READY, (WPARAM)ed->channel_id, 0)) {
+        InterlockedExchange(&ed->frame_pending, 0);
     }
     return PROVEN_OK;
 }

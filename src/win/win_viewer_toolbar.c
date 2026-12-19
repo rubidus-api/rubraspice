@@ -455,6 +455,8 @@ static int rs_tb_run_menu(rs_viewer_win_t *vw) {
     bool clip_on = vd_ok && (vw->app->settings.clipboard_mode != RS_CLIP_OFF);
     AppendMenuW(m, MF_STRING | (vw->captured ? MF_CHECKED : 0u), ID_TB_KEY, L"Passthrough Input (Key)\tCtrl+Alt+F12");
     AppendMenuW(m, MF_STRING, ID_SYS_CAD, L"Send Ctrl+Alt+Del\tCtrl+Alt+End");
+    AppendMenuW(m, MF_STRING | (vd_ok ? 0u : MF_GRAYED), ID_SYS_REDRAW,
+                vd_ok ? L"Redraw Guest Screen" : L"Redraw Guest Screen (needs the guest agent)");
     AppendMenuW(m, MF_SEPARATOR, 0u, nullptr);
     AppendMenuW(m, MF_STRING | (clip_on ? MF_CHECKED : 0u) | (vd_ok ? 0u : MF_GRAYED), ID_TB_CLIP,
                 vd_ok ? L"Clipboard Sync" : L"Clipboard Sync (needs the guest agent)");

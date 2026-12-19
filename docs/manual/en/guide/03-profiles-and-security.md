@@ -15,6 +15,7 @@ ca_path=C:\certs\spice-ca.pem
 ```
 
 - Up to `32` profiles are supported (`RS_MAX_PROFILES`).
+- **Duplicate** copies the selected saved connection into a new draft named `<name> (copy)` (then `(copy 2)` and so on): host, port, TLS, CA file and the encrypted tunnel settings, as saved. Change the name if you like and click **Save Profile**; nothing is written before that.
 - Profile names reject control characters, `[`, `]`, and `=`; hosts reject whitespace and control bytes; ports require `1..65535`.
 - **Editing the `.ini` by hand**: a save changes only what you changed in the app. Every other line stays as you wrote it: comments, blank lines, spacing, order, line endings, keys this version does not know, and lines it cannot read. A changed value is written into its own line; a new key goes after the last key of its section; a new profile goes at the end of the file; deleting a profile removes its section.
 - A hand-edited `password=` line (or `passwd`, `pass`, `pwd`, `ticket`, `secret`, `token`) is ignored: RubraSpice never reads a password from the file and never writes one. Like any line it does not own, the line stays as you wrote it, so remove it yourself if you do not want it there.

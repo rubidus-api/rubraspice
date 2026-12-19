@@ -7,7 +7,7 @@ RubraSpice is a standalone, statically linked Windows x64 SPICE client written i
 - **OS**: Windows 10 or Windows 11 (x64), Per-Monitor DPI v2 aware across all windows and dialogs.
 - **Network**: Reachable QEMU/KVM SPICE endpoint configured with verified TLS, SPICE ticket authentication (`AUTH_SPICE`), or SASL (`AUTH_SASL`: Kerberos `GSSAPI` / `PLAIN`).
 - **USB Redirection (optional)**: Requires [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) installed on the Windows host. Download the newest installer, [`UsbDk_1.0.22_x64.msi`](https://github.com/daynix/UsbDk/releases/download/v1.00-22/UsbDk_1.0.22_x64.msi) (other builds and newer releases: [release page](https://github.com/daynix/UsbDk/releases/latest)), run it and accept the administrator prompt. **Get UsbDk...** in **USB Devices...** and **UsbDk (this PC)...** in **Guest Setup Help** show these steps with a link that opens your browser and a button that copies the address; RubraSpice itself never downloads or runs the installer.
-- **Download**: Download the standalone Windows x64 executable (`rubraspice-0.2.9-win-x64.exe`) from the GitHub Releases page and run it directly — no archive extraction, installer, or separate DLLs are needed.
+- **Download**: Download the standalone Windows x64 executable (`rubraspice-0.2.10-win-x64.exe`) from the GitHub Releases page and run it directly — no archive extraction, installer, or separate DLLs are needed.
 
 ## Connections Panel
 
@@ -25,7 +25,7 @@ When launched, RubraSpice opens the **RubraSpice - Connections** window built wi
 2. Click **Save Profile** to persist the profile to `rubraspice.ini` next to the executable. Passwords are never saved to disk.
 3. Click **Connect** to open the **SPICE Authentication** credential & SASL prompt.
 
-**Delete**, or the **✕** at the end of a list row, asks before removing that profile. **Settings** opens **Global Settings** (defaults for new profiles, display, clipboard and files, shared folder, devices, log). In both windows, a click outside a field being edited first confirms the text, so click a button again after typing; `Esc` cancels the edit, and a second `Esc` closes the window.
+**Duplicate** copies the selected profile into a new draft named `<name> (copy)`; rename it and **Save Profile**. **Delete**, or the **✕** at the end of a list row, asks before removing that profile. **Settings** opens **Global Settings** (defaults for new profiles, display, clipboard and files, shared folder, devices, log). In both windows, a click outside a field being edited first confirms the text, so click a button again after typing; `Esc` cancels the edit, and a second `Esc` closes the window.
 
 ## Credential & SASL Authentication
 

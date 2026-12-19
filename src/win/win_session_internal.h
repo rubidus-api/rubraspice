@@ -220,7 +220,8 @@ struct rs_win_session {
 };
 
 /* win_session.c */
-void rs_sess_post_ui(rs_win_session_t *s, UINT msg, WPARAM wp, LPARAM lp);
+/* false: not posted (stopping, no window, or the queue is full). */
+bool rs_sess_post_ui(rs_win_session_t *s, UINT msg, WPARAM wp, LPARAM lp);
 void rs_sess_set_status(rs_win_session_t *s, rs_win_session_phase_t phase, const wchar_t *msg);
 void rs_sess_set_utf8_status(rs_win_session_t *s, rs_win_session_phase_t phase, const char *utf8_msg);
 

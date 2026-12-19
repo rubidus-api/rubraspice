@@ -61,6 +61,7 @@ struct rs_win_codec_ctx {
     rs_mf_enum_ex_fn           pMFTEnumEx;
     rs_win_d3d11_nv12_conv_t  *d3d_conv;
     bool                       d3d_conv_attempted;
+    uint8_t                    d3d_conv_resets;     /* lost devices recreated (display sleep, driver reset) */
     rs_mf_stream_slot_t        slots[RS_DISPLAY_MAX_STREAMS];
     uint32_t                   opened_mask;            /* codecs that opened a decoder */
     uint32_t                   noted_mask;             /* ... already reported */
@@ -556,6 +557,12 @@ static bool rs_codec_nv12_to_bgra(
             rs_win_d3d11_nv12_to_bgra(
                 c->d3d_conv, nv12, nv12_len, width, height, stride, plane_height, out_bgra)) {
             return true;
+        }
+        if (rs_win_d3d11_nv12_lost(c->d3d_conv) && c->d3d_conv_resets < 8u) {
+            ++c->d3d_conv_resets;                /* the CPU converts this frame; the next makes a new device */
+            rs_win_d3d11_nv12_destroy(c->d3d_conv);
+            c->d3d_conv = nullptr;
+            c->d3d_conv_attempted = false;
         }
     }
     return rs_nv12_to_bgrx(nv12, nv12_len, width, height, stride, plane_height, out_bgra);

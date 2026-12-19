@@ -49,6 +49,7 @@ enum {
     ID_CONN_BTN_WG_IMPORT    = 2016,
     ID_CONN_BTN_WG_REMOVE    = 2017,
     ID_CONN_BTN_WG_PASSWORD  = 2018,
+    ID_CONN_BTN_DUP          = 2019,
 
     ID_TB_PIN                = 3001,
     ID_TB_FIT                = 3002,
@@ -77,9 +78,16 @@ enum {
     ID_SYS_USB               = 0x0070,
     ID_SYS_RECEIVED          = 0x0080,
     ID_SYS_GUEST_HELP        = 0x0090,
+    ID_SYS_REDRAW            = 0x00A0,
 
+    RS_D3D_RESETS_MAX        = 8,
     IDT_TB_AUTOHIDE          = 1,
     IDT_AUTO_RESIZE          = 2,
+    IDT_REPRESENT            = 3,   /* the picture was not shown (monitor off, locked): present again once visible */
+    IDT_BLANK                = 4,   /* the guest made a new screen and drew nothing: look again */
+    IDT_REDRAW               = 5,   /* Redraw Guest Screen: set the guest resolution back */
+    RS_BLANK_NOTE_MS         = 1500,
+    RS_REDRAW_BACK_MS        = 1500,
 
     WM_APP_TOGGLE_CAPTURE    = (WM_APP + 10),
     WM_APP_TOGGLE_FULLSCREEN = (WM_APP + 11),
@@ -126,6 +134,7 @@ typedef struct {
     HWND             hwnd;
     rs_win_d3d11_t  *d3d;
     bool             d3d_failed;
+    uint8_t          d3d_resets;      /* lost devices recreated; past RS_D3D_RESETS_MAX: GDI */
     uint32_t         last_w;
     uint32_t         last_h;
     bool             closing_programmatic;
@@ -142,6 +151,14 @@ struct rs_viewer_win {
     rs_win_session_t    *sess;
     rs_win_d3d11_t      *d3d;
     bool                 d3d_failed;
+    uint8_t              d3d_resets;    /* lost devices recreated; past RS_D3D_RESETS_MAX: GDI */
+    HPOWERNOTIFY         power_note;    /* monitor on/off notices (GUID_CONSOLE_DISPLAY_STATE) */
+    bool                 occluded_logged;
+    int                  last_head;     /* rs_head_state_t last logged; -1 before the first */
+    ULONGLONG            blank_since;   /* GetTickCount64 when the guest's new screen was seen blank; 0: not blank */
+    bool                 blank_logged;
+    uint32_t             keeps_seen;    /* rs_win_session_primary_keeps already handled */
+    uint32_t             redraw_w, redraw_h;   /* Redraw Guest Screen: the size to go back to; 0: idle */
 
     bool                 tb_pinned;
     bool                 topmost;           /* Always on Top (M menu), for this session */

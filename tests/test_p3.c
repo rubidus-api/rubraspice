@@ -648,8 +648,65 @@ static int test_win_mf_video_decode(void) {
 }
 #endif
 
+static int test_mouse_mode_capture_policy(void) {
+    /* Never clip cursor in client (absolute) mode, unknown (0), or invalid modes. */
+    P3_ASSERT(!rs_inputs_should_clip_cursor(true, RS_SPICE_MOUSE_MODE_CLIENT, true, false));
+    P3_ASSERT(!rs_inputs_should_clip_cursor(true, 0u, true, false));
+    P3_ASSERT(!rs_inputs_should_clip_cursor(true, 3u, true, false));
+
+    /* Clip cursor only in server (relative) mode while captured, active, and not minimized. */
+    P3_ASSERT(rs_inputs_should_clip_cursor(true, RS_SPICE_MOUSE_MODE_SERVER, true, false));
+    P3_ASSERT(!rs_inputs_should_clip_cursor(false, RS_SPICE_MOUSE_MODE_SERVER, true, false));
+    P3_ASSERT(!rs_inputs_should_clip_cursor(true, RS_SPICE_MOUSE_MODE_SERVER, false, false));
+    P3_ASSERT(!rs_inputs_should_clip_cursor(true, RS_SPICE_MOUSE_MODE_SERVER, true, true));
+
+    /* Client mouse upgrade request gating. */
+    P3_ASSERT(!rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER | RS_SPICE_MOUSE_MODE_CLIENT,
+        RS_SPICE_MOUSE_MODE_SERVER, nullptr));
+
+    bool req_sent = true;
+    P3_ASSERT(!rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER | RS_SPICE_MOUSE_MODE_CLIENT,
+        RS_SPICE_MOUSE_MODE_CLIENT, &req_sent));
+    P3_ASSERT(!req_sent);
+
+    req_sent = true;
+    P3_ASSERT(!rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER,
+        RS_SPICE_MOUSE_MODE_SERVER, &req_sent));
+    P3_ASSERT(!req_sent);
+
+    /* Advertised client mode while in server mode requests once, no retry loop. */
+    P3_ASSERT(rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER | RS_SPICE_MOUSE_MODE_CLIENT,
+        RS_SPICE_MOUSE_MODE_SERVER, &req_sent));
+    P3_ASSERT(req_sent);
+    P3_ASSERT(!rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER | RS_SPICE_MOUSE_MODE_CLIENT,
+        RS_SPICE_MOUSE_MODE_SERVER, &req_sent));
+    P3_ASSERT(req_sent);
+
+    /* Switching to client mode clears req_sent; dropping to server-only and re-advertising requests once again. */
+    P3_ASSERT(!rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER | RS_SPICE_MOUSE_MODE_CLIENT,
+        RS_SPICE_MOUSE_MODE_CLIENT, &req_sent));
+    P3_ASSERT(!req_sent);
+    P3_ASSERT(!rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER,
+        RS_SPICE_MOUSE_MODE_SERVER, &req_sent));
+    P3_ASSERT(!req_sent);
+    P3_ASSERT(rs_inputs_should_request_client_mouse(
+        RS_SPICE_MOUSE_MODE_SERVER | RS_SPICE_MOUSE_MODE_CLIENT,
+        RS_SPICE_MOUSE_MODE_SERVER, &req_sent));
+    P3_ASSERT(req_sent);
+
+    return 0;
+}
+
 int test_p3_run_all(void) {
     if (test_inputs_wire_scancodes_and_tracker() != 0) return 1;
+    if (test_mouse_mode_capture_policy() != 0) return 1;
     if (test_cursor_decode_cache_and_bounds() != 0) return 1;
     if (test_profiles_roundtrip_and_privacy() != 0) return 1;
 #ifdef _WIN32

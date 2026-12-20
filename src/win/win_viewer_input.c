@@ -156,12 +156,48 @@ static void rs_viewer_set_raw_mouse(rs_viewer_win_t *vw, bool enable) {
     }
 }
 
+void rs_viewer_sync_mouse_capture(rs_viewer_win_t *vw) {
+    if (vw == nullptr) return;
+    bool active = !vw->disconnecting && vw->hwnd != nullptr &&
+                  vw->modal_depth == 0 && GetForegroundWindow() == vw->hwnd;
+    bool minimized = (vw->hwnd == nullptr) || (IsIconic(vw->hwnd) != FALSE);
+    uint32_t mouse_mode = (vw->sess != nullptr) ? rs_win_session_get_mouse_mode(vw->sess) : 0u;
+    bool want_clip = rs_inputs_should_clip_cursor(vw->captured, mouse_mode, active, minimized);
+
+    RECT sr = { 0 };
+    bool have_rect = false;
+    if (want_clip) {
+        RECT cr = { 0 };
+        if (GetClientRect(vw->hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+            POINT tl = { cr.left, cr.top };
+            POINT br = { cr.right, cr.bottom };
+            ClientToScreen(vw->hwnd, &tl);
+            ClientToScreen(vw->hwnd, &br);
+            sr = (RECT){ tl.x, tl.y, br.x, br.y };
+            have_rect = true;
+        }
+    }
+
+    if (want_clip && have_rect) {
+        ClipCursor(&sr);
+        vw->cursor_clipped = true;
+        rs_viewer_set_raw_mouse(vw, true);
+    } else {
+        if (vw->cursor_clipped) {
+            ClipCursor(nullptr);
+            vw->cursor_clipped = false;
+        }
+        rs_viewer_set_raw_mouse(vw, false);
+    }
+}
+
 void rs_viewer_release_capture(rs_viewer_win_t *vw) {
     if (vw == nullptr) return;
-    rs_viewer_set_raw_mouse(vw, false);
-    if (vw->captured) {
-        vw->captured = false;
-        ClipCursor(nullptr);
+    bool was_captured = vw->captured;
+    vw->captured = false;
+    vw->have_last_pt = false;
+    rs_viewer_sync_mouse_capture(vw);
+    if (was_captured) {
         if (GetCapture() == vw->hwnd) {
             ReleaseCapture();
         }
@@ -177,19 +213,11 @@ void rs_viewer_release_capture(rs_viewer_win_t *vw) {
 void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable) {
     if (vw == nullptr) return;
     if (enable) {
-        RECT cr;
-        GetClientRect(vw->hwnd, &cr);
-        POINT tl = { cr.left, cr.top };
-        POINT br = { cr.right, cr.bottom };
-        ClientToScreen(vw->hwnd, &tl);
-        ClientToScreen(vw->hwnd, &br);
-        RECT sr = { tl.x, tl.y, br.x, br.y };
         vw->captured = true;
         vw->have_last_pt = false;
-        ClipCursor(&sr);
-        rs_viewer_set_raw_mouse(vw, true);
         SetFocus(vw->hwnd);
-    } else if (vw->captured) {
+        rs_viewer_sync_mouse_capture(vw);
+    } else if (vw->captured || vw->cursor_clipped || vw->raw_mouse_registered) {
         rs_viewer_release_capture(vw);
     }
     rs_viewer_sync_kbd_hook(vw);
@@ -242,7 +270,8 @@ void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
             };
             rs_win_session_enqueue_input(vw->sess, &cmd);
         }
-    } else if (vw->captured && !vw->raw_mouse_registered) {
+    } else if (vw->captured && !vw->raw_mouse_registered &&
+               rs_win_session_get_mouse_mode(vw->sess) == RS_SPICE_MOUSE_MODE_SERVER) {
         if (vw->have_last_pt) {
             int dx = cx - vw->last_pt.x;
             int dy = cy - vw->last_pt.y;
@@ -262,7 +291,7 @@ void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {
 
 void rs_viewer_handle_raw_input(rs_viewer_win_t *vw, LPARAM lp) {
     if (vw == nullptr || vw->sess == nullptr || vw->disconnecting ||
-        !vw->captured || rs_win_session_is_abs_mouse(vw->sess)) {
+        !vw->captured || rs_win_session_get_mouse_mode(vw->sess) != RS_SPICE_MOUSE_MODE_SERVER) {
         return;
     }
     RAWINPUT raw;

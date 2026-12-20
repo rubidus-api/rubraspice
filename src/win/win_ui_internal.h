@@ -216,6 +216,7 @@ struct rs_viewer_win {
     bool                 have_last_pt;
     POINT                last_pt;
     bool                 raw_mouse_registered;
+    bool                 cursor_clipped;
     HBRUSH               bg_brush;
     HFONT                status_font;
     rs_sub_viewer_t      sub_views[RS_WIN_MAX_MONITORS - 1u];
@@ -299,6 +300,7 @@ void rs_viewer_sync_kbd_hook(rs_viewer_win_t *vw);
 void rs_viewer_clear_kbd_hook(rs_viewer_win_t *vw);
 void rs_viewer_detach_host_ime(HWND hwnd);
 void rs_viewer_send_ctrl_alt_del(rs_viewer_win_t *vw);
+void rs_viewer_sync_mouse_capture(rs_viewer_win_t *vw);
 void rs_viewer_release_capture(rs_viewer_win_t *vw);
 void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable);
 uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp);

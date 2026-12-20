@@ -93,7 +93,8 @@ struct rs_win_session {
     volatile LONG          stop_req;
     volatile LONG          frame_pending;
     volatile LONG          cursor_pending;
-    volatile LONG          abs_mouse;
+    volatile LONG          mouse_mode;      /* 0 unknown, RS_SPICE_MOUSE_MODE_SERVER (1), CLIENT (2) */
+    bool                   client_mouse_req_sent; /* main-thread only */
     uint64_t               start_tick_ms;
 
     CRITICAL_SECTION       state_lock;

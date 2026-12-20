@@ -1,10 +1,14 @@
-[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.12-en.pdf)
+[한국어](README.ko.md) | **English** · [Pages](https://rubidus-api.github.io/rubraspice/) · [Releases](https://github.com/rubidus-api/rubraspice/releases/latest) · [Manual](https://rubidus-api.github.io/rubraspice/en/manual/) · [PDF](https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.13-en.pdf)
 
 # RubraSpice
 
 Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib`](vendor/proven/VENDORED.md), [`slit_gui_lib`](vendor/slit/VENDORED.md), and direct Win32/WinAPI.
 
 ![RubraSpice viewer and floating top toolbar](screenshots/viewer-toolbar.png)
+
+## Background
+
+Native Windows x64 SPICE client written in ISO C23 using vendored `proven_c_lib`, `slit_gui_lib`, and direct Win32/WinAPI.
 
 ## Features
 
@@ -15,8 +19,8 @@ Native Windows x64 SPICE client written in ISO C23 using vendored [`proven_c_lib
 
 ## Download & Usage
 
-Download the single standalone executable (`rubraspice-0.2.12-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable. USB redirection optionally uses the open-source [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) filter driver if installed on Windows (download [`UsbDk_1.0.22_x64.msi`](https://github.com/daynix/UsbDk/releases/download/v1.00-22/UsbDk_1.0.22_x64.msi) and run it yourself; **Get UsbDk...** in the **USB Devices...** dialog shows the steps with the link and a copy button).
-For scripts and automation, the command-line runner `rubraspice-cli-0.2.12-linux-x86_64` (Linux x86-64, glibc 2.34 or newer) is a separate download on the same page: a bare executable, not inside any archive. See [manual chapter 6](docs/manual/en/guide/06-command-line-runner.md).
+Download the single standalone executable (`rubraspice-0.2.13-win-x64.exe`, or `rubraspice.exe`) from [GitHub Releases](https://github.com/rubidus-api/rubraspice/releases/latest) and run it directly — no archive extraction, installer, or extra DLLs are needed. Saved profiles and `[settings]` are stored in `rubraspice.ini` beside the executable. USB redirection optionally uses the open-source [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) filter driver if installed on Windows (download [`UsbDk_1.0.22_x64.msi`](https://github.com/daynix/UsbDk/releases/download/v1.00-22/UsbDk_1.0.22_x64.msi) and run it yourself; **Get UsbDk...** in the **USB Devices...** dialog shows the steps with the link and a copy button).
+For scripts and automation, the command-line runner `rubraspice-cli-0.2.13-linux-x86_64` (Linux x86-64, glibc 2.34 or newer) is a separate download on the same page: a bare executable, not inside any archive. See [manual chapter 6](docs/manual/en/guide/06-command-line-runner.md).
 
 
 ![RubraSpice Connections panel](screenshots/connections-panel.png)
@@ -28,7 +32,7 @@ For scripts and automation, the command-line runner `rubraspice-cli-0.2.12-linux
 
 ## Current Scope
 
-- **Supported (`v0.2.12`)**: SPICE ticket password (`AUTH_SPICE`) and SASL (`AUTH_SASL`: SSPI Kerberos `GSSAPI` + `PLAIN`-over-TLS), verified TLS or opt-in plaintext TCP, Direct3D 11 / DXGI presentation (`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) with GDI fallback, Main / Display (up to 4 monitors) / Cursor / Inputs channels, `vdagent` clipboard sync, file upload/download, HiDPI & `MONITORS_CONFIG` resolution control, Audio (`Playback`/`Record`), Shared Folder WebDAV (`spice-webdavd`), Smartcard (PC/SC), USB redirection (`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG decoding, live bandwidth/codec diagnostics, and separate timestamped **Messages & Log** window.
+- **Supported (`v0.2.13`)**: SPICE ticket password (`AUTH_SPICE`) and SASL (`AUTH_SASL`: SSPI Kerberos `GSSAPI` + `PLAIN`-over-TLS), verified TLS or opt-in plaintext TCP, Direct3D 11 / DXGI presentation (`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) with GDI fallback, Main / Display (up to 4 monitors) / Cursor / Inputs channels, `vdagent` clipboard sync, file upload/download, HiDPI & `MONITORS_CONFIG` resolution control, Audio (`Playback`/`Record`), Shared Folder WebDAV (`spice-webdavd`), Smartcard (PC/SC), USB redirection (`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG decoding, live bandwidth/codec diagnostics, and separate timestamped **Messages & Log** window.
 - **Planned / Deferred**: Extended P5 30-minute streaming soak, static `libopus` fallback, Virgl 3D (`GL` scanout), and live H.264 streams from a GStreamer-enabled SPICE server (decoding is verified with real H.264/VP8/VP9/HEVC frames on Windows 11).
 
 ## Architecture
@@ -56,6 +60,6 @@ Requires a C23 compiler (`gcc`/`clang` on Linux, `x86_64-w64-mingw32-gcc` for Wi
 - [Documentation Index](docs/manual/README.md) · [English Manual](docs/manual/en/README.md) · [한국어 매뉴얼](docs/manual/ko/README.md)
 - Online HTML & PDF: [rubidus-api.github.io/rubraspice/](https://rubidus-api.github.io/rubraspice/)
 
-## License
+## Copyright and license
 
 MIT License — see [LICENSE](LICENSE). Third-party notices are summarized in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (see also [`vendor/proven/THIRD_PARTY_NOTICES.md`](vendor/proven/THIRD_PARTY_NOTICES.md) and [`vendor/slit/LICENSE`](vendor/slit/LICENSE)).

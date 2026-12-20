@@ -56,6 +56,16 @@ typedef struct {
     uint32_t mouse_buttons_mask;
 } rs_input_tracker_t;
 
+bool rs_inputs_should_clip_cursor(
+    bool captured,
+    uint32_t mouse_mode,
+    bool window_active,
+    bool minimized);
+bool rs_inputs_should_request_client_mouse(
+    uint32_t supported_modes,
+    uint32_t current_mode,
+    bool *inout_req_sent);
+
 void rs_inputs_state_init(rs_inputs_state_t *st);
 proven_err_t rs_inputs_handle_msg(
     rs_inputs_state_t *st,

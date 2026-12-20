@@ -953,7 +953,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         if (wp == SIZE_MINIMIZED) {
             rs_viewer_release_capture(vw);
         } else if (vw->captured) {
-            rs_viewer_update_capture(vw, true);
+            rs_viewer_sync_mouse_capture(vw);
         }
         if (vw->scale_mode == RS_SCALE_AUTO_RESIZE && !vw->app->settings.force_resolution) {
             SetTimer(hwnd, IDT_AUTO_RESIZE, 300u, nullptr);
@@ -964,7 +964,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_MOVE:
     case WM_DISPLAYCHANGE:
         if (vw->captured && !IsIconic(hwnd)) {
-            rs_viewer_update_capture(vw, true);
+            rs_viewer_sync_mouse_capture(vw);
         }
         if (msg == WM_DISPLAYCHANGE) rs_viewer_repaint_all(vw);
         break;
@@ -1244,6 +1244,10 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
+    case WM_APP_MOUSE_MODE:
+        rs_viewer_sync_mouse_capture(vw);
+        return 0;
+
     case WM_APP_TOGGLE_CAPTURE:
         rs_viewer_update_capture(vw, !vw->captured);
         if (!vw->captured && vw->fullscreen && !vw->app->settings.toolbar_handle) {
@@ -1375,7 +1379,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 int tb_h = 0;
                 rs_viewer_toolbar_band(vw, nullptr, &tb_h, nullptr);
                 int pad_y = rs_win_scale_px(16, rs_win_get_dpi(hwnd));
-                if (pt.x < 0 || pt.x > cr.right || pt.y < 0 || pt.y > tb_h + pad_y) {
+                if (pt.x < 0 || pt.x >= cr.right || pt.y < 0 || pt.y > tb_h + pad_y) {
                     vw->tb_floating_vis = false;
                     rs_viewer_layout_toolbar(vw);
                     KillTimer(hwnd, IDT_TB_AUTOHIDE);
@@ -1551,11 +1555,12 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
     case WM_SETFOCUS:
         rs_viewer_sync_kbd_hook(vw);
+        rs_viewer_sync_mouse_capture(vw);
         return 0;
 
     case WM_KILLFOCUS:
-        /* Ignore focus moving to our own child toolbar so Fit/Key/Clip/Pin clicks don't drop Passthrough Input. */
-        if ((HWND)wp != vw->tb_hwnd) {
+        /* Ignore focus moving to our own child toolbar/handle so clicks don't drop Passthrough Input. */
+        if ((HWND)wp != vw->tb_hwnd && (HWND)wp != vw->tb_handle) {
             rs_viewer_release_capture(vw);
         }
         return 0;
@@ -1565,6 +1570,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             rs_viewer_release_capture(vw);
         } else {
             rs_viewer_sync_kbd_hook(vw);
+            rs_viewer_sync_mouse_capture(vw);
         }
         break;
 

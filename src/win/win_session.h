@@ -28,6 +28,7 @@ enum {
     WM_APP_XFER_UPDATE      = (WM_APP + 5),
     WM_APP_XFER_ASK         = (WM_APP + 6),
     WM_APP_MONITORS_CHANGED = (WM_APP + 7),
+    WM_APP_MOUSE_MODE       = (WM_APP + 8),
 };
 
 #define RS_WIN_MAX_MONITORS  4u
@@ -258,6 +259,7 @@ bool rs_win_session_sync_cursor(
     HCURSOR *inout_cursor,
     bool *out_visible,
     uint32_t scale_dpi);
+uint32_t rs_win_session_get_mouse_mode(rs_win_session_t *sess);
 bool rs_win_session_is_abs_mouse(rs_win_session_t *sess);
 bool rs_win_session_is_vdagent_connected(rs_win_session_t *sess);
 bool rs_win_session_is_webdav_connected(rs_win_session_t *sess);

@@ -6,6 +6,12 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-20
+
+### Fixed
+
+- In fullscreen mode with client (absolute) mouse mode, the host pointer is no longer confined to the viewer monitor and can move freely across all four edges (top, bottom, left, right) to adjacent monitors while keyboard passthrough stays active. Pointer confinement now applies only in server (relative) mouse mode while captured, active, and not minimized; `MAIN_MOUSE_MODE` updates request client mode once when newly advertised and update confinement immediately.
+
 ## [0.2.12] - 2026-12-19
 
 ### Added

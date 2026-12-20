@@ -19,6 +19,30 @@ static uint32_t rs_button_to_mask(uint8_t button) {
     }
 }
 
+bool rs_inputs_should_clip_cursor(
+    bool captured,
+    uint32_t mouse_mode,
+    bool window_active,
+    bool minimized) {
+    return captured && window_active && !minimized &&
+           mouse_mode == RS_SPICE_MOUSE_MODE_SERVER;
+}
+
+bool rs_inputs_should_request_client_mouse(
+    uint32_t supported_modes,
+    uint32_t current_mode,
+    bool *inout_req_sent) {
+    if (inout_req_sent == nullptr) return false;
+    if (current_mode == RS_SPICE_MOUSE_MODE_CLIENT ||
+        (supported_modes & RS_SPICE_MOUSE_MODE_CLIENT) == 0u) {
+        *inout_req_sent = false;
+        return false;
+    }
+    if (*inout_req_sent) return false;
+    *inout_req_sent = true;
+    return true;
+}
+
 void rs_inputs_state_init(rs_inputs_state_t *st) {
     if (st == nullptr) return;
     memset(st, 0, sizeof(*st));

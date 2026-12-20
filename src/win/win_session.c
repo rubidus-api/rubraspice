@@ -5,6 +5,7 @@
 #include "win_log.h"
 
 #include "proven/error.h"
+#include "rs_inputs.h"
 #include "rs_wire.h"
 
 #include <stdio.h>
@@ -169,6 +170,38 @@ static void rs_main_record_channels_list(
     }
 }
 
+static void rs_sess_apply_mouse_mode(
+    rs_win_session_t *s,
+    uint32_t supported_modes,
+    uint32_t cur_mode,
+    proven_net_deadline_t dl,
+    bool log_change) {
+    LONG next = (cur_mode == RS_SPICE_MOUSE_MODE_CLIENT || cur_mode == RS_SPICE_MOUSE_MODE_SERVER)
+        ? (LONG)cur_mode : 0L;
+    LONG prev = InterlockedExchange(&s->mouse_mode, next);
+    if (prev != next) {
+        if (log_change && next != 0L) {
+            rs_win_log_appendf_utf8(
+                "INFO",
+                "[Main] Mouse mode: %s",
+                (next == (LONG)RS_SPICE_MOUSE_MODE_CLIENT) ? "Client (absolute)" : "Server (relative)");
+        }
+        rs_sess_post_ui(s, WM_APP_MOUSE_MODE, (WPARAM)next, 0);
+    }
+    if (rs_inputs_should_request_client_mouse(supported_modes, cur_mode, &s->client_mouse_req_sent)) {
+        uint8_t mm_req[4];
+        rs_put_u32_le(mm_req, RS_SPICE_MOUSE_MODE_CLIENT);
+        proven_err_t mm_err = rs_spice_channel_write_msg(
+            &s->main_ch, RS_SPICE_MSGC_MAIN_MOUSE_MODE_REQUEST,
+            (proven_mem_view_t){ .ptr = mm_req, .size = 4u }, dl);
+        if (!proven_is_ok(mm_err)) {
+            s->client_mouse_req_sent = false;
+            rs_win_log_appendf_utf8("WARN", "[Main] MOUSE_MODE_REQUEST failed: %s [%s]",
+                                    proven_err_message(mm_err), proven_err_name(mm_err));
+        }
+    }
+}
+
 static proven_err_t rs_main_sub_cb(void *vctx, uint16_t sub_type, proven_mem_view_t sub_body) {
     rs_win_ch_ctx_t *ctx = (rs_win_ch_ctx_t *)vctx;
     rs_win_session_t *s = ctx->s;
@@ -180,8 +213,9 @@ static proven_err_t rs_main_sub_cb(void *vctx, uint16_t sub_type, proven_mem_vie
 
     case RS_SPICE_MSG_MAIN_MOUSE_MODE:
         if (sub_body.size >= 8u) {
+            uint32_t sup_modes = rs_get_u32_le(sub_body.ptr);
             uint32_t cur_mode = rs_get_u32_le(sub_body.ptr + 4u);
-            InterlockedExchange(&s->abs_mouse, (cur_mode == 2u) ? 1 : 0);
+            rs_sess_apply_mouse_mode(s, sup_modes, cur_mode, proven_net_deadline_in(2000u), true);
         }
         break;
 
@@ -630,18 +664,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         (unsigned)minit.agent_tokens);
 
     dl = proven_net_deadline_in(5000u);
-    InterlockedExchange(&s->abs_mouse, (minit.current_mouse_mode == 2u) ? 1 : 0);
-    if (minit.current_mouse_mode != 2u && (minit.supported_mouse_modes & 2u) != 0u) {
-        uint8_t mm_req[4];
-        rs_put_u32_le(mm_req, 2u);
-        proven_err_t mm_err = rs_spice_channel_write_msg(
-            &s->main_ch, RS_SPICE_MSGC_MAIN_MOUSE_MODE_REQUEST,
-            (proven_mem_view_t){ .ptr = mm_req, .size = 4u }, dl);
-        if (!proven_is_ok(mm_err)) {
-            rs_win_log_appendf_utf8("WARN", "[Main] MOUSE_MODE_REQUEST failed: %s [%s]",
-                                    proven_err_message(mm_err), proven_err_name(mm_err));
-        }
-    }
+    rs_sess_apply_mouse_mode(s, minit.supported_mouse_modes, minit.current_mouse_mode, dl, false);
     proven_err_t att_err = rs_spice_main_send_attach_channels(&s->main_ch, dl);
     if (!proven_is_ok(att_err)) {
         rs_main_cleanup_creds(s, &ca_pem);
@@ -1500,7 +1523,7 @@ void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
     snprintf(out->host, sizeof(out->host), "%s", s->profile.host);
     out->port = s->profile.port;
     out->use_tls = s->profile.use_tls;
-    out->abs_mouse = (InterlockedCompareExchange(&s->abs_mouse, 0, 0) != 0);
+    out->abs_mouse = (rs_win_session_get_mouse_mode(s) == RS_SPICE_MOUSE_MODE_CLIENT);
     out->uptime_ms = GetTickCount64() - s->start_tick_ms;
 
     EnterCriticalSection(&s->state_lock);
@@ -1670,9 +1693,14 @@ void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
     LeaveCriticalSection(&s->agent_lock);
 }
 
+uint32_t rs_win_session_get_mouse_mode(rs_win_session_t *s) {
+    if (s == nullptr) return 0u;
+    return (uint32_t)InterlockedCompareExchange(&s->mouse_mode, 0, 0);
+}
+
 bool rs_win_session_is_abs_mouse(rs_win_session_t *s) {
     if (s == nullptr) return true;
-    return InterlockedCompareExchange(&s->abs_mouse, 0, 0) != 0;
+    return rs_win_session_get_mouse_mode(s) == RS_SPICE_MOUSE_MODE_CLIENT;
 }
 
 #endif /* _WIN32 */

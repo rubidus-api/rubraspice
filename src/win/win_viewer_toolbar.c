@@ -9,9 +9,10 @@
 const wchar_t k_key_tooltip[] =
     L"Passthrough Input (Ctrl+Alt+F12)\r\n"
     L"\r\n"
-    L"Locks the mouse pointer inside the viewer area (for relative mouse mode) "
-    L"and forwards Windows system keys (Win, Alt+Tab, Alt+Esc, Alt+F4, PrintScreen) "
-    L"directly to the remote VM instead of your local desktop.\r\n"
+    L"Forwards Windows system keys (Win, Alt+Tab, Alt+Esc, Alt+F4, PrintScreen) "
+    L"directly to the remote VM instead of your local desktop. "
+    L"In relative (server) mouse mode it also locks the pointer inside the viewer area; "
+    L"in client (absolute) mouse mode the pointer stays free to move across monitors.\r\n"
     L"\r\n"
     L"Shortcuts:\r\n"
     L"  Ctrl+Alt+F12         Toggle Passthrough Input on/off\r\n"

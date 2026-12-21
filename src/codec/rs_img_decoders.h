@@ -9,8 +9,9 @@
 #include <stdint.h>
 
 /* Bounded dynamic GLZ history dictionary for cross-image GLZ_RGB / ZLIB_GLZ_RGB back-references */
-#define RS_GLZ_HIST_INIT_SLOTS 256u
-#define RS_GLZ_HIST_MAX_SLOTS  4096u
+#define RS_GLZ_HIST_INIT_SLOTS        256u
+#define RS_GLZ_HIST_MAX_SLOTS         16384u
+#define RS_GLZ_DICT_DEFAULT_MAX_BYTES (48u * 1024u * 1024u)
 
 typedef struct {
     uint64_t id;
@@ -25,7 +26,7 @@ typedef struct {
     uint32_t        cap;
     size_t          total_bytes;
     size_t          max_bytes;
-    uint32_t        next_slot;
+    uint32_t        count;
 } rs_glz_dict_t;
 
 void rs_glz_dict_init(rs_glz_dict_t *dict, size_t max_bytes);

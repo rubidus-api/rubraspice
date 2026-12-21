@@ -284,8 +284,8 @@ int rs_cli_connect(rs_cli_sess_t *s, proven_allocator_t alloc, const rs_cli_conn
         size_t n = rs_video_preference(vmask, 0u, pref, RS_VIDEO_PREF_MAX);
         if (n > 0u) (void)rs_spice_display_send_preferred_video_codecs(&s->disp_ch, pref, n, dl);
     }
-    if (!proven_is_ok(err = rs_spice_display_send_init(&s->disp_ch, 0u, 16u * 1024u * 1024u, 0u,
-                                                       8u * 1024u * 1024u, dl))) {
+    if (!proven_is_ok(err = rs_spice_display_send_init(&s->disp_ch, 0u, RS_DISPLAY_PIXMAP_CACHE_PIXELS, 0u,
+                                                       RS_DISPLAY_GLZ_WINDOW_PIXELS, dl))) {
         rs_cli_set_err(s, "display init", err);
         return 3;
     }

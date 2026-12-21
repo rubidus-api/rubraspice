@@ -8,6 +8,13 @@
 #include <limits.h>
 #include <string.h>
 
+static_assert(RS_DISPLAY_GLZ_WINDOW_PIXELS > 0u && RS_DISPLAY_GLZ_WINDOW_PIXELS <= (1u << 25),
+              "GLZ window must be in (0, LZ_MAX_WINDOW_SIZE]");
+static_assert(RS_DISPLAY_GLZ_DICT_MAX_BYTES >= (size_t)RS_DISPLAY_GLZ_WINDOW_PIXELS * 6u,
+              "GLZ dictionary needs at least 1.5x headroom over 4 Bpp window bytes");
+static_assert(RS_DISPLAY_DEFAULT_QUOTA >= (size_t)RS_DISPLAY_PIXMAP_CACHE_PIXELS * 4u,
+              "Display cache quota must cover advertised pixmap cache pixels");
+
 void rs_mark_dirty(rs_display_state_t *st, const rs_surface_t *dst, rs_spice_rect_t r) {
     if (st == nullptr || r.left >= r.right || r.top >= r.bottom) return;
     if (dst != nullptr) {
@@ -87,7 +94,7 @@ void rs_display_init(
     rs_cache_init_buckets(&st->cache);
     rs_palette_cache_init(&st->pal_cache);
     st->stats.last_error_img_type = 0xffu;
-    rs_glz_dict_init(&st->glz_dict, 32u * 1024u * 1024u);
+    rs_glz_dict_init(&st->glz_dict, RS_DISPLAY_GLZ_DICT_MAX_BYTES);
 }
 
 void rs_display_destroy(rs_display_state_t *st) {

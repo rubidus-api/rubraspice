@@ -7,7 +7,7 @@ RubraSpice is a standalone, statically linked Windows x64 SPICE client written i
 - **OS**: Windows 10 or Windows 11 (x64), Per-Monitor DPI v2 aware across all windows and dialogs.
 - **Network**: Reachable QEMU/KVM SPICE endpoint configured with verified TLS, SPICE ticket authentication (`AUTH_SPICE`), or SASL (`AUTH_SASL`: Kerberos `GSSAPI` / `PLAIN`).
 - **USB Redirection (optional)**: Requires [`daynix/UsbDk`](https://github.com/daynix/UsbDk) (Apache-2.0) installed on the Windows host. Download the newest installer, [`UsbDk_1.0.22_x64.msi`](https://github.com/daynix/UsbDk/releases/download/v1.00-22/UsbDk_1.0.22_x64.msi) (other builds and newer releases: [release page](https://github.com/daynix/UsbDk/releases/latest)), run it and accept the administrator prompt. **Get UsbDk...** in **USB Devices...** and **UsbDk (this PC)...** in **Guest Setup Help** show these steps with a link that opens your browser and a button that copies the address; RubraSpice itself never downloads or runs the installer.
-- **Download**: Download the standalone Windows x64 executable (`rubraspice-0.2.13-win-x64.exe`) from the GitHub Releases page and run it directly — no archive extraction, installer, or separate DLLs are needed.
+- **Download**: Download the standalone Windows x64 executable (`rubraspice-0.2.14-win-x64.exe`) from the GitHub Releases page and run it directly — no archive extraction, installer, or separate DLLs are needed.
 
 ## Connections Panel
 

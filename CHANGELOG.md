@@ -4,7 +4,15 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
-## [Unreleased]
+## [0.2.14] - 2026-12-22
+
+### Fixed
+
+- GLZ `LZ_TYPE_RGBA (9)` trailing alpha streams now use GLZ match decoding (`pixel_flag`, `image_flag`, `image_dist`, `long_pix`, `len += 2`, 1-byte literals) instead of plain LZ `ONE_BYTE`, preserving RGB bytes and leaving cross-image alpha values untouched (plain `LZ_RGB` RGBA keeps plain LZ decoding).
+- GLZ matches with `pixel_flag == 1 && long_pix == 1` now read `image_dist` (`image_flag` bytes) before the `pixel_ofs[17..24]` byte, matching live `libspice-server` wire order.
+- GLZ dictionary eviction now runs before inserting the newly decoded image so obsolete images do not consume budget or slots prematurely.
+- Palette-less 1-bit `LZ_PLT` (`PLT1_BE` / `PLT1_LE`, `num_pal == 0`) now falls back to `bit ? 0xffffffff : 0xff000000` to match `BITMAP` decoding.
+- Windows primary and extra Display channels now advertise an 8 Mi-pixel GLZ dictionary window (instead of `0`, which had silently disabled GLZ and Auto GLZ), backed by a 48 MiB (1.5× headroom) O(1) hash-indexed dictionary supporting up to 16,384 entries; `rubraspice-cli` shares the same constants.
 
 ## [0.2.13] - 2026-12-20
 

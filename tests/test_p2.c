@@ -1637,6 +1637,516 @@ static int test_display_batch1b_draw_qmask_cache_and_limits(void) {
     return 0;
 }
 
+static size_t p2_write_glz_hdr(
+    uint8_t *dst,
+    uint8_t type_byte,
+    uint32_t w,
+    uint32_t h,
+    uint32_t stride,
+    uint64_t glz_id,
+    uint32_t win_head_dist) {
+    rs_put_u32_le(dst + 0, 0x4c5a2020u);
+    put_u32_be(dst + 4, 0x00010001u);
+    dst[8] = type_byte;
+    put_u32_be(dst + 9, w);
+    put_u32_be(dst + 13, h);
+    put_u32_be(dst + 17, stride);
+    for (int i = 0; i < 8; ++i) {
+        dst[21 + i] = (uint8_t)((glz_id >> (56 - i * 8)) & 0xffu);
+    }
+    put_u32_be(dst + 29, win_head_dist);
+    return 33u;
+}
+
+static size_t p2_append_glz_rle_len(uint8_t *dst, size_t len) {
+    /* Emits pixel_flag=0, pixel_ofs=0, image_flag=0, image_dist=0 (intra-image ofs=1) */
+    size_t p = 0u;
+    if (len < 7u) {
+        dst[p++] = (uint8_t)(len << 5);
+    } else {
+        dst[p++] = (uint8_t)(7u << 5);
+        size_t rem = len - 7u;
+        while (rem >= 255u) {
+            dst[p++] = 255u;
+            rem -= 255u;
+        }
+        dst[p++] = (uint8_t)rem;
+    }
+    dst[p++] = 0u;
+    dst[p++] = 0u;
+    return p;
+}
+
+static int test_glz_rgba_longpix_and_plt1(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+
+    /* 1. Real QEMU libspice-server GLZ LZ_TYPE_RGBA wire vector (2x20, dsize=61, id=2, whd=2, top_down=0) */
+    {
+        rs_glz_dict_t dict;
+        rs_glz_dict_init(&dict, 1024u * 1024u);
+
+        uint8_t ref0_msg[4u + 33u + 1u + 40u * 4u] = { 0 };
+        size_t rp = p2_write_glz_hdr(ref0_msg + 4u, (uint8_t)((1u << 4) | 9u), 2u, 20u, 8u, 0u, 0u);
+        ref0_msg[4u + rp++] = 31u; /* 32 RGB literals */
+        for (uint32_t i = 0u; i < 32u; ++i) {
+            ref0_msg[4u + rp++] = (uint8_t)i;
+            ref0_msg[4u + rp++] = (uint8_t)(i + 1u);
+            ref0_msg[4u + rp++] = (uint8_t)(i + 2u);
+        }
+        ref0_msg[4u + rp++] = 7u; /* 8 RGB literals */
+        for (uint32_t i = 32u; i < 40u; ++i) {
+            ref0_msg[4u + rp++] = (uint8_t)i;
+            ref0_msg[4u + rp++] = (uint8_t)(i + 1u);
+            ref0_msg[4u + rp++] = (uint8_t)(i + 2u);
+        }
+        ref0_msg[4u + rp++] = 0u; /* 1 alpha literal (0x22) */
+        ref0_msg[4u + rp++] = 0x22u;
+        rp += p2_append_glz_rle_len(ref0_msg + 4u + rp, 37u); /* 37+2 = 39 repeats of 0x22 */
+        rs_put_u32_le(ref0_msg, (uint32_t)rp);
+        uint8_t ref0_out[2u * 20u * 4u] = { 0 };
+        proven_err_t err = rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 0u,
+            (proven_mem_view_t){ .ptr = ref0_msg, .size = 4u + rp }, 0u,
+            2u, 20u, &dict, ref0_out, sizeof(ref0_out));
+        P2_ASSERT(err == PROVEN_OK);
+
+        static const uint8_t k_wire_61[61] = {
+            0x20, 0x20, 0x5a, 0x4c, 0x00, 0x01, 0x00, 0x01,
+            0x09, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+            0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+            0x02, 0x01, 0x32, 0x38, 0x3f, 0x31, 0x37, 0x3f,
+            0xe2, 0x1d, 0x00, 0x02, 0x01, 0x22, 0x2a, 0x33,
+            0x24, 0x2c, 0x36, 0x01, 0xff, 0xff, 0xe0, 0x1b,
+            0x00, 0x00, 0x01, 0xff, 0xff,
+        };
+        uint8_t msg[4u + sizeof(k_wire_61)];
+        rs_put_u32_le(msg, (uint32_t)sizeof(k_wire_61));
+        memcpy(msg + 4u, k_wire_61, sizeof(k_wire_61));
+        uint8_t out[2u * 20u * 4u] = { 0 };
+        bool has_alpha = false;
+        err = rs_decode_lz_ex(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 2u,
+            (proven_mem_view_t){ .ptr = msg, .size = sizeof(msg) }, 0u,
+            2u, 20u, &dict, nullptr, out, sizeof(out), &has_alpha);
+        P2_ASSERT(err == PROVEN_OK);
+        P2_ASSERT(has_alpha);
+        P2_ASSERT(rs_glz_dict_find(&dict, 2u) != nullptr);
+
+        /* Flipped top-down: row 0 = wire px 38,39; row 19 = wire px 0,1; middle = ref0 px 2..37 with alpha 0xff */
+        P2_ASSERT(out[0] == 0x22u && out[1] == 0x2au && out[2] == 0x33u && out[3] == 0xffu);
+        P2_ASSERT(out[4] == 0x24u && out[5] == 0x2cu && out[6] == 0x36u && out[7] == 0xffu);
+        P2_ASSERT(out[19u * 8u + 0u] == 0x32u && out[19u * 8u + 1u] == 0x38u &&
+                  out[19u * 8u + 2u] == 0x3fu && out[19u * 8u + 3u] == 0xffu);
+        P2_ASSERT(out[19u * 8u + 4u] == 0x31u && out[19u * 8u + 5u] == 0x37u &&
+                  out[19u * 8u + 6u] == 0x3fu && out[19u * 8u + 7u] == 0xffu);
+        for (uint32_t y = 1u; y <= 18u; ++y) {
+            for (uint32_t x = 0u; x < 2u; ++x) {
+                uint32_t wire_idx = (19u - y) * 2u + x;
+                const uint8_t *px = out + (y * 2u + x) * 4u;
+                P2_ASSERT(px[0] == (uint8_t)wire_idx &&
+                          px[1] == (uint8_t)(wire_idx + 1u) &&
+                          px[2] == (uint8_t)(wire_idx + 2u) &&
+                          px[3] == 0xffu);
+            }
+        }
+        rs_glz_dict_reset(alloc, &dict);
+    }
+
+    /* 2. GLZ LZ_TYPE_RGBA cross-image alpha back-reference preserves RGB and does NOT force alpha to 0xff */
+    {
+        rs_glz_dict_t dict;
+        rs_glz_dict_init(&dict, 1024u * 1024u);
+
+        uint8_t m1[128] = { 0 };
+        size_t p1 = p2_write_glz_hdr(m1 + 4u, (uint8_t)((1u << 4) | 9u), 2u, 2u, 8u, 1u, 0u);
+        m1[4u + p1++] = 3u; /* 4 RGB literals */
+        for (uint8_t i = 0u; i < 12u; ++i) m1[4u + p1++] = (uint8_t)(0x10u + i);
+        m1[4u + p1++] = 3u; /* 4 alpha literals */
+        m1[4u + p1++] = 0x10u;
+        m1[4u + p1++] = 0x20u;
+        m1[4u + p1++] = 0x30u;
+        m1[4u + p1++] = 0x40u;
+        rs_put_u32_le(m1, (uint32_t)p1);
+        uint8_t out1[16] = { 0 };
+        P2_ASSERT(rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 1u,
+            (proven_mem_view_t){ .ptr = m1, .size = 4u + p1 }, 0u,
+            2u, 2u, &dict, out1, sizeof(out1)) == PROVEN_OK);
+
+        uint8_t m2[128] = { 0 };
+        size_t p2 = p2_write_glz_hdr(m2 + 4u, (uint8_t)((1u << 4) | 9u), 2u, 2u, 8u, 2u, 1u);
+        m2[4u + p2++] = 3u; /* 4 new RGB literals */
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            m2[4u + p2++] = (uint8_t)(0x50u + i);
+            m2[4u + p2++] = (uint8_t)(0x60u + i);
+            m2[4u + p2++] = (uint8_t)(0x70u + i);
+        }
+        /* Alpha GLZ match: len=1 (+2 => 3), pf=0, pixel_ofs=1, image_flag=0, image_dist=1 */
+        m2[4u + p2++] = (uint8_t)((1u << 5) | 1u);
+        m2[4u + p2++] = 0x00u;
+        m2[4u + p2++] = 0x01u;
+        m2[4u + p2++] = 0u; /* 1 literal alpha = 0x55 */
+        m2[4u + p2++] = 0x55u;
+        rs_put_u32_le(m2, (uint32_t)p2);
+        uint8_t out2[16] = { 0 };
+        P2_ASSERT(rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 2u,
+            (proven_mem_view_t){ .ptr = m2, .size = 4u + p2 }, 0u,
+            2u, 2u, &dict, out2, sizeof(out2)) == PROVEN_OK);
+
+        const uint8_t exp_a[4] = { 0x20u, 0x30u, 0x40u, 0x55u };
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            P2_ASSERT(out2[i * 4u + 0u] == (uint8_t)(0x50u + i));
+            P2_ASSERT(out2[i * 4u + 1u] == (uint8_t)(0x60u + i));
+            P2_ASSERT(out2[i * 4u + 2u] == (uint8_t)(0x70u + i));
+            P2_ASSERT(out2[i * 4u + 3u] == exp_a[i]);
+        }
+        rs_glz_dict_reset(alloc, &dict);
+    }
+
+    /* 3. pixel_flag == 1 && long_pix == 1 with image_flag == 0, 1, 2 (image_dist BEFORE long_pix) + truncation */
+    {
+        const uint32_t bw = 512u, bh = 260u;
+        const size_t big_sz = (size_t)bw * (size_t)bh * 4u;
+        proven_result_mem_mut_t bm = alloc.alloc_fn(alloc.ctx, big_sz, 16u);
+        P2_ASSERT(proven_is_ok(bm.err));
+        uint8_t *big_out = bm.value.ptr;
+
+        rs_glz_dict_t dict;
+        rs_glz_dict_init(&dict, 2u * 1024u * 1024u);
+
+        uint8_t m10[640] = { 0 };
+        size_t p = p2_write_glz_hdr(m10 + 4u, (uint8_t)((1u << 4) | 8u), bw, bh, bw * 4u, 10u, 0u);
+        m10[4u + p++] = 1u; /* 2 literals: idx 0 and idx 1 */
+        m10[4u + p++] = 0x11u; m10[4u + p++] = 0x22u; m10[4u + p++] = 0x33u;
+        m10[4u + p++] = 0x05u; m10[4u + p++] = 0x06u; m10[4u + p++] = 0x07u;
+        p += p2_append_glz_rle_len(m10 + 4u + p, 131073u); /* idx 2..131074 */
+        m10[4u + p++] = 3u; /* 4 sentinel literals at idx 131075..131078 */
+        m10[4u + p++] = 0xa1u; m10[4u + p++] = 0xb1u; m10[4u + p++] = 0xc1u;
+        m10[4u + p++] = 0xa2u; m10[4u + p++] = 0xb2u; m10[4u + p++] = 0xc2u;
+        m10[4u + p++] = 0xa3u; m10[4u + p++] = 0xb3u; m10[4u + p++] = 0xc3u;
+        m10[4u + p++] = 0xa4u; m10[4u + p++] = 0xb4u; m10[4u + p++] = 0xc4u;
+        /* idx 131079: intra-image pf=1, image_flag=0, long_pix=1 -> pixel_ofs=0x20006 (ofs=131079 -> idx 0) */
+        m10[4u + p++] = (uint8_t)((1u << 5) | 0x10u | 0x06u);
+        m10[4u + p++] = 0x00u;
+        m10[4u + p++] = 0x20u; /* image_flag=0, long_pix=1 */
+        m10[4u + p++] = 0x01u; /* pixel_ofs[17..24] = 1 */
+        p += p2_append_glz_rle_len(m10 + 4u + p, 2040u); /* idx 131080..133119 */
+        rs_put_u32_le(m10, (uint32_t)p);
+
+        proven_err_t err = rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 10u,
+            (proven_mem_view_t){ .ptr = m10, .size = 4u + p }, 0u,
+            bw, bh, &dict, big_out, big_sz);
+        if (err == PROVEN_OK) {
+            const uint8_t *px = big_out + 131079u * 4u;
+            if (px[0] != 0x11u || px[1] != 0x22u || px[2] != 0x33u || px[3] != 0xffu) {
+                err = PROVEN_ERR_INVALID_FORMAT;
+            }
+        }
+        alloc.free_fn(alloc.ctx, big_out);
+        if (err != PROVEN_OK) {
+            rs_glz_dict_reset(alloc, &dict);
+            P2_ASSERT(err == PROVEN_OK);
+        }
+
+        /* id=15 (2x1, whd=5): pf=1, image_flag=1, long_pix=1, image_dist=5 BEFORE long_pix=1 */
+        uint8_t m15[64] = { 0 };
+        size_t p15 = p2_write_glz_hdr(m15 + 4u, (uint8_t)((1u << 4) | 8u), 2u, 1u, 8u, 15u, 5u);
+        m15[4u + p15++] = (uint8_t)((2u << 5) | 0x10u | 0x03u);
+        m15[4u + p15++] = 0x00u;
+        m15[4u + p15++] = 0x60u; /* image_flag=1, long_pix=1 */
+        m15[4u + p15++] = 0x05u; /* image_dist = 5 (FIRST) */
+        m15[4u + p15++] = 0x01u; /* pixel_ofs[17..24] = 1 (SECOND) -> 0x20003 = 131075 */
+        rs_put_u32_le(m15, (uint32_t)p15);
+        uint8_t out15[8] = { 0 };
+        err = rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 15u,
+            (proven_mem_view_t){ .ptr = m15, .size = 4u + p15 }, 0u,
+            2u, 1u, &dict, out15, sizeof(out15));
+        if (err != PROVEN_OK ||
+            out15[0] != 0xa1u || out15[1] != 0xb1u || out15[2] != 0xc1u || out15[3] != 0xffu ||
+            out15[4] != 0xa2u || out15[5] != 0xb2u || out15[6] != 0xc2u || out15[7] != 0xffu) {
+            rs_glz_dict_reset(alloc, &dict);
+            P2_ASSERT(err == PROVEN_OK);
+            P2_ASSERT(false);
+        }
+
+        /* id=268 (2x1, whd=260): pf=1, image_flag=2, long_pix=1, image_dist=0x0102 (258) BEFORE long_pix=1 */
+        uint8_t m268[64] = { 0 };
+        size_t p268 = p2_write_glz_hdr(m268 + 4u, (uint8_t)((1u << 4) | 8u), 2u, 1u, 8u, 268u, 260u);
+        m268[4u + p268++] = (uint8_t)((2u << 5) | 0x10u | 0x05u);
+        m268[4u + p268++] = 0x00u;
+        m268[4u + p268++] = 0xa0u; /* image_flag=2, long_pix=1 */
+        m268[4u + p268++] = 0x02u; /* image_dist lo */
+        m268[4u + p268++] = 0x01u; /* image_dist hi -> 258 (268 - 258 = 10) */
+        m268[4u + p268++] = 0x01u; /* pixel_ofs[17..24] = 1 -> 0x20005 = 131077 */
+        rs_put_u32_le(m268, (uint32_t)p268);
+        uint8_t out268[8] = { 0 };
+        err = rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 268u,
+            (proven_mem_view_t){ .ptr = m268, .size = 4u + p268 }, 0u,
+            2u, 1u, &dict, out268, sizeof(out268));
+        if (err != PROVEN_OK ||
+            out268[0] != 0xa3u || out268[1] != 0xb3u || out268[2] != 0xc3u || out268[3] != 0xffu ||
+            out268[4] != 0xa4u || out268[5] != 0xb4u || out268[6] != 0xc4u || out268[7] != 0xffu) {
+            rs_glz_dict_reset(alloc, &dict);
+            P2_ASSERT(err == PROVEN_OK);
+            P2_ASSERT(false);
+        }
+
+        /* Dropping trailing long_pix byte must fail with PROVEN_ERR_INVALID_FORMAT */
+        uint8_t m_trunc[64] = { 0 };
+        memcpy(m_trunc, m268, 4u + p268 - 1u);
+        rs_put_u32_le(m_trunc, (uint32_t)(p268 - 1u));
+        err = rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 269u,
+            (proven_mem_view_t){ .ptr = m_trunc, .size = 4u + p268 - 1u }, 0u,
+            2u, 1u, &dict, out268, sizeof(out268));
+        rs_glz_dict_reset(alloc, &dict);
+        P2_ASSERT(err == PROVEN_ERR_INVALID_FORMAT);
+    }
+
+    /* 4. Evict-before-insert budget check */
+    {
+        rs_glz_dict_t dict;
+        rs_glz_dict_init(&dict, 32u); /* fits exactly two 2x2 (16-byte) images */
+        uint8_t out[16] = { 0 };
+
+        uint8_t m1[64] = { 0 };
+        size_t p1 = p2_write_glz_hdr(m1 + 4u, (uint8_t)((1u << 4) | 8u), 2u, 2u, 8u, 1u, 0u);
+        m1[4u + p1++] = 0u; m1[4u + p1++] = 1u; m1[4u + p1++] = 2u; m1[4u + p1++] = 3u;
+        p1 += p2_append_glz_rle_len(m1 + 4u + p1, 3u);
+        rs_put_u32_le(m1, (uint32_t)p1);
+        P2_ASSERT(rs_decode_lz(alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 1u,
+                               (proven_mem_view_t){ .ptr = m1, .size = 4u + p1 },
+                               0u, 2u, 2u, &dict, out, sizeof(out)) == PROVEN_OK);
+
+        uint8_t m2[64] = { 0 };
+        size_t p2 = p2_write_glz_hdr(m2 + 4u, (uint8_t)((1u << 4) | 8u), 2u, 2u, 8u, 2u, 1u);
+        m2[4u + p2++] = 0u; m2[4u + p2++] = 9u; m2[4u + p2++] = 8u; m2[4u + p2++] = 7u;
+        p2 += p2_append_glz_rle_len(m2 + 4u + p2, 3u);
+        rs_put_u32_le(m2, (uint32_t)p2);
+        P2_ASSERT(rs_decode_lz(alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 2u,
+                               (proven_mem_view_t){ .ptr = m2, .size = 4u + p2 },
+                               0u, 2u, 2u, &dict, out, sizeof(out)) == PROVEN_OK);
+
+        /* id=3 (whd=1 -> min_keep=2) references id=2; evicting id=1 first keeps id=2 and id=3 within 32B */
+        uint8_t m3[64] = { 0 };
+        size_t p3 = p2_write_glz_hdr(m3 + 4u, (uint8_t)((1u << 4) | 8u), 2u, 2u, 8u, 3u, 1u);
+        m3[4u + p3++] = (uint8_t)(4u << 5); /* len=4, pf=0, pixel_ofs=0 */
+        m3[4u + p3++] = 0x00u;
+        m3[4u + p3++] = 0x01u; /* image_dist=1 -> id=2 */
+        rs_put_u32_le(m3, (uint32_t)p3);
+        proven_err_t err = rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 3u,
+            (proven_mem_view_t){ .ptr = m3, .size = 4u + p3 },
+            0u, 2u, 2u, &dict, out, sizeof(out));
+        bool ok = (err == PROVEN_OK &&
+                   rs_glz_dict_find(&dict, 1u) == nullptr &&
+                   rs_glz_dict_find(&dict, 2u) != nullptr &&
+                   rs_glz_dict_find(&dict, 3u) != nullptr &&
+                   dict.total_bytes == 32u);
+        rs_glz_dict_reset(alloc, &dict);
+        P2_ASSERT(ok);
+    }
+
+    /* 5. Plain LZ_RGB LZ_TYPE_RGBA uses plain LZ ONE_BYTE alpha match (3 bytes: 1 lit + 2 match bytes) */
+    {
+        uint8_t lz[64] = { 0 };
+        uint8_t *hb = lz + 4u;
+        rs_put_u32_le(hb + 0, 0x4c5a2020u);
+        put_u32_be(hb + 4, 0x00010001u);
+        put_u32_be(hb + 8, 9u); /* RS_LZ_TYPE_RGBA */
+        put_u32_be(hb + 12, 2u);
+        put_u32_be(hb + 16, 2u);
+        put_u32_be(hb + 20, 8u);
+        put_u32_be(hb + 24, 0u); /* top_down = 0 */
+        size_t lp = 28u;
+        hb[lp++] = 3u; /* 4 RGB literals */
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            hb[lp++] = (uint8_t)(10u + i);
+            hb[lp++] = (uint8_t)(20u + i);
+            hb[lp++] = (uint8_t)(30u + i);
+        }
+        hb[lp++] = 0u; hb[lp++] = 0x77u; /* 1 alpha literal */
+        hb[lp++] = (uint8_t)(1u << 5); hb[lp++] = 0x00u; /* plain LZ ONE_BYTE: len=1+2=3, ofs=1 */
+        rs_put_u32_le(lz, (uint32_t)lp);
+
+        uint8_t out[16] = { 0 };
+        bool has_alpha = false;
+        P2_ASSERT(rs_decode_lz_ex(
+            alloc, RS_SPICE_IMAGE_TYPE_LZ_RGB, 0u,
+            (proven_mem_view_t){ .ptr = lz, .size = 4u + lp }, 0u,
+            2u, 2u, nullptr, nullptr, out, sizeof(out), &has_alpha) == PROVEN_OK);
+        P2_ASSERT(has_alpha);
+        /* top_down=0: row 0 = wire px 2,3; row 1 = wire px 0,1 */
+        P2_ASSERT(out[0] == 12u && out[1] == 22u && out[2] == 32u && out[3] == 0x77u);
+        P2_ASSERT(out[4] == 13u && out[5] == 23u && out[6] == 33u && out[7] == 0x77u);
+        P2_ASSERT(out[8] == 10u && out[9] == 20u && out[10] == 30u && out[11] == 0x77u);
+        P2_ASSERT(out[12] == 11u && out[13] == 21u && out[14] == 31u && out[15] == 0x77u);
+    }
+
+    /* 6. Palette-less 1-bit LZ_PLT (PLT1_BE and PLT1_LE with pal_off=0) */
+    {
+        for (uint32_t lt = 1u; lt <= 2u; ++lt) { /* 1=PLT1_LE, 2=PLT1_BE */
+            uint8_t msg[5u + 4u + 28u + 2u] = { 0 };
+            msg[0] = 0u; /* flags */
+            rs_put_u32_le(msg + 1, 30u); /* data_size */
+            rs_put_u32_le(msg + 5, 0u);  /* pal_off = 0 (num_pal = 0) */
+            uint8_t *b = msg + 9u;
+            rs_put_u32_le(b + 0, 0x4c5a2020u);
+            put_u32_be(b + 4, 0x00010001u);
+            put_u32_be(b + 8, lt);
+            put_u32_be(b + 12, 4u);
+            put_u32_be(b + 16, 1u);
+            put_u32_be(b + 20, 1u);
+            put_u32_be(b + 24, 1u);
+            b[28] = 0u; /* 1 literal byte */
+            b[29] = (lt == 2u) ? 0xa0u : 0x05u; /* bits 1,0,1,0 */
+
+            uint8_t out[16] = { 0 };
+            P2_ASSERT(rs_decode_lz(
+                alloc, RS_SPICE_IMAGE_TYPE_LZ_PLT, 0u,
+                (proven_mem_view_t){ .ptr = msg, .size = sizeof(msg) }, 0u,
+                4u, 1u, nullptr, out, sizeof(out)) == PROVEN_OK);
+            P2_ASSERT(rs_get_u32_le(out + 0u) == 0xffffffffu);
+            P2_ASSERT(rs_get_u32_le(out + 4u) == 0xff000000u);
+            P2_ASSERT(rs_get_u32_le(out + 8u) == 0xffffffffu);
+            P2_ASSERT(rs_get_u32_le(out + 12u) == 0xff000000u);
+        }
+    }
+
+    return 0;
+}
+
+static int test_glz_dict_window_and_hash(void) {
+    proven_allocator_t alloc = proven_heap_allocator();
+
+    /* 1. Window/headroom contract configured by rs_display_init */
+    {
+        rs_display_state_t st;
+        rs_display_init(&st, alloc, 0u);
+        bool ok = (RS_DISPLAY_GLZ_WINDOW_PIXELS > 0u &&
+                   RS_DISPLAY_GLZ_WINDOW_PIXELS <= (1u << 25) &&
+                   RS_DISPLAY_GLZ_DICT_MAX_BYTES >= (size_t)RS_DISPLAY_GLZ_WINDOW_PIXELS * 6u &&
+                   RS_GLZ_HIST_MAX_SLOTS >= 16384u &&
+                   st.glz_dict.max_bytes == RS_DISPLAY_GLZ_DICT_MAX_BYTES &&
+                   st.glz_dict.count == 0u &&
+                   st.glz_dict.total_bytes == 0u);
+        rs_display_destroy(&st);
+        P2_ASSERT(ok);
+    }
+
+    /* 2. Open-addressed hash collision, wraparound, backward-shift eviction, and ID replace */
+    {
+        rs_glz_dict_t dict;
+        rs_glz_dict_init(&dict, 1024u * 1024u);
+        const uint64_t ids[] = { 255u, 511u, 767u, 0u, 256u, 512u };
+        uint8_t out[4] = { 0 };
+        for (size_t i = 0u; i < 6u; ++i) {
+            uint8_t m[64] = { 0 };
+            size_t p = p2_write_glz_hdr(m + 4u, (uint8_t)((1u << 4) | 8u), 1u, 1u, 4u, ids[i], 1000u);
+            m[4u + p++] = 0u;
+            m[4u + p++] = (uint8_t)(10u + i);
+            m[4u + p++] = (uint8_t)(20u + i);
+            m[4u + p++] = (uint8_t)(30u + i);
+            rs_put_u32_le(m, (uint32_t)p);
+            P2_ASSERT(rs_decode_lz(
+                alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, ids[i],
+                (proven_mem_view_t){ .ptr = m, .size = 4u + p }, 0u,
+                1u, 1u, &dict, out, sizeof(out)) == PROVEN_OK);
+        }
+        P2_ASSERT(dict.count == 6u && dict.total_bytes == 24u);
+
+        /* Trigger win_head_dist eviction: id=1500, whd=1000 -> min_keep=500 (evicts 0, 255, 256) */
+        {
+            uint8_t m[64] = { 0 };
+            size_t p = p2_write_glz_hdr(m + 4u, (uint8_t)((1u << 4) | 8u), 1u, 1u, 4u, 1500u, 1000u);
+            m[4u + p++] = 0u;
+            m[4u + p++] = 0xaau; m[4u + p++] = 0xbbu; m[4u + p++] = 0xccu;
+            rs_put_u32_le(m, (uint32_t)p);
+            P2_ASSERT(rs_decode_lz(
+                alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 1500u,
+                (proven_mem_view_t){ .ptr = m, .size = 4u + p }, 0u,
+                1u, 1u, &dict, out, sizeof(out)) == PROVEN_OK);
+        }
+        bool ok = (dict.count == 4u && dict.total_bytes == 16u &&
+                   rs_glz_dict_find(&dict, 0u) == nullptr &&
+                   rs_glz_dict_find(&dict, 255u) == nullptr &&
+                   rs_glz_dict_find(&dict, 256u) == nullptr);
+        const rs_glz_entry_t *e511 = rs_glz_dict_find(&dict, 511u);
+        const rs_glz_entry_t *e767 = rs_glz_dict_find(&dict, 767u);
+        const rs_glz_entry_t *e512 = rs_glz_dict_find(&dict, 512u);
+        const rs_glz_entry_t *e1500 = rs_glz_dict_find(&dict, 1500u);
+        ok = ok && e511 != nullptr && e511->bgra[0] == 11u &&
+                   e767 != nullptr && e767->bgra[0] == 12u &&
+                   e512 != nullptr && e512->bgra[0] == 15u &&
+                   e1500 != nullptr && e1500->bgra[0] == 0xaau;
+
+        /* Replace existing ID 511 without changing count/total_bytes */
+        {
+            uint8_t m[64] = { 0 };
+            size_t p = p2_write_glz_hdr(m + 4u, (uint8_t)((1u << 4) | 8u), 1u, 1u, 4u, 511u, 1000u);
+            m[4u + p++] = 0u;
+            m[4u + p++] = 0x55u; m[4u + p++] = 0x66u; m[4u + p++] = 0x77u;
+            rs_put_u32_le(m, (uint32_t)p);
+            P2_ASSERT(rs_decode_lz(
+                alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 511u,
+                (proven_mem_view_t){ .ptr = m, .size = 4u + p }, 0u,
+                1u, 1u, &dict, out, sizeof(out)) == PROVEN_OK);
+        }
+        e511 = rs_glz_dict_find(&dict, 511u);
+        ok = ok && dict.count == 4u && dict.total_bytes == 16u &&
+                   e511 != nullptr && e511->bgra[0] == 0x55u && e511->bgra[1] == 0x66u && e511->bgra[2] == 0x77u;
+        rs_glz_dict_reset(alloc, &dict);
+        P2_ASSERT(ok && dict.count == 0u && dict.total_bytes == 0u);
+    }
+
+    /* 3. High-slot growth (> 4096 entries) with rehash and cross-image ref at image_dist=5000 */
+    {
+        rs_glz_dict_t dict;
+        rs_glz_dict_init(&dict, 1024u * 1024u);
+        uint8_t out[4] = { 0 };
+        for (uint64_t gid = 1u; gid <= 5000u; ++gid) {
+            uint8_t m[64] = { 0 };
+            size_t p = p2_write_glz_hdr(m + 4u, (uint8_t)((1u << 4) | 8u), 1u, 1u, 4u, gid, 5000u);
+            m[4u + p++] = 0u;
+            m[4u + p++] = (uint8_t)(gid & 0xffu);
+            m[4u + p++] = (uint8_t)((gid >> 8) & 0xffu);
+            m[4u + p++] = 0x33u;
+            rs_put_u32_le(m, (uint32_t)p);
+            P2_ASSERT(rs_decode_lz(
+                alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, gid,
+                (proven_mem_view_t){ .ptr = m, .size = 4u + p }, 0u,
+                1u, 1u, &dict, out, sizeof(out)) == PROVEN_OK);
+        }
+        bool ok = (dict.count == 5000u &&
+                   rs_glz_dict_find(&dict, 1u) != nullptr &&
+                   rs_glz_dict_find(&dict, 2500u) != nullptr &&
+                   rs_glz_dict_find(&dict, 5000u) != nullptr);
+
+        /* Decode id=5001 referencing id=1 (image_dist=5000 = 8 + (0x4e << 6)) */
+        uint8_t mref[64] = { 0 };
+        size_t pref = p2_write_glz_hdr(mref + 4u, (uint8_t)((1u << 4) | 8u), 1u, 1u, 4u, 5001u, 5000u);
+        mref[4u + pref++] = (uint8_t)(1u << 5); /* len=1, pf=0, pixel_ofs=0 */
+        mref[4u + pref++] = 0x00u;
+        mref[4u + pref++] = (uint8_t)((1u << 6) | 8u); /* image_flag=1, low 6 bits=8 */
+        mref[4u + pref++] = 0x4eu; /* high bits=78 -> 8 + 78*64 = 5000 */
+        rs_put_u32_le(mref, (uint32_t)pref);
+        proven_err_t err = rs_decode_lz(
+            alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 5001u,
+            (proven_mem_view_t){ .ptr = mref, .size = 4u + pref }, 0u,
+            1u, 1u, &dict, out, sizeof(out));
+        ok = ok && (err == PROVEN_OK && out[0] == 1u && out[1] == 0u && out[2] == 0x33u && out[3] == 0xffu);
+        rs_glz_dict_reset(alloc, &dict);
+        P2_ASSERT(ok && dict.count == 0u && dict.total_bytes == 0u);
+    }
+
+    return 0;
+}
+
 int test_p2_run_all(void) {
     if (test_surface_lifecycle_and_fills() != 0) return 1;
     if (test_draw_copy_bitmap_cache_and_clip() != 0) return 1;
@@ -1645,6 +2155,8 @@ int test_p2_run_all(void) {
     if (test_stream_v2_create_clip_and_crop() != 0) return 1;
     if (test_stream_bottom_up_and_inline_clip() != 0) return 1;
     if (test_codec_v2_lz_glz_lz4_and_alpha() != 0) return 1;
+    if (test_glz_rgba_longpix_and_plt1() != 0) return 1;
+    if (test_glz_dict_window_and_hash() != 0) return 1;
     if (test_quic_v2_roundtrip_all_formats() != 0) return 1;
     if (test_display_batch1b_draw_qmask_cache_and_limits() != 0) return 1;
     printf("rubraspice test_p2: all Display and decoder unit tests passed\n");

@@ -297,7 +297,7 @@ DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
     rs_video_track_t vtrack = { 0 };
     rs_video_send_pref(s, &s->disp_ch, &vtrack, true);
     proven_err_t init_werr = rs_spice_display_send_init(
-        &s->disp_ch, 1u, 16u * 1024u * 1024u, 1u, 0, dl);
+        &s->disp_ch, 1u, RS_DISPLAY_PIXMAP_CACHE_PIXELS, 1u, RS_DISPLAY_GLZ_WINDOW_PIXELS, dl);
 
     proven_err_t disp_err = proven_is_ok(init_werr) ? PROVEN_OK : init_werr;
     rs_disp_msg_ctx_t dctx = {
@@ -494,7 +494,7 @@ DWORD WINAPI rs_extra_disp_thread_fn(LPVOID param) {
     /* H-30: Unique pixmap_cache_id and glz_dict_id per Display channel */
     uint8_t cache_id = (uint8_t)(2u + ed->slot_index);
     proven_err_t init_werr = rs_spice_display_send_init(
-        &ed->ch, cache_id, 16u * 1024u * 1024u, cache_id, 0, dl);
+        &ed->ch, cache_id, RS_DISPLAY_PIXMAP_CACHE_PIXELS, cache_id, RS_DISPLAY_GLZ_WINDOW_PIXELS, dl);
 
     proven_err_t disp_err = proven_is_ok(init_werr) ? PROVEN_OK : init_werr;
     rs_extra_disp_msg_ctx_t ectx = { .ed = ed };

@@ -6,6 +6,8 @@
 #include "rs_spice_conn.h"
 #include "rs_wire.h"
 
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2147,6 +2149,255 @@ static int test_glz_dict_window_and_hash(void) {
     return 0;
 }
 
+static proven_err_t p2_mock_jpeg_index(
+    void *ctx, proven_mem_view_t jpeg, uint32_t w, uint32_t h, uint8_t *out, size_t out_size) {
+    (void)ctx;
+    if (jpeg.size < 1u || out_size < (size_t)w * h * 4u) return PROVEN_ERR_INVALID_FORMAT;
+    for (uint32_t i = 0u; i < w * h; ++i) rs_put_u32_le(out + (size_t)i * 4u, (i + 1u) * 0x000107u);  /* alpha 0 */
+    return PROVEN_OK;
+}
+
+typedef struct {
+    rs_display_state_t st;
+    pthread_mutex_t    mu;
+    atomic_bool        stop;
+    int                action;        /* what happens to the state while the frame is decoded */
+    unsigned           reads;
+    unsigned           bad_reads;
+} p2_unlock_t;
+
+static void p2_unlock(void *c) { pthread_mutex_unlock((pthread_mutex_t *)c); }
+static void p2_lock(void *c) { pthread_mutex_lock((pthread_mutex_t *)c); }
+
+/* Fills the frame with the payload byte; the lock must be free here. */
+static proven_err_t p2_unlocked_jpeg(void *ctx, proven_mem_view_t jpeg, uint32_t w, uint32_t h, uint8_t *out, size_t n) {
+    p2_unlock_t *u = (p2_unlock_t *)ctx;
+    (void)w; (void)h;
+    memset(out, jpeg.ptr[0], n / 2u);
+    pthread_mutex_lock(&u->mu);       /* deadlocks if the caller still holds it */
+    uint8_t m[20] = { 0 };
+    proven_mem_view_t mv = { .ptr = m, .size = 4u };
+    if (u->action == 1) (void)rs_display_handle_msg(&u->st, RS_SPICE_MSG_DISPLAY_STREAM_DESTROY, mv);
+    if (u->action == 2) (void)rs_display_handle_msg(&u->st, RS_SPICE_MSG_DISPLAY_SURFACE_DESTROY, mv);
+    if (u->action == 3) (void)rs_display_handle_msg(&u->st, RS_SPICE_MSG_DISPLAY_RESET, mv);
+    pthread_mutex_unlock(&u->mu);
+    memset(out + n / 2u, jpeg.ptr[0], n - n / 2u);
+    return PROVEN_OK;
+}
+
+/* A painter: every picture it sees is one whole frame, never half of two. */
+static void *p2_reader(void *arg) {
+    p2_unlock_t *u = (p2_unlock_t *)arg;
+    while (!atomic_load(&u->stop)) {
+        pthread_mutex_lock(&u->mu);
+        const rs_surface_t *p = rs_display_primary(&u->st);
+        for (size_t i = 4u; i + 1u < p->pixels_size; ++i) {
+            if ((i & 3u) != 3u && p->pixels[i] != p->pixels[0]) { ++u->bad_reads; break; }
+        }
+        ++u->reads;
+        pthread_mutex_unlock(&u->mu);
+    }
+    return nullptr;
+}
+
+static int test_stream_decode_unlocked(void) {
+    static p2_unlock_t u;
+    for (int action = 0; action < 4; ++action) {
+        memset(&u, 0, sizeof(u));
+        P2_ASSERT(pthread_mutex_init(&u.mu, nullptr) == 0);
+        rs_display_init(&u.st, proven_heap_allocator(), 1024u * 1024u);
+        u.st.decode_jpeg_fn = p2_unlocked_jpeg;
+        u.st.cb_ctx = &u;
+        u.st.unlock_fn = p2_unlock;
+        u.st.lock_fn = p2_lock;
+        u.st.lock_ctx = &u.mu;
+        u.action = action;
+        uint8_t sc[20] = { 0 }, c[51] = { 0 }, d[13] = { 0 };
+        rs_put_u32_le(sc + 4, 64u);
+        rs_put_u32_le(sc + 8, 48u);
+        rs_put_u32_le(sc + 12, RS_SPICE_SURFACE_FMT_32_xRGB);
+        rs_put_u32_le(sc + 16, RS_SPICE_SURFACE_FLAG_PRIMARY);
+        P2_ASSERT(rs_display_handle_msg(&u.st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+            (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) }) == PROVEN_OK);
+        c[8] = 1u;
+        c[9] = RS_SPICE_VIDEO_CODEC_MJPEG;
+        rs_put_u32_le(c + 18, 64u);
+        rs_put_u32_le(c + 22, 48u);
+        put_rect(c + 34, 0, 0, 48, 64);
+        P2_ASSERT(rs_display_handle_msg(&u.st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
+            (proven_mem_view_t){ .ptr = c, .size = sizeof(c) }) == PROVEN_OK);
+        rs_put_u32_le(d + 8, 1u);
+        pthread_t th;
+        if (action == 0) P2_ASSERT(pthread_create(&th, nullptr, p2_reader, &u) == 0);
+        for (unsigned f = 1u; f <= (action == 0 ? 200u : 2u); ++f) {
+            d[12] = (uint8_t)f;
+            pthread_mutex_lock(&u.mu);
+            proven_err_t err = rs_display_handle_msg(&u.st, RS_SPICE_MSG_DISPLAY_STREAM_DATA,
+                (proven_mem_view_t){ .ptr = d, .size = sizeof(d) });
+            pthread_mutex_unlock(&u.mu);
+            P2_ASSERT(err == PROVEN_OK);
+        }
+        if (action == 0) {
+            atomic_store(&u.stop, true);
+            pthread_join(th, nullptr);
+            P2_ASSERT(u.bad_reads == 0u && u.st.stats.stream_frames == 200u);
+        } else {
+            P2_ASSERT(u.st.stats.stream_frames == 0u);
+        }
+        rs_display_destroy(&u.st);
+        pthread_mutex_destroy(&u.mu);
+    }
+    return 0;
+}
+
+static uint64_t p2_ms;
+static uint64_t p2_now_ms(void) { return p2_ms; }
+
+static proven_err_t p2_report_frame(rs_display_state_t *st, uint32_t mm_time) {
+    uint8_t d[13] = { 0 };
+    rs_put_u32_le(d + 4, mm_time);
+    rs_put_u32_le(d + 8, 1u);
+    return rs_display_handle_msg(st, RS_SPICE_MSG_DISPLAY_STREAM_DATA, (proven_mem_view_t){ .ptr = d, .size = sizeof(d) });
+}
+
+/* STREAM_REPORT: only when asked, at the window, the timeout or three late frames; wrapping clock. */
+static int test_stream_report(void) {
+    rs_display_state_t st;
+    rs_display_init(&st, proven_heap_allocator(), 1024u * 1024u);
+    st.decode_jpeg_fn = p2_mock_jpeg_index;
+    st.now_ms_fn = p2_now_ms;
+    rs_mm_clock_t clk = { 0 };
+    st.mm_clock = &clk;
+    rs_stream_report_t r;
+    uint8_t c[51] = { 0 }, a[16] = { 0 };
+    c[9] = RS_SPICE_VIDEO_CODEC_MJPEG;
+    rs_put_u32_le(c + 18, 4u);
+    rs_put_u32_le(c + 22, 4u);
+    proven_mem_view_t cv = { .ptr = c, .size = sizeof(c) }, av = { .ptr = a, .size = sizeof(a) };
+    P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE, cv) == PROVEN_OK);
+    p2_ms = 0x500000010ull;                        /* local time past 32 bits */
+    rs_mm_clock_set(&clk, 0xfffffff0u, p2_ms);     /* the server's clock wraps during the test */
+    for (int i = 0; i < 10; ++i) P2_ASSERT(p2_report_frame(&st, 1u) == PROVEN_OK);
+    P2_ASSERT(!rs_display_take_stream_report(&st, &r));      /* not asked */
+
+    rs_put_u32_le(a + 4, 77u);
+    rs_put_u32_le(a + 8, 5u);
+    rs_put_u32_le(a + 12, 1000u);
+    P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_STREAM_ACTIVATE_REPORT, av) == PROVEN_OK);
+    for (uint32_t i = 0u; i < 5u; ++i) {           /* each 20 ms ahead of the clock, across the wrap */
+        P2_ASSERT(!rs_display_take_stream_report(&st, &r));
+        P2_ASSERT(p2_report_frame(&st, 0xfffffff0u + i * 10u + 20u) == PROVEN_OK);
+        p2_ms += 10u;
+    }
+    P2_ASSERT(rs_display_take_stream_report(&st, &r) && !rs_display_take_stream_report(&st, &r));
+    P2_ASSERT(r.unique_id == 77u && r.num_frames == 5u && r.num_drops == 0u && r.last_frame_delay == 20);
+    P2_ASSERT(r.start_mm_time == 4u && r.end_mm_time == 44u);
+
+    uint32_t clock = 0u;
+    P2_ASSERT(rs_mm_clock_get(&clk, p2_ms, &clock));
+    for (int i = 0; i < 3; ++i) P2_ASSERT(p2_report_frame(&st, clock - 40u) == PROVEN_OK);   /* late */
+    P2_ASSERT(rs_display_take_stream_report(&st, &r) && r.num_frames == 3u && r.num_drops == 3u && r.last_frame_delay == -40);
+
+    P2_ASSERT(p2_report_frame(&st, 0u) == PROVEN_OK);        /* a frame without a time is not late */
+    p2_ms += 1000u;
+    P2_ASSERT(p2_report_frame(&st, clock + 1003u) == PROVEN_OK);
+    P2_ASSERT(rs_display_take_stream_report(&st, &r) && r.num_frames == 2u && r.num_drops == 0u && r.last_frame_delay == 3);
+
+    uint8_t w[RS_STREAM_REPORT_BYTES];
+    rs_stream_report_encode(&(rs_stream_report_t){ 1u, 2u, 3u, 4u, 5u, 6u, -7 }, w);
+    for (uint32_t i = 0u; i < 6u; ++i) P2_ASSERT(rs_get_u32_le(w + i * 4u) == i + 1u);
+    P2_ASSERT(rs_get_u32_le(w + 24) == (uint32_t)-7 && rs_get_u32_le(w + 28) == UINT32_MAX);
+
+    /* A stream made again under the same id starts without reports; a cut message is refused. */
+    P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE, cv) == PROVEN_OK);
+    for (int i = 0; i < 5; ++i) P2_ASSERT(p2_report_frame(&st, 1u) == PROVEN_OK);
+    P2_ASSERT(!rs_display_take_stream_report(&st, &r));
+    av.size = 15u;
+    P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_STREAM_ACTIVATE_REPORT, av) == PROVEN_ERR_INVALID_FORMAT);
+    rs_display_destroy(&st);
+    return 0;
+}
+
+/* Every MJPEG placement (size, scale, crop, clip, off-screen, bottom-up) against the plain
+ * per-pixel rule, and as many live streams as spice-server opens (NUM_STREAMS = 50). */
+static int test_stream_blit_matches_reference(void) {
+    enum { SW = 37, SH = 23 };
+    static const int32_t boxes[][4] = {   /* top, left, bottom, right */
+        { 2, 3, 13, 20 }, { 0, 0, 11, 17 }, { -4, -5, 7, 12 }, { 15, 30, 26, 47 },
+        { 0, 0, 23, 37 }, { 1, 2, 6, 9 }, { -9, -7, 40, 61 }, { 3, 3, 4, 4 },
+    };
+    static const uint32_t srcs[][2] = { { 17u, 11u }, { 16u, 10u }, { 9u, 5u }, { 1u, 1u } };
+    const uint32_t w = 17u, h = 11u;
+    rs_display_state_t st;
+    rs_display_init(&st, proven_heap_allocator(), 1024u * 1024u);
+    st.decode_jpeg_fn = p2_mock_jpeg_index;
+    uint8_t sc[20] = { 0 };
+    rs_put_u32_le(sc + 4, SW);
+    rs_put_u32_le(sc + 8, SH);
+    rs_put_u32_le(sc + 12, RS_SPICE_SURFACE_FMT_32_xRGB);
+    rs_put_u32_le(sc + 16, RS_SPICE_SURFACE_FLAG_PRIMARY);
+    P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+        (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) }) == PROVEN_OK);
+    uint8_t *px = rs_display_primary(&st)->pixels;
+
+    for (size_t b = 0u; b < sizeof(boxes) / sizeof(boxes[0]); ++b) {
+        for (size_t si = 0u; si < 4u; ++si) {
+            for (unsigned mode = 0u; mode < 4u; ++mode) {
+                bool down = (mode & 1u) != 0u, clip = (mode & 2u) != 0u;
+                const int32_t *bx = boxes[b];
+                uint8_t c[87] = { 0 };
+                rs_put_u32_le(c + 4, 49u);
+                c[8] = down ? 1u : 0u;
+                c[9] = RS_SPICE_VIDEO_CODEC_MJPEG;
+                rs_put_u32_le(c + 18, w);
+                rs_put_u32_le(c + 22, h);
+                rs_put_u32_le(c + 26, srcs[si][0]);
+                rs_put_u32_le(c + 30, srcs[si][1]);
+                put_rect(c + 34, bx[0], bx[1], bx[2], bx[3]);
+                c[50] = clip ? RS_SPICE_CLIP_RECTS : RS_SPICE_CLIP_NONE;
+                rs_put_u32_le(c + 51, 2u);
+                put_rect(c + 55, 1, 1, 9, 8);
+                put_rect(c + 71, 5, 11, 30, 33);
+                P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
+                    (proven_mem_view_t){ .ptr = c, .size = clip ? 87u : 51u }) == PROVEN_OK);
+                memset(px, 0x5a, (size_t)SW * SH * 4u);
+                uint8_t d[13] = { 0 };
+                rs_put_u32_le(d, 49u);
+                rs_put_u32_le(d + 8, 1u);
+                P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_STREAM_DATA,
+                    (proven_mem_view_t){ .ptr = d, .size = sizeof(d) }) == PROVEN_OK);
+                for (int32_t y = 0; y < SH; ++y) {
+                    for (int32_t x = 0; x < SW; ++x) {
+                        uint32_t want = 0x5a5a5a5au;
+                        bool in = y >= bx[0] && y < bx[2] && x >= bx[1] && x < bx[3];
+                        if (clip) in = in && ((y >= 1 && y < 9 && x >= 1 && x < 8) ||
+                                              (y >= 5 && y < 30 && x >= 11 && x < 33));
+                        if (in) {
+                            uint32_t sy = (uint32_t)(y - bx[0]) * srcs[si][1] / (uint32_t)(bx[2] - bx[0]);
+                            uint32_t sx = (uint32_t)(x - bx[1]) * srcs[si][0] / (uint32_t)(bx[3] - bx[1]);
+                            if (!down) sy = h - 1u - sy;
+                            want = ((sy * w + sx + 1u) * 0x000107u) | 0xff000000u;
+                        }
+                        P2_ASSERT(rs_get_u32_le(px + ((size_t)y * SW + (size_t)x) * 4u) == want);
+                    }
+                }
+            }
+        }
+    }
+
+    uint8_t c[51] = { 0 };
+    c[9] = RS_SPICE_VIDEO_CODEC_MJPEG;
+    rs_put_u32_le(c + 18, w);
+    rs_put_u32_le(c + 22, h);
+    for (uint32_t id = 0u; id < 50u; ++id) {
+        rs_put_u32_le(c + 4, id);
+        P2_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_STREAM_CREATE,
+            (proven_mem_view_t){ .ptr = c, .size = sizeof(c) }) == PROVEN_OK);
+    }
+    rs_display_destroy(&st);
+    return 0;
+}
+
 int test_p2_run_all(void) {
     if (test_surface_lifecycle_and_fills() != 0) return 1;
     if (test_draw_copy_bitmap_cache_and_clip() != 0) return 1;
@@ -2154,6 +2405,9 @@ int test_p2_run_all(void) {
     if (test_display_mode_msg_list_transparent_and_lz_rgba() != 0) return 1;
     if (test_stream_v2_create_clip_and_crop() != 0) return 1;
     if (test_stream_bottom_up_and_inline_clip() != 0) return 1;
+    if (test_stream_blit_matches_reference() != 0) return 1;
+    if (test_stream_decode_unlocked() != 0) return 1;
+    if (test_stream_report() != 0) return 1;
     if (test_codec_v2_lz_glz_lz4_and_alpha() != 0) return 1;
     if (test_glz_rgba_longpix_and_plt1() != 0) return 1;
     if (test_glz_dict_window_and_hash() != 0) return 1;

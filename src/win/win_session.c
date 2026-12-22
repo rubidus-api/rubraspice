@@ -5,6 +5,7 @@
 #include "win_log.h"
 
 #include "proven/error.h"
+#include "proven/time.h"
 #include "rs_inputs.h"
 #include "rs_wire.h"
 
@@ -202,6 +203,8 @@ static void rs_sess_apply_mouse_mode(
     }
 }
 
+static uint64_t rs_sess_mono_ms(void) { return (uint64_t)proven_time_monotonic_now() / 1000000u; }
+
 static proven_err_t rs_main_sub_cb(void *vctx, uint16_t sub_type, proven_mem_view_t sub_body) {
     rs_win_ch_ctx_t *ctx = (rs_win_ch_ctx_t *)vctx;
     rs_win_session_t *s = ctx->s;
@@ -217,6 +220,10 @@ static proven_err_t rs_main_sub_cb(void *vctx, uint16_t sub_type, proven_mem_vie
             uint32_t cur_mode = rs_get_u32_le(sub_body.ptr + 4u);
             rs_sess_apply_mouse_mode(s, sup_modes, cur_mode, proven_net_deadline_in(2000u), true);
         }
+        break;
+
+    case RS_SPICE_MSG_MAIN_MULTI_MEDIA_TIME:
+        if (sub_body.size >= 4u) rs_mm_clock_set(&s->mm_clock, rs_get_u32_le(sub_body.ptr), rs_sess_mono_ms());
         break;
 
     case RS_SPICE_MSG_MAIN_AGENT_CONNECTED: {
@@ -345,6 +352,7 @@ static proven_err_t rs_main_init_sub_cb(void *vctx, uint16_t sub_type, proven_me
         proven_err_t err = rs_spice_parse_main_init(sub_body, wctx->minit);
         if (proven_is_ok(err)) {
             *wctx->got_init = true;
+            rs_mm_clock_set(&wctx->s->mm_clock, wctx->minit->multi_media_time, rs_sess_mono_ms());
         }
         return err;
     }
@@ -738,6 +746,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     }
     disp_opt.channel_caps = (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION) |
                             (1u << RS_SPICE_DISPLAY_CAP_MONITORS_CONFIG) |
+                            (1u << RS_SPICE_DISPLAY_CAP_STREAM_REPORT) |
                             (1u << RS_SPICE_DISPLAY_CAP_LZ4_COMPRESSION) |
                             rs_video_display_caps(s->video_dec_mask);
     disp_opt.diag = &disp_diag;

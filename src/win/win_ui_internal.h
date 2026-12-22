@@ -33,6 +33,8 @@
 enum {
     ID_CONN_ROW_BASE         = 1000,
     ID_CONN_ROW_DEL_BASE     = 1500,   /* the \u2715 after each row, index = profile */
+    ID_CONN_ROW_UP_BASE      = 1700,   /* \u25b2 and \u25bc: move the row one place, index = profile */
+    ID_CONN_ROW_DOWN_BASE    = 1800,
     ID_CONN_KEPT_DEL_BASE    = 1600,   /* the \u2715 after a kept (unreadable) section, index = section */
     ID_CONN_EDIT_NAME        = 2001,
     ID_CONN_EDIT_HOST        = 2002,

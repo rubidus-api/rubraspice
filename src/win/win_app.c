@@ -28,7 +28,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
         .on_close = rs_conn_on_close,
         .user = &app,
         .flags = SLIT_GUI_UNICODE_GLYPHS | SLIT_GUI_TIGHT,
-        .width_dip = 540,
+        .width_dip = 612,          /* a list row, its ▲ ▼ ✕ and the margins */
         /* The details, then one 26 DIP row per saved connection (up to 10; more scroll). */
         .height_dip = 350 + 26 * (int)(rs_conn_row_count(&app) < 1u ? 1u : (rs_conn_row_count(&app) > 10u ? 10u : rs_conn_row_count(&app))),
         .edit_lines = 1,

@@ -167,11 +167,20 @@ static proven_err_t rs_snapshot_if_aliased(
     return PROVEN_OK;
 }
 
+/* A borrowed image (cache entry or surface) dies when a later image of the same message replaces
+ * or evicts the cache entry: copy it before decoding that one. */
+static proven_err_t rs_snapshot(
+    rs_display_state_t *st,
+    const uint8_t **io_src,
+    size_t src_sz,
+    uint8_t **out_snap) {
+    return rs_snapshot_if_aliased(st, io_src, src_sz, *io_src, out_snap);
+}
+
 static proven_err_t rs_decode_qmask(
     rs_display_state_t *st,
     proven_mem_view_t msg,
     const rs_qmask_t *qm,
-    const uint8_t *dst_pixels,
     rs_decoded_mask_t *out) {
     memset(out, 0, sizeof(*out));
     if (qm == nullptr || qm->bitmap_off == 0u) {
@@ -191,7 +200,7 @@ static proven_err_t rs_decode_qmask(
     const uint8_t *mview = mpx;
     if (!owned) {
         uint8_t *snap = nullptr;
-        err = rs_snapshot_if_aliased(st, &mview, msz, dst_pixels, &snap);
+        err = rs_snapshot(st, &mview, msz, &snap);
         if (!proven_is_ok(err)) return err;
         out->owned_buf = snap;
     } else {
@@ -313,6 +322,106 @@ void rs_fill_rect_clipped(
     }
 }
 
+static uint32_t rs_opaque_bits(void) {
+    static const uint8_t k_alpha[4] = { 0u, 0u, 0u, 0xffu };
+    uint32_t a = 0u;
+    memcpy(&a, k_alpha, sizeof(a));
+    return a;
+}
+
+static void rs_copy_row_opaque(uint8_t *restrict d, const uint8_t *restrict s, size_t px) {
+    const uint32_t a = rs_opaque_bits();
+    while (px >= 8u) {                    /* fixed-size blocks: compiled to SIMD at -O2 */
+        uint32_t v[8];
+        memcpy(v, s, sizeof(v));
+        for (size_t i = 0u; i < 8u; ++i) v[i] |= a;
+        memcpy(d, v, sizeof(v));
+        d += sizeof(v);
+        s += sizeof(v);
+        px -= 8u;
+    }
+    for (; px > 0u; --px, d += 4u, s += 4u) {
+        uint32_t v = 0u;
+        memcpy(&v, s, sizeof(v));
+        v |= a;
+        memcpy(d, &v, sizeof(v));
+    }
+}
+
+void rs_blit_put(
+    rs_display_state_t *st,
+    rs_surface_t *dst,
+    rs_spice_rect_t box,
+    const rs_clip_list_t *clip,
+    const uint8_t *src_bgra,
+    uint32_t src_w,
+    uint32_t src_h,
+    rs_spice_rect_t src_area,
+    bool bottom_up) {
+    rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
+    rs_spice_rect_t base_r = rs_intersect_rect(box, surf_r);
+    if (base_r.left >= base_r.right || base_r.top >= base_r.bottom) return;
+    int64_t box_w = (int64_t)box.right - (int64_t)box.left;
+    int64_t box_h = (int64_t)box.bottom - (int64_t)box.top;
+    int64_t sa_w = (int64_t)src_area.right - (int64_t)src_area.left;
+    int64_t sa_h = (int64_t)src_area.bottom - (int64_t)src_area.top;
+    if (box_w <= 0 || box_h <= 0 || sa_w <= 0 || sa_h <= 0) return;
+
+    const uint32_t opaque = rs_opaque_bits();
+    const rs_spice_rect_t *crects = rs_clip_rects(clip);
+    size_t n_clips = (clip != nullptr && clip->has_clip) ? clip->count : 1u;
+    for (size_t ci = 0u; ci < n_clips; ++ci) {
+        rs_spice_rect_t cr = (clip != nullptr && clip->has_clip)
+            ? rs_intersect_rect(base_r, crects[ci])
+            : base_r;
+        if (cr.left >= cr.right || cr.top >= cr.bottom) continue;
+
+        /* Unscaled columns: the part of the row whose source lies inside the image */
+        int64_t x_shift = (int64_t)src_area.left - (int64_t)box.left;
+        int64_t x0 = cr.left;
+        int64_t x1 = cr.right;
+        if (x0 + x_shift < 0) x0 = -x_shift;
+        if (x1 + x_shift > (int64_t)src_w) x1 = (int64_t)src_w - x_shift;
+
+        for (int32_t y = cr.top; y < cr.bottom; ++y) {
+            uint64_t dy = (uint64_t)((int64_t)y - (int64_t)box.top);
+            int64_t sy = (int64_t)src_area.top + (int64_t)((dy * (uint64_t)sa_h) / (uint64_t)box_h);
+            if (sy < 0 || sy >= (int64_t)src_h) continue;
+            if (bottom_up) sy = (int64_t)src_h - 1 - sy;
+            uint8_t *drow = dst->pixels + (size_t)y * (size_t)dst->width * 4u;
+            const uint8_t *srow = src_bgra + (size_t)sy * (size_t)src_w * 4u;
+
+            if (box_w == sa_w) {
+                if (x0 < x1) {
+                    rs_copy_row_opaque(drow + (size_t)x0 * 4u, srow + (size_t)(x0 + x_shift) * 4u,
+                                       (size_t)(x1 - x0));
+                }
+                continue;
+            }
+            /* Scaled: sx = left + dx * sa_w / box_w, stepped without a division per pixel */
+            uint64_t num = (uint64_t)((int64_t)cr.left - (int64_t)box.left) * (uint64_t)sa_w;
+            int64_t sx = (int64_t)src_area.left + (int64_t)(num / (uint64_t)box_w);
+            int64_t rem = (int64_t)(num % (uint64_t)box_w);
+            int64_t step = sa_w / box_w;
+            int64_t step_rem = sa_w % box_w;
+            for (int32_t x = cr.left; x < cr.right; ++x) {
+                if (sx >= (int64_t)src_w) break;
+                if (sx >= 0) {
+                    uint32_t v = 0u;
+                    memcpy(&v, srow + (size_t)sx * 4u, sizeof(v));
+                    v |= opaque;
+                    memcpy(drow + (size_t)x * 4u, &v, sizeof(v));
+                }
+                rem += step_rem;
+                int64_t carry = (rem >= box_w) ? 1 : 0;   /* no branch: it alternates too often to predict */
+                rem -= carry * box_w;
+                sx += step + carry;
+            }
+        }
+        rs_mark_dirty(st, dst, cr);
+    }
+}
+
 void rs_blit_clipped(
     rs_display_state_t *st,
     rs_surface_t *dst,
@@ -348,6 +457,12 @@ void rs_blit_clipped(
     const uint8_t *src_view = src_bgra;
     uint8_t *snap = nullptr;
     if (!proven_is_ok(rs_snapshot_if_aliased(st, &src_view, src_total_bytes, dst->pixels, &snap))) {
+        return;
+    }
+
+    if (rop == RS_SPICE_ROPD_OP_PUT && !alpha_blend && !has_colorkey && (mask == nullptr || !mask->active)) {
+        rs_blit_put(st, dst, box, clip, src_view, src_w, src_h, src_area, false);
+        if (snap != nullptr) st->alloc.free_fn(st->alloc.ctx, snap);
         return;
     }
 
@@ -681,7 +796,7 @@ proven_err_t rs_handle_draw_copy_like(
     }
 
     rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, dst->pixels, &mask);
+    err = rs_decode_qmask(st, msg, &qmask, &mask);
     if (!proven_is_ok(err)) {
         rs_clip_list_destroy(st->alloc, &base.clip);
         if (err == PROVEN_ERR_UNSUPPORTED) {
@@ -758,7 +873,7 @@ proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg
     }
 
     rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, dst->pixels, &mask);
+    err = rs_decode_qmask(st, msg, &qmask, &mask);
     if (!proven_is_ok(err)) {
         rs_clip_list_destroy(st->alloc, &base.clip);
         if (err == PROVEN_ERR_UNSUPPORTED) {
@@ -781,6 +896,21 @@ proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg
             return PROVEN_OK;
         }
         return err;
+    }
+
+    if (!src_owned && brush.type == RS_SPICE_BRUSH_PATTERN && brush.pat_off != 0u) {
+        const uint8_t *src_borrowed = src_px;
+        uint8_t *src_copy = nullptr;
+        err = rs_snapshot(st, &src_borrowed, src_sz, &src_copy);
+        if (!proven_is_ok(err)) {
+            rs_decoded_mask_destroy(st, &mask);
+            rs_clip_list_destroy(st->alloc, &base.clip);
+            return err;
+        }
+        if (src_copy != nullptr) {
+            src_px = src_copy;
+            src_owned = true;
+        }
     }
 
     uint8_t *pat_px = nullptr;
@@ -1013,7 +1143,7 @@ proven_err_t rs_handle_draw_fill(rs_display_state_t *st, proven_mem_view_t msg) 
     }
 
     rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, dst->pixels, &mask);
+    err = rs_decode_qmask(st, msg, &qmask, &mask);
     if (!proven_is_ok(err)) {
         rs_clip_list_destroy(st->alloc, &base.clip);
         if (err == PROVEN_ERR_UNSUPPORTED) {
@@ -1110,7 +1240,7 @@ proven_err_t rs_handle_draw_rop_only(
         return err;
     }
     rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, dst->pixels, &mask);
+    err = rs_decode_qmask(st, msg, &qmask, &mask);
     if (!proven_is_ok(err)) {
         rs_clip_list_destroy(st->alloc, &base.clip);
         if (err == PROVEN_ERR_UNSUPPORTED) {

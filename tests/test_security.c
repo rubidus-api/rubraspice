@@ -2093,7 +2093,152 @@ static int test_profile_copy_name(void) {
     return 0;
 }
 
+/* Image descriptor + inline 32-bit top-down 2x2 BITMAP; returns its size. */
+static size_t sec_put_bitmap_2x2(uint8_t *p, uint64_t id, uint8_t flags, uint32_t px) {
+    memset(p, 0, 18u + 18u + 16u);
+    rs_put_u64_le(p, id);
+    p[8] = RS_SPICE_IMAGE_TYPE_BITMAP;
+    p[9] = flags;
+    rs_put_u32_le(p + 10, 2u);
+    rs_put_u32_le(p + 14, 2u);
+    p[18] = RS_SPICE_BITMAP_FMT_32BIT;
+    p[19] = 4u;                          /* TOP_DOWN */
+    rs_put_u32_le(p + 20, 2u);
+    rs_put_u32_le(p + 24, 2u);
+    rs_put_u32_le(p + 28, 8u);
+    for (size_t i = 0u; i < 4u; ++i) rs_put_u32_le(p + 36u + i * 4u, px);
+    return 52u;
+}
+
+static size_t sec_put_from_cache(uint8_t *p, uint64_t id) {
+    memset(p, 0, 18u);
+    rs_put_u64_le(p, id);
+    p[8] = RS_SPICE_IMAGE_TYPE_FROM_CACHE;
+    return 18u;
+}
+
+/* One message names a cached image (as mask or source) and then carries another image that
+ * replaces that cache entry: the first must not be read after the cache frees it (ASan). */
+static int test_cached_image_replaced_in_same_msg(void) {
+    rs_display_state_t st;
+    rs_display_init(&st, proven_heap_allocator(), 1024u * 1024u);
+    uint8_t sc[20] = { 0 };
+    rs_put_u32_le(sc + 4, 2u);
+    rs_put_u32_le(sc + 8, 2u);
+    rs_put_u32_le(sc + 12, RS_SPICE_SURFACE_FMT_32_xRGB);
+    rs_put_u32_le(sc + 16, RS_SPICE_SURFACE_FLAG_PRIMARY);
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE,
+        (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) }) == PROVEN_OK);
+    const uint8_t cache_me = RS_SPICE_IMAGE_FLAG_CACHE_ME;
+
+    /* DRAW_COPY that caches id 5 */
+    uint8_t m[256] = { 0 };
+    sec_put_rect(m + 4, 0, 0, 2, 2);
+    rs_put_u32_le(m + 21, 57u);
+    sec_put_rect(m + 25, 0, 0, 2, 2);
+    rs_put_u16_le(m + 41, RS_SPICE_ROPD_OP_PUT);
+    size_t n = 57u + sec_put_bitmap_2x2(m + 57, 5u, cache_me, 0x00ffffffu);
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = m, .size = n }) == PROVEN_OK);
+
+    /* DRAW_COPY: mask = cached id 5, source replaces id 5 */
+    n = 57u + sec_put_bitmap_2x2(m + 57, 5u, cache_me, 0x00112233u);
+    rs_put_u32_le(m + 53, (uint32_t)n);
+    n += sec_put_from_cache(m + n, 5u);
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_DRAW_COPY,
+        (proven_mem_view_t){ .ptr = m, .size = n }) == PROVEN_OK);
+    const rs_surface_t *prim = rs_display_primary(&st);
+    SEC_ASSERT(prim != nullptr && rs_get_u32_le(prim->pixels) == 0xff112233u);
+
+    /* DRAW_FILL: mask = cached id 5, pattern brush replaces id 5 */
+    uint8_t f[256] = { 0 };
+    sec_put_rect(f + 4, 0, 0, 2, 2);
+    f[21] = RS_SPICE_BRUSH_PATTERN;
+    rs_put_u32_le(f + 22, 49u);
+    rs_put_u16_le(f + 34, RS_SPICE_ROPD_OP_PUT);
+    n = 49u + sec_put_bitmap_2x2(f + 49, 5u, cache_me, 0x00445566u);
+    rs_put_u32_le(f + 45, (uint32_t)n);
+    n += sec_put_from_cache(f + n, 5u);
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_DRAW_FILL,
+        (proven_mem_view_t){ .ptr = f, .size = n }) == PROVEN_OK);
+    SEC_ASSERT(rs_get_u32_le(prim->pixels + 12u) == 0xff445566u);
+
+    /* DRAW_OPAQUE: source = cached id 5, pattern brush replaces id 5 */
+    uint8_t o[256] = { 0 };
+    sec_put_rect(o + 4, 0, 0, 2, 2);
+    sec_put_rect(o + 25, 0, 0, 2, 2);
+    o[41] = RS_SPICE_BRUSH_PATTERN;
+    rs_put_u16_le(o + 54, RS_SPICE_ROPD_OP_PUT);
+    rs_put_u32_le(o + 42, 70u);
+    n = 70u + sec_put_bitmap_2x2(o + 70, 5u, cache_me, 0x00010203u);
+    rs_put_u32_le(o + 21, (uint32_t)n);
+    n += sec_put_from_cache(o + n, 5u);
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_DRAW_OPAQUE,
+        (proven_mem_view_t){ .ptr = o, .size = n }) == PROVEN_OK);
+    SEC_ASSERT(rs_get_u32_le(prim->pixels) == 0xff445566u);
+    rs_display_destroy(&st);
+    return 0;
+}
+
+/* Saves `text` after moving profile `from` to place `to` and compares the file with `want`. */
+static int sec_reorder(const char *text, size_t from, size_t to, const char *want) {
+    proven_allocator_t a = proven_heap_allocator();
+    static rs_profile_list_t pl, again;
+    static rs_config_keep_t keep, keep2;
+    rs_global_settings_t gs;
+    rs_config_keep_init(&keep);
+    rs_config_keep_init(&keep2);
+    SEC_ASSERT(rs_config_parse_keep(&pl, &gs, &keep, a, proven_u8str_view_from_cstr(text)) == PROVEN_OK);
+    SEC_ASSERT(rs_profile_list_move(&pl, from, to));
+    proven_u8str_t o = { 0 };
+    SEC_ASSERT(rs_config_update(proven_u8str_view_from_cstr(text), &pl, &gs, &keep, a, &o) == PROVEN_OK);
+    proven_u8str_view_t ov = proven_u8str_as_view(&o);
+    if (ov.size != strlen(want) || memcmp(ov.ptr, want, ov.size) != 0) {
+        fprintf(stderr, "reorder gave:\n%.*s\n", (int)ov.size, (const char *)ov.ptr);
+        return 1;
+    }
+    SEC_ASSERT(rs_config_parse_keep(&again, &gs, &keep2, a, ov) == PROVEN_OK);
+    SEC_ASSERT(again.count == pl.count && keep2.count == keep.count);
+    for (size_t i = 0u; i < pl.count; ++i) SEC_ASSERT(memcmp(&again.items[i], &pl.items[i], sizeof(pl.items[i])) == 0);
+    proven_u8str_destroy(a, &o);
+    return 0;
+}
+
+/* Changing the order of saved connections moves whole sections in the file, nothing else. */
+static int test_profile_reorder(void) {
+    static rs_profile_list_t pl;
+    rs_profile_list_init(&pl);
+    rs_profile_t p = { .host = "h", .port = 1u };
+    for (char c = 'a'; c <= 'd'; ++c) {
+        p.name[0] = c;
+        SEC_ASSERT(rs_profile_list_add_or_update(&pl, &p) == PROVEN_OK);
+    }
+    SEC_ASSERT(rs_profile_list_move(&pl, 0u, 2u));      /* b c a d */
+    SEC_ASSERT(pl.items[0].name[0] == 'b' && pl.items[1].name[0] == 'c' && pl.items[2].name[0] == 'a');
+    SEC_ASSERT(rs_profile_list_move(&pl, 3u, 0u));      /* d b c a */
+    SEC_ASSERT(pl.items[0].name[0] == 'd' && pl.items[3].name[0] == 'a' && pl.count == 4u);
+    SEC_ASSERT(!rs_profile_list_move(&pl, 4u, 0u) && !rs_profile_list_move(&pl, 0u, 4u));
+    SEC_ASSERT(!rs_profile_list_move(nullptr, 0u, 0u));
+
+    /* BOM, CRLF, own comments, unknown keys, an unreadable section and [settings] in between, no last
+     * newline: the comment right above a header goes with it, blank lines and other sections stay. */
+    if (sec_reorder("\xef\xbb\xbf# file note\r\n\r\n# about a\r\n[a]\r\nhost = 10.0.0.1\r\nport=1\r\nfuture=x\r\n\r\n"
+                    "[bad]\r\nport=0\r\n\r\n[settings]\r\nlog_verbose=1\r\n\r\n\r\n; about b\r\n[b]\r\nhost=10.0.0.2\r\nport=2",
+                    0u, 1u,
+                    "\xef\xbb\xbf# file note\r\n\r\n; about b\r\n[b]\r\nhost=10.0.0.2\r\nport=2\r\n\r\n"
+                    "[bad]\r\nport=0\r\n\r\n[settings]\r\nlog_verbose=1\r\n\r\n\r\n# about a\r\n[a]\r\nhost = 10.0.0.1\r\nport=1\r\nfuture=x\r\n") != 0) return 1;
+    /* Two sections of one name move together, in their order (the last one counts). */
+    if (sec_reorder("[a]\nhost=1\nport=1\n[b]\nhost=2\nport=2\n[a]\nhost=3\nport=3\n", 1u, 0u,
+                    "[b]\nhost=2\nport=2\n[a]\nhost=1\nport=1\n[a]\nhost=3\nport=3\n") != 0) return 1;
+    /* Moved to its own place: byte-identical. */
+    if (sec_reorder("[a]\nhost=1\nport=1\n\n[b]\nhost=2\nport=2", 1u, 1u,
+                    "[a]\nhost=1\nport=1\n\n[b]\nhost=2\nport=2") != 0) return 1;
+    return 0;
+}
+
 int test_security_run_all(void) {
+    if (test_profile_reorder() != 0) return 1;
+    if (test_cached_image_replaced_in_same_msg() != 0) return 1;
     if (test_c01_copy_bits_overflow_and_clip() != 0) return 1;
     if (test_c02_quic_cross_line_rle() != 0) return 1;
     if (test_c06_h06_h07_h08_display_hardening() != 0) return 1;

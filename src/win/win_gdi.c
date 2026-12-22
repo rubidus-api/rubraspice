@@ -186,16 +186,31 @@ bool rs_win_session_get_monitor_info(
     return ok;
 }
 
-static bool rs_render_monitor_common(
+/* Copies a surface into the mapped texture, or, when it is not mapped for this size, says which
+ * size to map: mapping must wait until the lock is free. */
+static bool rs_fill_d3d11(
+    rs_win_d3d11_t *d3d, const rs_surface_t *surf, RECT src_rect, uint32_t *map_w, uint32_t *map_h) {
+    if (surf == nullptr || surf->pixels == nullptr) return false;
+    if (!rs_win_d3d11_mapped(d3d, surf->width, surf->height)) {
+        *map_w = surf->width;
+        *map_h = surf->height;
+        return false;
+    }
+    return rs_win_d3d11_fill_bgra(d3d, surf->pixels, surf->pixels_size, surf->width, surf->height, src_rect);
+}
+
+/* The part under the display lock: finds the monitor's picture and paints it (GDI) or copies it
+ * for the present after this (D3D11). */
+static bool rs_render_locked_part(
     rs_win_session_t *s,
     uint32_t mon_idx,
     HDC hdc,
     rs_win_d3d11_t *d3d,
     RECT src_rect,
     RECT dst_rect,
-    int canvas_w,
-    int canvas_h,
-    bool crisp_nearest) {
+    bool crisp_nearest,
+    uint32_t *map_w,
+    uint32_t *map_h) {
     if (s == nullptr || mon_idx >= RS_WIN_MAX_MONITORS) return false;
     if (d3d == nullptr && hdc == nullptr) return false;
 
@@ -211,13 +226,7 @@ static bool rs_render_monitor_common(
         EnterCriticalSection(&ed->lock);
         const rs_surface_t *prim = rs_display_primary(&ed->disp);
         bool ok = (d3d != nullptr)
-            ? rs_win_d3d11_present_bgra(
-                  d3d,
-                  prim != nullptr ? prim->pixels : nullptr,
-                  prim != nullptr ? prim->pixels_size : 0u,
-                  prim != nullptr ? prim->width : 0u,
-                  prim != nullptr ? prim->height : 0u,
-                  src_rect, dst_rect, canvas_w, canvas_h, crisp_nearest)
+            ? rs_fill_d3d11(d3d, prim, src_rect, map_w, map_h)
             : rs_paint_surface_slice(prim, hdc, src_rect, dst_rect, crisp_nearest);
         LeaveCriticalSection(&ed->lock);
         return ok;
@@ -265,13 +274,7 @@ static bool rs_render_monitor_common(
     }
 
     bool ok = (d3d != nullptr)
-        ? rs_win_d3d11_present_bgra(
-              d3d,
-              surf != nullptr ? surf->pixels : nullptr,
-              surf != nullptr ? surf->pixels_size : 0u,
-              surf != nullptr ? surf->width : 0u,
-              surf != nullptr ? surf->height : 0u,
-              effective_src, dst_rect, canvas_w, canvas_h, crisp_nearest)
+        ? rs_fill_d3d11(d3d, surf, effective_src, map_w, map_h)
         : rs_paint_surface_slice(surf, hdc, effective_src, dst_rect, crisp_nearest);
     LeaveCriticalSection(&s->display_lock);
     return ok;
@@ -284,8 +287,8 @@ bool rs_win_session_paint_monitor(
     RECT src_rect,
     RECT dst_rect,
     bool crisp_nearest) {
-    return rs_render_monitor_common(
-        s, mon_idx, hdc, nullptr, src_rect, dst_rect, 0, 0, crisp_nearest);
+    uint32_t w = 0u, h = 0u;
+    return rs_render_locked_part(s, mon_idx, hdc, nullptr, src_rect, dst_rect, crisp_nearest, &w, &h);
 }
 
 bool rs_win_session_present_monitor_d3d11(
@@ -297,8 +300,19 @@ bool rs_win_session_present_monitor_d3d11(
     int canvas_w,
     int canvas_h,
     bool crisp_nearest) {
-    return rs_render_monitor_common(
-        s, mon_idx, nullptr, d3d, src_rect, dst_rect, canvas_w, canvas_h, crisp_nearest);
+    /* First pass: learns the size to map. The second fills; a third is for a size that changed
+     * in between. Map and Present wait for the refresh, so they run without the display lock. */
+    bool ok = false;
+    for (int pass = 0; pass < 4 && !ok; ++pass) {
+        uint32_t w = 0u, h = 0u;
+        ok = rs_render_locked_part(s, mon_idx, nullptr, d3d, src_rect, dst_rect, crisp_nearest, &w, &h);
+        if (!ok && (w == 0u || !rs_win_d3d11_map(d3d, w, h))) break;
+    }
+    if (!ok) {
+        rs_win_d3d11_unmap(d3d);
+        return false;
+    }
+    return rs_win_d3d11_present(d3d, dst_rect, canvas_w, canvas_h, crisp_nearest);
 }
 
 bool rs_win_session_paint_surface_ex(

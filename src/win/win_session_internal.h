@@ -102,6 +102,7 @@ struct rs_win_session {
     wchar_t                status_msg[384];
     uint32_t               session_id;
 
+    rs_mm_clock_t          mm_clock;        /* set by the main thread, read by Display threads */
     CRITICAL_SECTION       display_lock;
     rs_display_state_t     disp;
     rs_win_codec_ctx_t    *codec;

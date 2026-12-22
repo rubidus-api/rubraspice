@@ -116,6 +116,7 @@ void rs_display_destroy(rs_display_state_t *st) {
         st->surface_cap = 0u;
     }
     rs_drop_kept(st);
+    rs_stream_frame_buf_free(st);
     rs_cache_clear(st);
     rs_palette_cache_clear(st->alloc, &st->pal_cache);
     rs_glz_dict_reset(st->alloc, &st->glz_dict);
@@ -409,6 +410,7 @@ static proven_err_t rs_display_handle_msg_depth(
             rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
         }
         memset(st->streams, 0, sizeof(st->streams));
+        rs_stream_frame_buf_free(st);
         memset(st->heads, 0, sizeof(st->heads));
         st->head_count = 0u;
         st->max_heads = 0u;
@@ -531,6 +533,9 @@ static proven_err_t rs_display_handle_msg_depth(
     case RS_SPICE_MSG_DISPLAY_STREAM_CLIP:
         err = rs_handle_stream_clip(st, msg);
         break;
+    case RS_SPICE_MSG_DISPLAY_STREAM_ACTIVATE_REPORT:
+        err = rs_handle_stream_activate_report(st, msg);
+        break;
     case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY: {
         if (msg.size < 4u) { err = PROVEN_ERR_INVALID_FORMAT; break; }
         uint32_t id = rs_get_u32_le(msg.ptr);
@@ -544,6 +549,9 @@ static proven_err_t rs_display_handle_msg_depth(
                 break;
             }
         }
+        bool any = false;
+        for (size_t i = 0; i < RS_DISPLAY_MAX_STREAMS && !any; ++i) any = st->streams[i].active;
+        if (!any) rs_stream_frame_buf_free(st);
         break;
     }
     case RS_SPICE_MSG_DISPLAY_STREAM_DESTROY_ALL:
@@ -551,6 +559,7 @@ static proven_err_t rs_display_handle_msg_depth(
             rs_clip_list_destroy(st->alloc, &st->streams[i].clip);
         }
         memset(st->streams, 0, sizeof(st->streams));
+        rs_stream_frame_buf_free(st);
         if (st->stream_destroy_all_fn != nullptr) {
             st->stream_destroy_all_fn(st->cb_ctx);
         }

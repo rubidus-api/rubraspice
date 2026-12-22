@@ -174,7 +174,8 @@ proven_err_t rs_config_parse_keep(
  * is replaced), a key that went away (its lines go), a profile that was deleted (its sections go),
  * and a section `keep` marks dropped (it goes). Lines with keys this version does not own, secret-
  * looking ones (`password` and the like) included, are never touched. A new key goes after the last key line of its section, a new profile at the end, in the
- * file's own line ending ("\n" for an empty file). `keep` may be nullptr. For a file that does
+ * file's own line ending ("\n" for an empty file). When the order of `profiles` changed, their
+ * sections trade places whole, each with the comment lines right above its header. `keep` may be nullptr. For a file that does
  * not exist yet, write rs_config_format instead (every setting listed, for hand editing). */
 proven_err_t rs_config_update(
     proven_u8str_view_t original,

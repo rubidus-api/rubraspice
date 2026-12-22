@@ -86,6 +86,18 @@ void rs_blit_clipped(
     uint8_t global_alpha,
     bool has_colorkey,
     uint32_t transparent_rgb);
+/* Opaque PUT without mask, key or blending: the video and plain DRAW_COPY path. `src_bgra` must
+ * not alias the surface. `bottom_up` reads the source rows last to first. */
+void rs_blit_put(
+    rs_display_state_t *st,
+    rs_surface_t *dst,
+    rs_spice_rect_t box,
+    const rs_clip_list_t *clip,
+    const uint8_t *src_bgra,
+    uint32_t src_w,
+    uint32_t src_h,
+    rs_spice_rect_t src_area,
+    bool bottom_up);
 proven_err_t rs_decode_spice_image(
     rs_display_state_t *st,
     proven_mem_view_t msg,
@@ -111,8 +123,10 @@ proven_err_t rs_handle_draw_rop_only(
 proven_err_t rs_handle_copy_bits(rs_display_state_t *st, proven_mem_view_t msg);
 
 /* rs_display_stream.c */
+void rs_stream_frame_buf_free(rs_display_state_t *st);
 proven_err_t rs_handle_stream_create(rs_display_state_t *st, proven_mem_view_t msg);
 proven_err_t rs_handle_stream_clip(rs_display_state_t *st, proven_mem_view_t msg);
+proven_err_t rs_handle_stream_activate_report(rs_display_state_t *st, proven_mem_view_t msg);
 proven_err_t rs_handle_stream_data(rs_display_state_t *st, proven_mem_view_t msg, bool sized);
 
 #endif /* RUBRASPICE_DISPLAY_INTERNAL_H */

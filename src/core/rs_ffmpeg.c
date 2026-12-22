@@ -26,7 +26,8 @@ enum {
     RS_FF_AVCODEC_MAJOR = 61,
     RS_FF_AVUTIL_MAJOR = 59,
     RS_FF_SWSCALE_MAJOR = 8,
-    RS_FF_MAX_STREAMS = 32,
+    RS_FF_MAX_STREAMS = RS_DISPLAY_MAX_STREAMS,
+    RS_FF_MAX_PIXELS = 32 * 1024 * 1024,   /* twice the largest surface (64 MiB): room for alignment */
     RS_FF_EAGAIN = -11,          /* AVERROR(EAGAIN) on Linux */
     RS_FF_SWS_BILINEAR = 2,
     RS_FF_SWS_ACCURATE_RND = 0x40000,
@@ -249,6 +250,7 @@ static void *rs_ff_new_ctx(rs_ffmpeg_t *ff, uint32_t codec) {
     void *ctx = ff->avcodec_alloc_context3(dec);
     if (ctx == nullptr) return nullptr;
     (void)ff->av_opt_set_int(ctx, "threads", 1, 0);         /* frame threads would hold frames back */
+    (void)ff->av_opt_set_int(ctx, "max_pixels", RS_FF_MAX_PIXELS, 0);   /* the bitstream names its own size */
     (void)ff->av_opt_set(ctx, "flags", "+low_delay", 0);    /* a frame out for every frame in */
     if (ff->avcodec_open2(ctx, dec, nullptr) < 0) {
         ff->avcodec_free_context(&ctx);

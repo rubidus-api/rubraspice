@@ -554,6 +554,14 @@ proven_err_t rs_spice_display_send_preferred_video_codecs(
         until);
 }
 
+proven_err_t rs_spice_display_send_stream_report(
+    rs_spice_channel_t *ch,
+    const uint8_t report[32],
+    proven_net_deadline_t until) {
+    return rs_spice_channel_write_msg(
+        ch, RS_SPICE_MSGC_DISPLAY_STREAM_REPORT, (proven_mem_view_t){ .ptr = report, .size = 32u }, until);
+}
+
 void rs_spice_channel_get_stats(
     const rs_spice_channel_t *ch,
     uint64_t *rx_bytes,

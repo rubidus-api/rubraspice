@@ -1158,6 +1158,105 @@ static proven_err_t rs_upd_scan(rs_upd_t *u, proven_allocator_t alloc) {
     return PROVEN_OK;
 }
 
+static bool rs_ln_blank(const rs_upd_t *u, uint32_t i) {
+    return proven_u8str_view_trim(rs_ln_view(u, i)).size == 0u;
+}
+
+/* First line of section h's block: its header, or the comment lines right above it. */
+static uint32_t rs_block_start(const rs_upd_t *u, uint32_t h) {
+    uint32_t i = u->hline[h];
+    while (i > 0u) {
+        proven_u8str_view_t t = proven_u8str_view_trim(rs_ln_view(u, i - 1u));
+        if (t.size == 0u || (t.ptr[0] != '#' && t.ptr[0] != ';')) break;
+        --i;
+    }
+    return i;
+}
+
+static proven_err_t rs_out_range(const rs_upd_t *u, uint32_t from, uint32_t to, proven_allocator_t alloc, proven_u8str_t *out) {
+    if (from >= to) return PROVEN_OK;
+    size_t a = u->ln[from].off;
+    size_t b = (size_t)u->ln[to - 1u].off + u->ln[to - 1u].len + u->ln[to - 1u].eol;
+    return proven_u8str_append_grow(alloc, out, proven_u8str_view_slice(u->text, a, b - a));
+}
+
+/* Puts the profile sections of `io` in the order of `profiles`. Only their places are used: other
+ * sections and the blank lines between sections stay. Nothing changes when the order is right. */
+static proven_err_t rs_cfg_reorder(
+    proven_u8str_t *io, const rs_profile_list_t *profiles, proven_u8str_view_t eol, proven_allocator_t alloc) {
+    proven_result_mem_mut_t um = alloc.alloc_fn(alloc.ctx, sizeof(rs_upd_t) + sizeof(rs_profile_list_t),
+                                                alignof(rs_upd_t));
+    if (!proven_is_ok(um.err)) return um.err;
+    rs_upd_t *u = (rs_upd_t *)um.value.ptr;
+    memset(u, 0, sizeof(*u));
+    rs_profile_list_t *now = (rs_profile_list_t *)(void *)(u + 1);
+    rs_global_settings_t set;
+    uint32_t *from = nullptr;             /* per header: the section whose block goes there */
+    proven_u8str_t res = { 0 };
+    proven_u8str_view_t text = proven_u8str_as_view(io);
+    proven_u8str_view_t bom = rs_strip_bom(&text);
+    u->text = text;
+    proven_err_t err = rs_upd_scan(u, alloc);
+    if (proven_is_ok(err)) err = rs_config_parse_impl(now, &set, nullptr, u->kinds, u->nh, proven_u8str_as_view(io));
+    bool same = !proven_is_ok(err) || now->count != profiles->count;
+    if (!same) {
+        same = true;
+        for (size_t i = 0u; i < now->count; ++i) {
+            if (strcmp(now->items[i].name, profiles->items[i].name) != 0) same = false;
+        }
+    }
+    if (same) goto done;
+
+    size_t fb = 0u;
+    if (PROVEN_CKD_MUL(&fb, (size_t)u->nh, sizeof(uint32_t))) { err = PROVEN_ERR_OUT_OF_BOUNDS; goto done; }
+    proven_result_mem_mut_t fm = alloc.alloc_fn(alloc.ctx, fb, alignof(uint32_t));
+    err = fm.err;
+    if (!proven_is_ok(err)) goto done;
+    from = (uint32_t *)fm.value.ptr;
+    for (uint32_t h = 0u; h < u->nh; ++h) from[h] = h;
+    uint32_t place = 0u;
+    for (size_t i = 0u; i < profiles->count; ++i) {
+        proven_u8str_view_t name = proven_u8str_view_from_cstr(profiles->items[i].name);
+        for (uint32_t h = 0u; h < u->nh; ++h) {
+            if (u->kinds[h] != RS_SEC_PROFILE || proven_u8str_view_eq(rs_hname(u, h), name) == 0) continue;
+            while (place < u->nh && u->kinds[place] != RS_SEC_PROFILE) ++place;
+            if (place >= u->nh) goto done;      /* cannot happen: one place per profile section */
+            from[place++] = h;
+        }
+    }
+
+    proven_result_u8str_t c = proven_u8str_create(alloc, text.size + 16u);
+    err = c.err;
+    if (!proven_is_ok(err)) goto done;
+    res = c.value;
+    if (bom.size > 0u) err = proven_u8str_append_grow(alloc, &res, bom);
+    if (proven_is_ok(err)) err = rs_out_range(u, 0u, rs_block_start(u, 0u), alloc, &res);
+    for (uint32_t h = 0u; proven_is_ok(err) && h < u->nh; ++h) {
+        uint32_t end = h + 1u < u->nh ? rs_block_start(u, h + 1u) : u->n;
+        uint32_t gap = end;                   /* the blank lines after the block stay in this place */
+        while (gap > u->hline[h] + 1u && rs_ln_blank(u, gap - 1u)) --gap;
+        uint32_t s = from[h];
+        uint32_t s_end = s + 1u < u->nh ? rs_block_start(u, s + 1u) : u->n;
+        while (s_end > u->hline[s] + 1u && rs_ln_blank(u, s_end - 1u)) --s_end;
+        err = rs_out_range(u, rs_block_start(u, s), s_end, alloc, &res);
+        if (proven_is_ok(err) && s != h && u->ln[s_end - 1u].eol == 0u) err = rs_out_eol_view(alloc, &res, eol);
+        if (proven_is_ok(err)) err = rs_out_range(u, gap, end, alloc, &res);
+    }
+    if (proven_is_ok(err)) {
+        proven_u8str_destroy(alloc, io);
+        *io = res;
+        res = (proven_u8str_t){ 0 };
+    }
+
+done:
+    proven_u8str_destroy(alloc, &res);
+    if (from != nullptr) alloc.free_fn(alloc.ctx, from);
+    if (u->ln != nullptr) alloc.free_fn(alloc.ctx, u->ln);
+    if (u->hline != nullptr) alloc.free_fn(alloc.ctx, u->hline);
+    alloc.free_fn(alloc.ctx, um.value.ptr);
+    return err;
+}
+
 proven_err_t rs_config_update(
     proven_u8str_view_t original,
     const rs_profile_list_t *profiles,
@@ -1233,6 +1332,7 @@ proven_err_t rs_config_update(
         if (proven_is_ok(err)) err = rs_out_lines(alloc, &res, proven_u8str_as_view(&one), eol);
         proven_u8str_destroy(alloc, &one);
     }
+    if (proven_is_ok(err)) err = rs_cfg_reorder(&res, profiles, eol, alloc);
 
     proven_u8str_destroy(alloc, &old_fmt);
     proven_u8str_destroy(alloc, &new_fmt);

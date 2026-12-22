@@ -193,6 +193,21 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
                 .width = RS_CONN_ROW_W,       /* fixed, so the delete buttons form one column */
             };
             (void)slit_gui_put(w, &b);
+            slit_gui_box up = {
+                .id = ID_CONN_ROW_UP_BASE,
+                .index = (int)i,
+                .text = L"\u25b2",
+                .len = -1,
+                .behaviour = SLIT_GUI_B_PRESS,
+                .flags = SLIT_GUI_ALIGN_CENTER | (i == 0u ? SLIT_GUI_DISABLED : 0),
+                .width = 28,
+            };
+            (void)slit_gui_put(w, &up);
+            slit_gui_box down = up;
+            down.id = ID_CONN_ROW_DOWN_BASE;
+            down.text = L"\u25bc";
+            down.flags = SLIT_GUI_ALIGN_CENTER | (i + 1u == app->profiles.count ? SLIT_GUI_DISABLED : 0);
+            (void)slit_gui_put(w, &down);
             slit_gui_box del = {
                 .id = ID_CONN_ROW_DEL_BASE,
                 .index = (int)i,
@@ -224,6 +239,9 @@ void rs_conn_describe(slit_gui_win *w, void *user) {
             .width = RS_CONN_ROW_W,
         };
         (void)slit_gui_put(w, &b);
+        slit_gui_box no_move = { .text = L"", .len = 0, .width = 28 };   /* where \u25b2 and \u25bc are above */
+        (void)slit_gui_put(w, &no_move);
+        (void)slit_gui_put(w, &no_move);
         slit_gui_box del = {
             .id = ID_CONN_KEPT_DEL_BASE,
             .index = (int)k,
@@ -284,6 +302,22 @@ static bool rs_conn_delete_profile(rs_win_app_t *app, slit_gui_win *w, int idx) 
         app->selected_idx -= 1;
     }
     (void)slit_gui_set_status(w, L"Deleted profile");
+    return true;
+}
+
+/* Moves profile `idx` one place up (-1) or down (+1) and saves. The selection stays on its profile
+ * and the editor, with any unsaved draft, is left alone. A failed save puts the order back. */
+static bool rs_conn_move_profile(rs_win_app_t *app, slit_gui_win *w, int idx, int dir) {
+    int to = idx + dir;
+    if (idx < 0 || to < 0 || !rs_profile_list_move(&app->profiles, (size_t)idx, (size_t)to)) return false;
+    if (!rs_save_config_to_disk(app)) {
+        (void)rs_profile_list_move(&app->profiles, (size_t)to, (size_t)idx);
+        (void)slit_gui_set_status(w, L"Failed to save rubraspice.ini");
+        return true;
+    }
+    if (app->selected_idx == idx) app->selected_idx = to;
+    else if (app->selected_idx == to) app->selected_idx = idx;
+    (void)slit_gui_set_status(w, dir < 0 ? L"Moved up" : L"Moved down");
     return true;
 }
 
@@ -512,6 +546,12 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
 
     case ID_CONN_ROW_DEL_BASE:
         return rs_conn_delete_profile(app, w, e->index);
+
+    case ID_CONN_ROW_UP_BASE:
+        return rs_conn_move_profile(app, w, e->index, -1);
+
+    case ID_CONN_ROW_DOWN_BASE:
+        return rs_conn_move_profile(app, w, e->index, 1);
 
     case ID_CONN_KEPT_DEL_BASE:
         return rs_conn_delete_kept(app, w, e->index);

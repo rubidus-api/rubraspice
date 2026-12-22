@@ -38,6 +38,8 @@ void rs_profile_list_init(rs_profile_list_t *list);
 proven_err_t rs_profile_validate(const rs_profile_t *p);
 proven_err_t rs_profile_list_add_or_update(rs_profile_list_t *list, const rs_profile_t *p);
 proven_err_t rs_profile_list_remove(rs_profile_list_t *list, proven_u8str_view_t name);
+/* Moves the profile at `from` to place `to`; the ones between shift by one. False: no such place. */
+bool rs_profile_list_move(rs_profile_list_t *list, size_t from, size_t to);
 const rs_profile_t *rs_profile_list_find(const rs_profile_list_t *list, proven_u8str_view_t name);
 /* A free name for a copy of the profile named `src`: "src (copy)", then "src (copy 2)" up to
  * "(copy 99)". `src` is cut at a character boundary (and trailing spaces dropped) so the name fits

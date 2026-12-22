@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 This project follows Keep a Changelog.
 
+## [Unreleased]
+
+## [0.2.15] - 2026-12-23
+
+### Added
+
+- Connections: ▲ and ▼ on each saved connection move it up or down; the new order is saved at once. In `rubraspice.ini` whole sections trade places, with their comments; nothing else in the file changes.
+
+### Changed
+
+- Windows: video is no longer held back by the monitor's refresh. Receiving and decoding go on while the window waits to show a picture; 1080p MJPEG on a 32 Hz display went from about 33 to 70 frames per second received.
+- Windows: the client tells the server how video frames arrive (`STREAM_REPORT`), so a server that supports it can fit quality and rate to the connection.
+- Video frames are copied to the screen buffer in rows instead of pixel by pixel, bottom-up streams no longer need a separate flip, and one frame buffer is reused instead of a new one per frame.
+
+### Fixed
+
+- Security: a server could make the client read freed memory by sending a drawing whose mask or source is a cached image together with a second image that replaces it in the cache.
+- A Display channel accepts 64 video streams instead of 32. spice-server opens up to 50; video in the extra ones stayed frozen.
+- `rubraspice-cli`: the FFmpeg decoders refuse frames far larger than any allowed screen before allocating memory for them.
+
 ## [0.2.14] - 2026-12-22
 
 ### Fixed

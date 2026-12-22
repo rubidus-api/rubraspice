@@ -144,6 +144,34 @@ static proven_err_t rs_disp_sub_cb(void *vctx, uint16_t sub_type, proven_mem_vie
 }
 
 
+/* ---- Decoding outside the display lock, and stream reports ---- */
+
+static void rs_disp_unlock(void *lock) { LeaveCriticalSection((CRITICAL_SECTION *)lock); }
+static void rs_disp_relock(void *lock) { EnterCriticalSection((CRITICAL_SECTION *)lock); }
+
+/* The painter only reads the state, so it may do that while this thread decodes a frame. */
+static void rs_disp_attach_hooks(rs_win_session_t *s, rs_display_state_t *disp, CRITICAL_SECTION *lock) {
+    EnterCriticalSection(lock);
+    disp->unlock_fn = rs_disp_unlock;
+    disp->lock_fn = rs_disp_relock;
+    disp->lock_ctx = lock;
+    disp->mm_clock = &s->mm_clock;
+    LeaveCriticalSection(lock);
+}
+
+static void rs_disp_send_reports(rs_spice_channel_t *ch, rs_display_state_t *disp, CRITICAL_SECTION *lock) {
+    for (size_t i = 0u; i < RS_DISPLAY_MAX_STREAMS; ++i) {
+        rs_stream_report_t rep;
+        EnterCriticalSection(lock);
+        bool have = rs_display_take_stream_report(disp, &rep);
+        LeaveCriticalSection(lock);
+        if (!have) return;
+        uint8_t buf[RS_STREAM_REPORT_BYTES];
+        rs_stream_report_encode(&rep, buf);
+        if (!proven_is_ok(rs_spice_display_send_stream_report(ch, buf, proven_net_deadline_in(3000u)))) return;
+    }
+}
+
 /* ---- Video streams: codec preference and what streams tell us ---------- */
 
 enum { RS_VIDEO_DROP_AFTER = 3u, RS_VIDEO_STREAM_LOG_MAX = 24u };
@@ -286,6 +314,8 @@ DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
         LeaveCriticalSection(&s->display_lock);
     }
 
+    rs_disp_attach_hooks(s, &s->disp, &s->display_lock);
+
     EnterCriticalSection(&s->agent_lock);
     rs_spice_image_compression_t pref_comp = s->settings.preferred_compression;
     LeaveCriticalSection(&s->agent_lock);
@@ -325,6 +355,7 @@ DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
             &s->disp_ch, &hdr, proven_mem_view_from_owned(body),
             proven_net_deadline_in(3000u), rs_disp_sub_cb, &dctx);
         if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
+        if (proven_is_ok(err)) rs_disp_send_reports(&s->disp_ch, &s->disp, &s->display_lock);
         if (proven_is_ok(err)) rs_video_track(s, &s->disp_ch, &s->display_lock, &s->disp, &vtrack, 0u);
         if (!proven_is_ok(err)) {
             disp_err = err;
@@ -481,6 +512,8 @@ DWORD WINAPI rs_extra_disp_thread_fn(LPVOID param) {
         LeaveCriticalSection(&ed->lock);
     }
 
+    rs_disp_attach_hooks(s, &ed->disp, &ed->lock);
+
     EnterCriticalSection(&s->agent_lock);
     rs_spice_image_compression_t pref_comp = s->settings.preferred_compression;
     LeaveCriticalSection(&s->agent_lock);
@@ -513,6 +546,7 @@ DWORD WINAPI rs_extra_disp_thread_fn(LPVOID param) {
             &ed->ch, &hdr, proven_mem_view_from_owned(body),
             proven_net_deadline_in(3000u), rs_extra_disp_sub_cb, &ectx);
         if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
+        if (proven_is_ok(err)) rs_disp_send_reports(&ed->ch, &ed->disp, &ed->lock);
         if (proven_is_ok(err)) rs_video_track(s, &ed->ch, &ed->lock, &ed->disp, &vtrack, ed->channel_id);
         if (!proven_is_ok(err)) {
             disp_err = err;

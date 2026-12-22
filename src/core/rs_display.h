@@ -20,7 +20,7 @@
 #define RS_DISPLAY_PIXMAP_CACHE_PIXELS (16u * 1024u * 1024u) /* 16 Mi px -> 64 MiB @ 4 Bpp */
 #define RS_DISPLAY_GLZ_WINDOW_PIXELS   (8u * 1024u * 1024u)  /* 8 Mi px -> 32 MiB @ 4 Bpp; <= LZ_MAX_WINDOW_SIZE (2^25) */
 #define RS_DISPLAY_GLZ_DICT_MAX_BYTES  RS_GLZ_DICT_DEFAULT_MAX_BYTES /* 48 MiB = 1.5x headroom */
-#define RS_DISPLAY_MAX_STREAMS        32u
+#define RS_DISPLAY_MAX_STREAMS        64u  /* spice-server opens up to 50 (NUM_STREAMS) per channel */
 #define RS_DISPLAY_INLINE_CLIP_RECTS  256u
 #define RS_DISPLAY_MAX_CLIP_RECTS     4096u
 #define RS_DISPLAY_MAX_HEADS          4u
@@ -102,6 +102,40 @@ static inline const rs_spice_rect_t *rs_clip_rects(const rs_clip_list_t *c) {
     return (c->dyn_rects != nullptr) ? c->dyn_rects : c->inline_rects;
 }
 
+/* The server's multimedia clock as this client knows it. MAIN sets it (MAIN_INIT and
+ * MULTI_MEDIA_TIME), Display threads read it; one atomic word, so no lock. Zero: not known yet. */
+typedef struct {
+    _Atomic uint64_t v;                 /* 1 << 32 | (server ms - local ms) */
+} rs_mm_clock_t;
+
+void rs_mm_clock_set(rs_mm_clock_t *c, uint32_t server_ms, uint64_t local_ms);
+bool rs_mm_clock_get(const rs_mm_clock_t *c, uint64_t local_ms, uint32_t *out_server_ms);
+
+/* SPICE_MSGC_DISPLAY_STREAM_REPORT: how a stream's frames arrive, for the server's rate control. */
+typedef struct {
+    uint32_t stream_id;
+    uint32_t unique_id;
+    uint32_t start_mm_time;
+    uint32_t end_mm_time;
+    uint32_t num_frames;
+    uint32_t num_drops;                 /* frames that came after their time (they are still shown) */
+    int32_t  last_frame_delay;          /* last frame's time - the clock when it came */
+} rs_stream_report_t;
+
+enum { RS_STREAM_REPORT_BYTES = 32u };
+void rs_stream_report_encode(const rs_stream_report_t *r, uint8_t out[RS_STREAM_REPORT_BYTES]);
+
+typedef struct {
+    bool               on;              /* the server asked with STREAM_ACTIVATE_REPORT */
+    bool               due;             /* `ready` waits for rs_display_take_stream_report */
+    uint32_t           max_window;
+    uint32_t           timeout_ms;
+    uint32_t           late_in_row;
+    uint64_t           start_ms;
+    rs_stream_report_t cur;
+    rs_stream_report_t ready;
+} rs_stream_report_state_t;
+
 typedef struct {
     bool            active;
     uint32_t        id;
@@ -114,6 +148,7 @@ typedef struct {
     uint32_t        src_height;
     rs_spice_rect_t dest;
     rs_clip_list_t  clip;
+    rs_stream_report_state_t report;
 } rs_video_stream_t;
 
 typedef struct {
@@ -156,11 +191,21 @@ typedef struct {
     rs_palette_cache_t pal_cache;
     rs_glz_dict_t      glz_dict;
     rs_video_stream_t  streams[RS_DISPLAY_MAX_STREAMS];
+    uint8_t           *frame_buf;       /* decoded video frame, reused; freed when no stream is left */
+    size_t             frame_cap;
     rs_decode_jpeg_fn        decode_jpeg_fn;
     rs_decode_video_fn       decode_video_fn;
     rs_stream_destroy_fn     stream_destroy_fn;
     rs_stream_destroy_all_fn stream_destroy_all_fn;
     void                    *cb_ctx;
+    /* Optional: called around the decoding of a video frame, so a caller that holds a lock during
+     * rs_display_handle_msg can let readers in meanwhile. Only the caller's thread may change the
+     * state; `lock_fn` must have the lock again when it returns. Both or neither. */
+    void                   (*unlock_fn)(void *lock_ctx);
+    void                   (*lock_fn)(void *lock_ctx);
+    void                    *lock_ctx;
+    const rs_mm_clock_t     *mm_clock;      /* nullptr: no stream reports */
+    uint64_t               (*now_ms_fn)(void);   /* nullptr: the monotonic clock */
     rs_display_stats_t stats;
     rs_display_head_t  heads[RS_DISPLAY_MAX_HEADS];
     uint32_t           head_count;
@@ -184,6 +229,9 @@ void rs_display_init(
     size_t max_surface_bytes);
 
 void rs_display_destroy(rs_display_state_t *st);
+
+/* Takes one stream report that is due; false when there is none. */
+bool rs_display_take_stream_report(rs_display_state_t *st, rs_stream_report_t *out);
 
 [[nodiscard]] const rs_surface_t *rs_display_primary(const rs_display_state_t *st);
 

@@ -34,13 +34,27 @@ bool rs_win_d3d11_occluded(const rs_win_d3d11_t *d3d);
 /* For an occluded swap chain: true once a present would be shown again (DXGI_PRESENT_TEST). */
 bool rs_win_d3d11_shown_again(rs_win_d3d11_t *d3d);
 
-bool rs_win_d3d11_present_bgra(
+/* Showing a picture: map (no lock), fill (holding the lock that guards `pixels`), present (no
+ * lock). Map and Present can wait for the monitor's refresh, so the lock is never held for them:
+ * the Display thread would wait too. `fill` only copies memory. */
+bool rs_win_d3d11_map(rs_win_d3d11_t *d3d, uint32_t surf_w, uint32_t surf_h);
+/* True when mapped for exactly this size, so fill can take such a picture. */
+bool rs_win_d3d11_mapped(const rs_win_d3d11_t *d3d, uint32_t surf_w, uint32_t surf_h);
+
+bool rs_win_d3d11_fill_bgra(
     rs_win_d3d11_t *d3d,
     const uint8_t *pixels,
     size_t pixels_size,
     uint32_t surf_w,
     uint32_t surf_h,
-    RECT src_rect,
+    RECT src_rect);
+
+/* Ends a map without showing it (nothing to do when not mapped). */
+void rs_win_d3d11_unmap(rs_win_d3d11_t *d3d);
+
+/* Shows the last filled picture; false when there is none. */
+bool rs_win_d3d11_present(
+    rs_win_d3d11_t *d3d,
     RECT dst_rect,
     int canvas_w,
     int canvas_h,

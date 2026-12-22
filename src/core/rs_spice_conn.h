@@ -364,6 +364,12 @@ const char *rs_spice_image_type_name(uint8_t img_type);
     size_t count,
     proven_net_deadline_t until);
 
+/* `report`: rs_stream_report_encode. */
+[[nodiscard]] proven_err_t rs_spice_display_send_stream_report(
+    rs_spice_channel_t *ch,
+    const uint8_t report[32],
+    proven_net_deadline_t until);
+
 /**
  * @brief Encode the PREFERRED_VIDEO_CODEC_TYPE body; returns bytes written,
  *        or 0 when `count` is 0, above 255, or does not fit.

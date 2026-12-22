@@ -162,6 +162,15 @@ proven_err_t rs_profile_list_remove(rs_profile_list_t *list, proven_u8str_view_t
     return PROVEN_ERR_NOT_FOUND;
 }
 
+bool rs_profile_list_move(rs_profile_list_t *list, size_t from, size_t to) {
+    if (list == nullptr || list->count > RS_MAX_PROFILES || from >= list->count || to >= list->count) return false;
+    rs_profile_t p = list->items[from];
+    for (; from < to; ++from) list->items[from] = list->items[from + 1u];
+    for (; from > to; --from) list->items[from] = list->items[from - 1u];
+    list->items[to] = p;
+    return true;
+}
+
 proven_err_t rs_profiles_parse(rs_profile_list_t *list, proven_u8str_view_t text) {
     if (list == nullptr) return PROVEN_ERR_INVALID_ARG;
     rs_global_settings_t ignored;

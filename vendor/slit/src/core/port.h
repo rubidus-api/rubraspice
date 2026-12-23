@@ -9,7 +9,7 @@
 enum { SLIT__FONT_NORMAL, SLIT__FONT_BOLD, SLIT__FONT_KEY, SLIT__FONT_COUNT };   /* key: fixed pitch */
 enum { SLIT__TEXT_HIDEPREFIX = 1, SLIT__TEXT_SHOWPREFIX = 2, SLIT__TEXT_ELLIPSIS = 4, SLIT__TEXT_CENTER = 8,
        SLIT__TEXT_RIGHT = 16 };   /* D5, U13 */
-enum { SLIT__EDIT_MULTILINE = 1, SLIT__EDIT_NOWRAP = 2 };
+enum { SLIT__EDIT_MULTILINE = 1, SLIT__EDIT_NOWRAP = 2, SLIT__EDIT_MASKED = 4 };
 
 typedef struct slit__port slit__port;
 struct slit__port {

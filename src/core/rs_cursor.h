@@ -12,8 +12,10 @@
 
 enum {
     RS_CURSOR_MAX_DIM = 256u,
-    RS_CURSOR_CACHE_SLOTS = 128u,
-    RS_CURSOR_CACHE_MAX_BYTES = (32u * 1024u * 1024u),
+    /* spice-server counts 256 cursors per client, of any size, and drops the least recently used one
+     * with INVAL_ONE. Room for more than that, also at the largest size, so ours never drops first. */
+    RS_CURSOR_CACHE_SLOTS = 512u,
+    RS_CURSOR_CACHE_MAX_BYTES = (80u * 1024u * 1024u),
 };
 
 typedef struct {
@@ -24,6 +26,7 @@ typedef struct {
     uint16_t hot_y;
     uint8_t *bgra;
     size_t   bgra_size;
+    uint64_t last_use;    /* cache entries only */
 } rs_cursor_image_t;
 
 typedef struct {
@@ -38,7 +41,7 @@ typedef struct {
     rs_cursor_image_t  current;
     rs_cursor_image_t  cache[RS_CURSOR_CACHE_SLOTS];
     size_t             cache_bytes;
-    uint32_t           cache_next_slot;
+    uint64_t           cache_clock;
 } rs_cursor_state_t;
 
 void rs_cursor_init(rs_cursor_state_t *st, proven_allocator_t alloc);

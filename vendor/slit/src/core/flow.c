@@ -121,31 +121,40 @@ int slit__scroll_clamp(int top, int lines, int visible) {
     return top < 0 ? 0 : top > max ? max : top;
 }
 
+static int sb_axis(int p0, int p1, int arrow, int min_thumb, int total, int vis, int pos,
+                   int seg[4][2]) {
+    if (total <= vis || vis <= 0) return 0;
+    int len = p1 > p0 ? p1 - p0 : 0;
+    if (arrow > 0 && len / 2 < arrow) {
+        int mid = p0 + len / 2;
+        seg[0][0] = seg[0][1] = p0;                 /* track (empty) */
+        seg[1][0] = p0; seg[1][1] = mid;            /* up / left arrow */
+        seg[2][0] = mid; seg[2][1] = p1;            /* down / right arrow */
+    } else {
+        seg[2][0] = p1 - arrow; seg[2][1] = p1;
+        seg[1][0] = p1 - 2 * arrow; seg[1][1] = p1 - arrow;
+        seg[0][0] = p0; seg[0][1] = p1 - 2 * arrow;
+    }
+    int tlen = seg[0][1] > seg[0][0] ? seg[0][1] - seg[0][0] : 0;
+    int sz = (int)slit__scale_u32((unsigned)vis, (unsigned)tlen, (unsigned)total, 0);
+    if (sz < min_thumb) sz = min_thumb;
+    if (sz > tlen) sz = tlen;
+    pos = slit__scroll_clamp(pos, total, vis);
+    int off = seg[0][0] + (int)slit__scale_u32((unsigned)pos, (unsigned)(tlen - sz), (unsigned)(total - vis), 0);
+    seg[3][0] = off; seg[3][1] = off + sz;          /* thumb */
+    return 1;
+}
+
 int slit__scrollbar_layout(slit__rect v, int bar_w, int arrow_h, int min_thumb,
                            int lines, int visible, int top, slit__scrollbar *sb) {
-    if (lines <= visible || visible <= 0) return 0;
-    int bar_h = v.b - v.t;
-    if (bar_h < 0) bar_h = 0;
-    sb->bar = (slit__rect){ v.r - bar_w, v.t, v.r, v.b };
-    if (arrow_h > 0 && bar_h / 2 < arrow_h) {
-        int mid = v.t + bar_h / 2;
-        sb->track = (slit__rect){ v.r - bar_w, v.t, v.r, v.t };
-        sb->up = (slit__rect){ v.r - bar_w, v.t, v.r, mid };
-        sb->down = (slit__rect){ v.r - bar_w, mid, v.r, v.b };
-    } else {
-        sb->down = (slit__rect){ v.r - bar_w, v.b - arrow_h, v.r, v.b };
-        sb->up = (slit__rect){ v.r - bar_w, v.b - 2 * arrow_h, v.r, v.b - arrow_h };
-        sb->track = (slit__rect){ v.r - bar_w, v.t, v.r, v.b - 2 * arrow_h };
-    }
-    int th = sb->track.b - sb->track.t;
-    if (th < 0) th = 0;
-    int h = (int)slit__scale_u32((unsigned)visible, (unsigned)th, (unsigned)lines, 0);
-    if (h < min_thumb) h = min_thumb;
-    if (h > th) h = th;
-    top = slit__scroll_clamp(top, lines, visible);
-    unsigned max_top = (unsigned)(lines - visible);
-    int y = sb->track.t + (int)slit__scale_u32((unsigned)top, (unsigned)(th - h), max_top, 0);
-    sb->thumb = (slit__rect){ sb->track.l, y, sb->track.r, y + h };
+    int s[4][2];
+    if (!sb_axis(v.t, v.b, arrow_h, min_thumb, lines, visible, top, s)) return 0;
+    int l = v.r - bar_w;
+    sb->bar   = (slit__rect){ l, v.t,     v.r, v.b };
+    sb->track = (slit__rect){ l, s[0][0], v.r, s[0][1] };
+    sb->up    = (slit__rect){ l, s[1][0], v.r, s[1][1] };
+    sb->down  = (slit__rect){ l, s[2][0], v.r, s[2][1] };
+    sb->thumb = (slit__rect){ l, s[3][0], v.r, s[3][1] };
     return 1;
 }
 
@@ -159,29 +168,14 @@ int slit__scrollbar_hit(const slit__scrollbar *sb, int x, int y) {
 
 int slit__hscrollbar_layout(slit__rect v, int bar_h, int arrow_w, int min_thumb,
                              int content_w, int view_w, int scroll_x, slit__hscrollbar *sb) {
-    if (content_w <= view_w || view_w <= 0) return 0;
-    int bar_len = v.r - v.l;
-    if (bar_len < 0) bar_len = 0;
-    sb->bar = (slit__rect){ v.l, v.b - bar_h, v.r, v.b };
-    if (arrow_w > 0 && bar_len / 2 < arrow_w) {
-        int mid = v.l + bar_len / 2;
-        sb->track = (slit__rect){ v.l, v.b - bar_h, v.l, v.b };
-        sb->left = (slit__rect){ v.l, v.b - bar_h, mid, v.b };
-        sb->right = (slit__rect){ mid, v.b - bar_h, v.r, v.b };
-    } else {
-        sb->right = (slit__rect){ v.r - arrow_w, v.b - bar_h, v.r, v.b };
-        sb->left = (slit__rect){ v.r - 2 * arrow_w, v.b - bar_h, v.r - arrow_w, v.b };
-        sb->track = (slit__rect){ v.l, v.b - bar_h, v.r - 2 * arrow_w, v.b };
-    }
-    int tw = sb->track.r - sb->track.l;
-    if (tw < 0) tw = 0;
-    int w = (int)slit__scale_u32((unsigned)view_w, (unsigned)tw, (unsigned)content_w, 0);
-    if (w < min_thumb) w = min_thumb;
-    if (w > tw) w = tw;
-    scroll_x = slit__scroll_clamp(scroll_x, content_w, view_w);
-    unsigned max_x = (unsigned)(content_w - view_w);
-    int x = sb->track.l + (int)slit__scale_u32((unsigned)scroll_x, (unsigned)(tw - w), max_x, 0);
-    sb->thumb = (slit__rect){ x, sb->track.t, x + w, sb->track.b };
+    int s[4][2];
+    if (!sb_axis(v.l, v.r, arrow_w, min_thumb, content_w, view_w, scroll_x, s)) return 0;
+    int t = v.b - bar_h;
+    sb->bar   = (slit__rect){ v.l,     t, v.r,     v.b };
+    sb->track = (slit__rect){ s[0][0], t, s[0][1], v.b };
+    sb->left  = (slit__rect){ s[1][0], t, s[1][1], v.b };
+    sb->right = (slit__rect){ s[2][0], t, s[2][1], v.b };
+    sb->thumb = (slit__rect){ s[3][0], t, s[3][1], v.b };
     return 1;
 }
 

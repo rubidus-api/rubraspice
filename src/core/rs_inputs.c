@@ -43,6 +43,28 @@ bool rs_inputs_should_request_client_mouse(
     return true;
 }
 
+proven_err_t rs_inputs_parse_mouse_mode(proven_mem_view_t body, uint32_t *out_supported, uint32_t *out_current) {
+    if (out_supported == nullptr || out_current == nullptr) return PROVEN_ERR_INVALID_ARG;
+    if (body.ptr == nullptr || body.size < 4u) return PROVEN_ERR_INVALID_FORMAT;
+    *out_supported = rs_get_u16_le(body.ptr);
+    *out_current = rs_get_u16_le(body.ptr + 2u);
+    return PROVEN_OK;
+}
+
+void rs_inputs_encode_mouse_mode_request(uint32_t mode, uint8_t out2[2]) {
+    rs_put_u16_le(out2, (uint16_t)mode);
+}
+
+bool rs_inputs_merge_motion(int32_t *dx, int32_t *dy, int32_t add_dx, int32_t add_dy) {
+    if (dx == nullptr || dy == nullptr) return false;
+    int64_t x = (int64_t)*dx + add_dx;
+    int64_t y = (int64_t)*dy + add_dy;
+    if (x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX) return false;
+    *dx = (int32_t)x;
+    *dy = (int32_t)y;
+    return true;
+}
+
 void rs_inputs_state_init(rs_inputs_state_t *st) {
     if (st == nullptr) return;
     memset(st, 0, sizeof(*st));

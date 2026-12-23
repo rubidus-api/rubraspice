@@ -704,7 +704,84 @@ static int test_mouse_mode_capture_policy(void) {
     return 0;
 }
 
+/* Layouts from upstream spice.proto: `flags16 mouse_mode`, two in MAIN_MOUSE_MODE, one in the request. */
+static int test_mouse_mode_wire_and_motion_merge(void) {
+    const uint8_t msg[4] = { 0x03u, 0x00u, 0x02u, 0x00u };
+    uint32_t sup = 9u, cur = 9u;
+    P3_ASSERT(rs_inputs_parse_mouse_mode((proven_mem_view_t){ .ptr = msg, .size = 4u }, &sup, &cur) == PROVEN_OK);
+    P3_ASSERT(sup == (RS_SPICE_MOUSE_MODE_SERVER | RS_SPICE_MOUSE_MODE_CLIENT) && cur == RS_SPICE_MOUSE_MODE_CLIENT);
+    P3_ASSERT(rs_inputs_parse_mouse_mode((proven_mem_view_t){ .ptr = msg, .size = 3u }, &sup, &cur) ==
+              PROVEN_ERR_INVALID_FORMAT);
+    uint8_t req[2] = { 0xffu, 0xffu };
+    rs_inputs_encode_mouse_mode_request(RS_SPICE_MOUSE_MODE_CLIENT, req);
+    P3_ASSERT(req[0] == 0x02u && req[1] == 0x00u);
+
+    int32_t dx = 5, dy = -7;
+    P3_ASSERT(rs_inputs_merge_motion(&dx, &dy, -9, 3) && dx == -4 && dy == -4);
+    dx = INT32_MAX;
+    P3_ASSERT(!rs_inputs_merge_motion(&dx, &dy, 1, 1) && dx == INT32_MAX && dy == -4);
+    dy = INT32_MIN;
+    P3_ASSERT(!rs_inputs_merge_motion(&dx, &dy, 0, -1) && dy == INT32_MIN);
+    return 0;
+}
+
+static proven_err_t cursor_set(rs_cursor_state_t *st, uint16_t flags, uint64_t id, uint16_t dim, uint8_t *msg) {
+    static uint8_t px[RS_CURSOR_MAX_DIM * RS_CURSOR_MAX_DIM * 4u];
+    size_t n = (flags & RS_SPICE_CURSOR_FLAG_FROM_CACHE) != 0u ? 0u : (size_t)dim * dim * 4u;
+    memset(msg, 0, 5u);
+    size_t len = build_cursor_blob(msg + 5u, flags, id, RS_SPICE_CURSOR_TYPE_ALPHA, dim, dim, 0u, 0u, px, n);
+    return rs_cursor_handle_msg(st, RS_SPICE_MSG_CURSOR_SET, (proven_mem_view_t){ .ptr = msg, .size = 5u + len });
+}
+
+/* Plays spice-server's side: 256 cursors counted by number, the least recently used dropped with INVAL_ONE. */
+static int test_cursor_cache_follows_server(void) {
+    enum { SERVER_CURSORS = 256u, ARROW = 1u };
+    proven_allocator_t alloc = proven_heap_allocator();
+    static uint8_t msg[5u + 19u + RS_CURSOR_MAX_DIM * RS_CURSOR_MAX_DIM * 4u];
+    static rs_cursor_state_t st;
+
+    /* The arrow stays in use while thousands of others come and go; once small, once at the largest size. */
+    for (int round = 0; round < 2; ++round) {
+        uint16_t dim = round == 0 ? 2u : (uint16_t)RS_CURSOR_MAX_DIM;
+        uint64_t last = round == 0 ? 3000u : 700u;
+        rs_cursor_init(&st, alloc);
+        P3_ASSERT(cursor_set(&st, RS_SPICE_CURSOR_FLAG_CACHE_ME, ARROW, dim, msg) == PROVEN_OK);
+        for (uint64_t id = 2u; id <= last; ++id) {
+            P3_ASSERT(cursor_set(&st, RS_SPICE_CURSOR_FLAG_CACHE_ME, id, dim, msg) == PROVEN_OK);
+            if (id > SERVER_CURSORS) {
+                uint8_t gone[8];
+                rs_put_u64_le(gone, id - SERVER_CURSORS + 1u);
+                P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_INVAL_ONE,
+                                               (proven_mem_view_t){ .ptr = gone, .size = 8u }) == PROVEN_OK);
+            }
+            P3_ASSERT(cursor_set(&st, RS_SPICE_CURSOR_FLAG_FROM_CACHE, ARROW, dim, msg) == PROVEN_OK);
+        }
+        P3_ASSERT(cursor_set(&st, RS_SPICE_CURSOR_FLAG_FROM_CACHE, last - 200u, dim, msg) == PROVEN_OK);
+        P3_ASSERT(cursor_set(&st, RS_SPICE_CURSOR_FLAG_FROM_CACHE, 3u, dim, msg) == PROVEN_ERR_NOT_FOUND);
+        rs_cursor_destroy(&st);
+    }
+
+    /* A server that never drops any: bounded, and the one in use still stays. */
+    rs_cursor_init(&st, alloc);
+    for (uint64_t id = 1u; id <= 2000u; ++id) {
+        P3_ASSERT(cursor_set(&st, RS_SPICE_CURSOR_FLAG_CACHE_ME, id, 2u, msg) == PROVEN_OK);
+        P3_ASSERT(cursor_set(&st, RS_SPICE_CURSOR_FLAG_FROM_CACHE, ARROW, 2u, msg) == PROVEN_OK);
+    }
+    P3_ASSERT(st.cache_bytes == (size_t)RS_CURSOR_CACHE_SLOTS * 16u);
+
+    /* CURSOR_INIT starts an empty cache on both sides. */
+    memset(msg, 0, 9u);
+    size_t n = build_cursor_blob(msg + 9u, RS_SPICE_CURSOR_FLAG_NONE, 0u, 0u, 0u, 0u, 0u, 0u, nullptr, 0u);
+    P3_ASSERT(rs_cursor_handle_msg(&st, RS_SPICE_MSG_CURSOR_INIT,
+                                   (proven_mem_view_t){ .ptr = msg, .size = 9u + n }) == PROVEN_OK);
+    P3_ASSERT(st.cache_bytes == 0u);
+    rs_cursor_destroy(&st);
+    return 0;
+}
+
 int test_p3_run_all(void) {
+    if (test_mouse_mode_wire_and_motion_merge() != 0) return 1;
+    if (test_cursor_cache_follows_server() != 0) return 1;
     if (test_inputs_wire_scancodes_and_tracker() != 0) return 1;
     if (test_mouse_mode_capture_policy() != 0) return 1;
     if (test_cursor_decode_cache_and_bounds() != 0) return 1;

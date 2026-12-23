@@ -654,6 +654,7 @@ typedef struct {
     bool                 use_float;
     uint32_t             dev_channels;
     UINT32               buf_frames;
+    rs_audio_out_queue_t queue;
     float                cached_vol;
     bool                 cached_mute;
     rs_win_opus_mft_t    opus_dec;
@@ -745,7 +746,7 @@ bool rs_win_audio_out_start(
         im->client,
         AUDCLNT_SHAREMODE_SHARED,
         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-        1000000,
+        (REFERENCE_TIME)RS_AUDIO_OUT_BUFFER_MS * 10000,
         0,
         &wfx,
         nullptr);
@@ -758,7 +759,7 @@ bool rs_win_audio_out_start(
             goto fail;
         }
         hr = IAudioClient_Initialize(
-            im->client, AUDCLNT_SHAREMODE_SHARED, 0u, 1000000, 0, mix, nullptr);
+            im->client, AUDCLNT_SHAREMODE_SHARED, 0u, (REFERENCE_TIME)RS_AUDIO_OUT_BUFFER_MS * 10000, 0, mix, nullptr);
         CoTaskMemFree(mix);
         if (FAILED(hr)) goto fail;
     }
@@ -777,6 +778,7 @@ bool rs_win_audio_out_start(
     }
     if (FAILED(IAudioClient_Start(im->client))) goto fail;
 
+    im->queue = (rs_audio_out_queue_t){ 0 };
     im->active = true;
     im->channels = channels;
     im->frequency = frequency;
@@ -869,30 +871,28 @@ void rs_win_audio_out_write(
     size_t frame_bytes = (size_t)src_ch * bps;
     if (frame_bytes == 0u || pcm_len < frame_bytes) return;
     size_t total_frames = pcm_len / frame_bytes;
-    size_t off = 0u;
 
-    for (int tries = 0; tries < 4 && off < total_frames; ++tries) {
-        UINT32 pad = 0u;
-        if (FAILED(IAudioClient_GetCurrentPadding(im->client, &pad))) break;
-        UINT32 avail = (im->buf_frames > pad) ? (im->buf_frames - pad) : 0u;
-        if (avail == 0u) {
-            Sleep(4u);
-            continue;
+    UINT32 pad = 0u;
+    if (FAILED(IAudioClient_GetCurrentPadding(im->client, &pad))) return;
+    rs_audio_out_plan_t plan = rs_audio_plan_out(&im->queue, pad, im->buf_frames, im->frequency, total_frames);
+    if (plan.silence > 0u) {
+        BYTE *quiet = nullptr;
+        if (SUCCEEDED(IAudioRenderClient_GetBuffer(im->render, plan.silence, &quiet))) {
+            (void)IAudioRenderClient_ReleaseBuffer(im->render, plan.silence, AUDCLNT_BUFFERFLAGS_SILENT);
         }
-        size_t rem = total_frames - off;
-        UINT32 to_write = (rem < (size_t)avail) ? (UINT32)rem : avail;
+    }
+    if (plan.frames > 0u) {
+        UINT32 to_write = plan.frames;
         BYTE *dst = nullptr;
-        if (FAILED(IAudioRenderClient_GetBuffer(im->render, to_write, &dst)) || dst == nullptr) {
-            break;
-        }
+        if (FAILED(IAudioRenderClient_GetBuffer(im->render, to_write, &dst)) || dst == nullptr) return;
         if (im->use_float && !decoded_float) {
             rs_aud_s16_to_f32(
-                pcm_ptr + off * frame_bytes, to_write, src_ch, dst, im->dev_channels);
+                pcm_ptr, to_write, src_ch, dst, im->dev_channels);
         } else if (!im->use_float && decoded_float) {
             rs_aud_f32_to_s16(
-                pcm_ptr + off * frame_bytes, to_write, src_ch, dst, im->dev_channels);
+                pcm_ptr, to_write, src_ch, dst, im->dev_channels);
         } else if (src_ch == im->dev_channels) {
-            memcpy(dst, pcm_ptr + off * frame_bytes, (size_t)to_write * frame_bytes);
+            memcpy(dst, pcm_ptr, (size_t)to_write * frame_bytes);
         } else {
             for (size_t f = 0u; f < to_write; ++f) {
                 for (uint32_t c = 0u; c < im->dev_channels; ++c) {
@@ -900,17 +900,16 @@ void rs_win_audio_out_write(
                     if (decoded_float) {
                         rs_aud_write_f32(
                             dst, f * im->dev_channels + c,
-                            rs_aud_read_f32(pcm_ptr, (off + f) * src_ch + sc));
+                            rs_aud_read_f32(pcm_ptr, f * src_ch + sc));
                     } else {
                         rs_aud_write_s16(
                             dst, f * im->dev_channels + c,
-                            rs_aud_read_s16(pcm_ptr, (off + f) * src_ch + sc));
+                            rs_aud_read_s16(pcm_ptr, f * src_ch + sc));
                     }
                 }
             }
         }
         (void)IAudioRenderClient_ReleaseBuffer(im->render, to_write, 0u);
-        off += (size_t)to_write;
     }
 }
 

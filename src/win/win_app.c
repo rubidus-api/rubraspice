@@ -20,9 +20,11 @@ int rs_win_app_run(HINSTANCE hInstance) {
     app.selected_idx = app.profiles.count > 0u ? 0 : -1;
     rs_load_editor_from_selected(&app);
 
+    wchar_t title[64];
+    rs_win_title_with_version(title, 64u, L"Connections");
     slit_gui_desc desc = {
         .kind = SLIT_GUI_PANEL,
-        .title = L"RubraSpice - Connections",
+        .title = title,
         .describe = rs_conn_describe,
         .on_event = rs_conn_on_event,
         .on_close = rs_conn_on_close,
@@ -37,9 +39,6 @@ int rs_win_app_run(HINSTANCE hInstance) {
         rs_win_log_shutdown();
         return 1;
     }
-    wchar_t title[64];
-    rs_win_title_with_version(title, 64u, L"Connections");
-    SetWindowTextW(slit_gui_hwnd(app.conn_win), title);
     rs_win_apply_window_icon(slit_gui_hwnd(app.conn_win), hInstance);
     if (app.cfg_unread) {
         wchar_t msgt[400];

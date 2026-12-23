@@ -84,7 +84,7 @@ void *slit__win_arena_bind(slit__arena *a, size_t win_sz, const slit__win_arena_
 int slit__box_validate(int behaviour, int form, int style, unsigned flags,
                        int min_v, int max_v, int has_choices, int has_buf,
                        int cap, int width) {
-    if (behaviour < SLIT__B_NONE || behaviour > SLIT__B_CAPTURE) return -1;
+    if (behaviour < SLIT__B_NONE || behaviour > SLIT__B_KEYS) return -1;
     int base_style = style & ~SLIT__S_BOLD;
     if (base_style < SLIT__S_NORMAL || base_style > SLIT__S_WARN) return -1;
     if (flags & ~SLIT__BOX_FLAGS_MASK) return -1;
@@ -96,6 +96,8 @@ int slit__box_validate(int behaviour, int form, int style, unsigned flags,
     }
     if (behaviour == SLIT__B_RANGE && min_v > max_v) return -1;
     if (behaviour == SLIT__B_EDIT && (cap < 0 || (cap > 0 && !has_buf))) return -1;
+    if ((flags & (SLIT__BF_MULTILINE | SLIT__BF_EDIT_MASKED)) == (SLIT__BF_MULTILINE | SLIT__BF_EDIT_MASKED)) return -1;
+    if (behaviour == SLIT__B_KEYS && (cap < 1 || !has_buf)) return -1;
     if (width < 0) return -1;
     return 0;
 }

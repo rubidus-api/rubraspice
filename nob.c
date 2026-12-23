@@ -176,10 +176,16 @@ static bool build(const Target *t, const char **test_exe_out) {
     headers_of("src/core", &test_deps);
     headers_of("src/codec", &test_deps);
     headers_of("tests", &test_deps);
+    if (!t->windows) headers_of("src/cli", &test_deps);
     const char *test_dirs[] = { "tests" };
     if (!compile_dirs(t, test_dirs, 1,
                       temp_sprintf("%s/tests", t->out), test_deps, &test_objs)) {
         return false;
+    }
+    if (!t->windows) {   /* the runner's session, against a mock server (test_ws.c) */
+        const char *sess_obj = temp_sprintf("%s/tests/rs_cli_sess.c.o", t->out);
+        if (!compile_one(t, "src/cli/rs_cli_sess.c", sess_obj, test_deps)) return false;
+        da_append(&test_objs, sess_obj);
     }
     if (t->windows) {
         da_append(&test_deps, "src/win/win_codec.h");

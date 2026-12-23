@@ -11,7 +11,9 @@
 #include "rs_profiles.h"
 #include "rs_script.h"
 #include "rs_settings.h"
+#include "rs_vdagent.h"
 #include "rs_video.h"
+#include "rs_wav.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -19,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -29,6 +32,8 @@ enum {
     RS_CLI_EXIT_CONNECT = 3,
     RS_CLI_LINE_CAP = 4096u,
     RS_CLI_PW_CAP = 512u,
+    RS_CLI_AGENT_WAIT_MS = 5000u,
+    RS_CLI_XFER_CHUNK = 64u * 1024u,   /* as spice-gtk sends files */
     RS_CLI_MOUSE_WAIT_MS = 5000u,
     /* Between key and button events: a guest USB keyboard or tablet is polled every few ms and
      * loses a press that goes down and up between two polls (seen on QEMU, 2026-12-19). */
@@ -38,6 +43,8 @@ enum {
 typedef struct {
     const char *script_path;
     const char *password_env;
+    const char *password_file;
+    int         password_fd;       /* -1: none */
     const char *config_path;
     bool        use_stdin;
     bool        keep_going;
@@ -53,6 +60,8 @@ typedef struct {
     rs_ffmpeg_t       *ffmpeg;          /* opened at the first connect */
     bool               ffmpeg_tried;
     char               ffmpeg_why[160];
+    char               fd_pw[RS_CLI_PW_CAP];   /* --password-fd can be read only once; wiped at the end */
+    bool               fd_pw_read;
 } rs_cli_t;
 
 /* ---- time ---- */
@@ -117,10 +126,58 @@ static void rs_json_end(rs_json_t *j, bool ok, uint64_t ms, const char *error) {
     proven_u8str_destroy(j->alloc, &j->s);
 }
 
-/* ---- the password: an environment variable the caller names, or the terminal ---- */
+/* ---- the password: a file, a descriptor or an environment variable the caller names, or the terminal ---- */
 
-static bool rs_cli_read_password(const rs_cli_args_t *a, char *pw, size_t cap, char *why, size_t why_cap) {
+/* The first line, without its line ending. */
+static bool rs_cli_password_line(int fd, char *pw, size_t cap, char *why, size_t why_cap) {
+    size_t n = 0u;
+    bool ok = true;
+    for (;;) {
+        char ch = 0;
+        ssize_t r = read(fd, &ch, 1u);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) { snprintf(why, why_cap, "cannot read the password: %s", strerror(errno)); ok = false; break; }
+        if (r == 0 || ch == '\n') break;
+        if (ch == '\0' || n + 1u >= cap) {
+            snprintf(why, why_cap, ch == '\0' ? "the password has a NUL byte" : "the password is too long");
+            ok = false;
+            break;
+        }
+        pw[n++] = ch;
+    }
+    if (ok && n > 0u && pw[n - 1u] == '\r') --n;
+    pw[n] = '\0';
+    if (ok && n == 0u) { snprintf(why, why_cap, "the password is empty"); ok = false; }
+    if (!ok) proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw, .size = cap });
+    return ok;
+}
+
+static bool rs_cli_read_password(rs_cli_t *c, char *pw, size_t cap, char *why, size_t why_cap) {
+    const rs_cli_args_t *a = &c->args;
     pw[0] = '\0';
+    if (a->password_file != nullptr) {
+        int f = open(a->password_file, O_RDONLY | O_NOCTTY | O_CLOEXEC);
+        if (f < 0) {
+            snprintf(why, why_cap, "cannot open the password file: %s", strerror(errno));
+            return false;
+        }
+        struct stat st;
+        if (fstat(f, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & (S_IRGRP | S_IROTH)) != 0) {
+            fprintf(stderr, "rubraspice-cli: warning: other users can read the password file (chmod 600)\n");
+        }
+        bool ok = rs_cli_password_line(f, pw, cap, why, why_cap);
+        close(f);
+        return ok;
+    }
+    if (a->password_fd >= 0) {
+        if (!c->fd_pw_read) {
+            if (!rs_cli_password_line(a->password_fd, c->fd_pw, sizeof(c->fd_pw), why, why_cap)) return false;
+            c->fd_pw_read = true;
+            close(a->password_fd);
+        }
+        snprintf(pw, cap, "%s", c->fd_pw);
+        return true;
+    }
     if (a->password_env != nullptr) {
         const char *v = getenv(a->password_env);
         if (v == nullptr) {
@@ -134,7 +191,7 @@ static bool rs_cli_read_password(const rs_cli_args_t *a, char *pw, size_t cap, c
     }
     int fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) {
-        snprintf(why, why_cap, "no terminal to ask for the password: use --password-env NAME");
+        snprintf(why, why_cap, "no terminal to ask for the password: use --password-env, --password-file or --password-fd");
         return false;
     }
     struct termios old, quiet;
@@ -267,14 +324,18 @@ static bool rs_cli_screen_drawn(const rs_cli_t *c) {
 /* ---- commands ---- */
 
 static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
-    if (c->connected) { snprintf(why, cap, "already connected: disconnect first"); return false; }
+    if (c->connected && c->sess.up) { snprintf(why, cap, "already connected: disconnect first"); return false; }
+    if (c->connected) {   /* what is left of a session that went down */
+        rs_cli_close(&c->sess);
+        c->connected = false;
+    }
     char host[RS_SCRIPT_TEXT_CAP];
     uint16_t port = cmd->port;
     bool tls = cmd->tls != RS_TLS_OFF;
     char ca_path[RS_SCRIPT_TEXT_CAP];
     snprintf(host, sizeof(host), "%s", cmd->text);
     snprintf(ca_path, sizeof(ca_path), "%s", cmd->ca);
-    if (port == 0u) {   /* a profile from the ini file */
+    if (port == 0u && !cmd->ws) {   /* a profile from the ini file */
         rs_cli_buf_t ini = { 0 };
         const char *path = c->args.config_path != nullptr ? c->args.config_path : "rubraspice.ini";
         if (!rs_cli_read_file(path, 4u * 1024u * 1024u, &ini)) {
@@ -315,12 +376,13 @@ static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t
         c->ffmpeg = rs_ffmpeg_open(c->ffmpeg_why, sizeof(c->ffmpeg_why));
     }
     char pw[RS_CLI_PW_CAP];
-    if (!rs_cli_read_password(&c->args, pw, sizeof(pw), why, cap)) {
+    if (!rs_cli_read_password(c, pw, sizeof(pw), why, cap)) {
         rs_cli_free(&ca);
         c->exit_code = RS_CLI_EXIT_CONNECT;
         return false;
     }
     rs_cli_conn_opts_t o = {
+        .ws_url = cmd->ws ? proven_u8str_view_from_cstr(cmd->text) : (proven_u8str_view_t){ 0 },
         .host = proven_u8str_view_from_cstr(host),
         .port = port,
         .use_tls = tls,
@@ -340,6 +402,7 @@ static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t
     }
     c->connected = true;
     rs_json_bool(j, "tls", tls);
+    if (cmd->ws) rs_json_bool(j, "websocket", true);
     rs_json_bool(j, "agent", c->sess.agent_connected);
     if (c->ffmpeg != nullptr) {
         char mt[96];
@@ -506,6 +569,252 @@ static bool rs_cli_do_resolution(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_jso
     }
 }
 
+/* ---- the guest agent: clipboard and files ---- */
+
+static bool rs_cli_need_agent(rs_cli_t *c, char *why, size_t cap) {
+    uint64_t end = rs_cli_now_ms() + RS_CLI_AGENT_WAIT_MS;
+    while (!rs_cli_agent_ready(&c->sess)) {
+        if (rs_cli_now_ms() >= end) {
+            snprintf(why, cap, "the guest agent (spice-vdagent) is not running");
+            return false;
+        }
+        if (!rs_cli_pump(&c->sess, 10u)) { snprintf(why, cap, "the session went down: %s", c->sess.err); return false; }
+    }
+    return true;
+}
+
+static bool rs_cli_do_clip_get(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
+    if (!rs_cli_need_agent(c, why, cap)) return false;
+    rs_cli_sess_t *s = &c->sess;
+    uint64_t end = rs_cli_now_ms() + cmd->timeout_ms;
+    bool asked = false;
+    for (;;) {
+        if (s->clip_guest_new) {   /* also a newer copy while waiting for the answer to an older one */
+            if (!rs_cli_clip_request(s)) { snprintf(why, cap, "the guest agent did not take the request"); return false; }
+            asked = true;
+        }
+        if (asked && s->clip_in_ready) break;
+        if (asked && s->clip_refused) { snprintf(why, cap, "the guest's clipboard gave no text"); return false; }
+        if (rs_cli_now_ms() >= end) {
+            snprintf(why, cap, asked ? "the guest did not send its clipboard within the timeout"
+                                     : "the guest copied no text within the timeout");
+            return false;
+        }
+        if (!rs_cli_pump(s, 10u)) { snprintf(why, cap, "the session went down: %s", s->err); return false; }
+    }
+    proven_u8str_view_t v = proven_u8str_as_view(&s->clip_in);
+    rs_json_num(j, "bytes", v.size);
+    rs_json_raw(j, ",\"text\":\"");
+    if (j->ok) j->ok = proven_is_ok(rs_script_json_escape(j->alloc, &j->s, v));
+    rs_json_raw(j, "\"");
+    s->clip_in_ready = false;
+    return true;
+}
+
+static bool rs_cli_upload_body(rs_cli_t *c, FILE *f, uint64_t size, const char *name, uint32_t timeout_ms,
+                               char *why, size_t cap) {
+    rs_cli_sess_t *s = &c->sess;
+    if (!rs_cli_upload_begin(s, name, size)) { snprintf(why, cap, "the guest agent did not take the file"); return false; }
+    uint8_t *buf = malloc(RS_CLI_XFER_CHUNK);
+    if (buf == nullptr) { rs_cli_upload_cancel(s); snprintf(why, cap, "out of memory"); return false; }
+    uint64_t sent = 0u, last = rs_cli_now_ms();
+    size_t waiting = SIZE_MAX;
+    bool all = false, ok = false;
+    for (;;) {
+        uint32_t st = s->xfer_status;
+        if (st == RS_VD_AGENT_FILE_XFER_STATUS_SUCCESS) {
+            ok = all || size == 0u;
+            if (!ok) snprintf(why, cap, "the guest ended the file early");
+            break;
+        }
+        if (st != RS_CLI_XFER_NONE && st != RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA) {
+            snprintf(why, cap, "the guest refused the file: %s", rs_vdagent_xfer_status_name(st));
+            break;
+        }
+        if (st == RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA && !all && s->tx_bytes < RS_CLI_XFER_CHUNK) {
+            size_t want = size - sent < RS_CLI_XFER_CHUNK ? (size_t)(size - sent) : RS_CLI_XFER_CHUNK;
+            if (want > 0u && fread(buf, 1u, want, f) != want) {
+                snprintf(why, cap, "the file became shorter or could not be read");
+                rs_cli_upload_cancel(s);
+                break;
+            }
+            if (!rs_cli_upload_data(s, (proven_mem_view_t){ .ptr = buf, .size = want })) {
+                snprintf(why, cap, "the guest agent went away");
+                break;
+            }
+            sent += want;
+            all = sent == size;
+            last = rs_cli_now_ms();
+        }
+        if (s->tx_bytes != waiting) { waiting = s->tx_bytes; last = rs_cli_now_ms(); }   /* it moves */
+        if (rs_cli_now_ms() - last >= timeout_ms) {
+            snprintf(why, cap, "no progress within the timeout (%llu of %llu bytes sent)", (unsigned long long)sent,
+                     (unsigned long long)size);
+            rs_cli_upload_cancel(s);
+            break;
+        }
+        if (!rs_cli_pump(s, st == RS_VD_AGENT_FILE_XFER_STATUS_CAN_SEND_DATA && s->tx_bytes == 0u && !all ? 0u : 2u)) {
+            snprintf(why, cap, "the session went down: %s", s->err);
+            break;
+        }
+    }
+    free(buf);
+    return ok;
+}
+
+static bool rs_cli_do_upload(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
+    if (!rs_cli_need_agent(c, why, cap)) return false;
+    if (rs_vdagent_caps_has(c->sess.agent_caps, 2u, RS_VD_AGENT_CAP_FILE_XFER_DISABLED)) {
+        snprintf(why, cap, "the guest agent does not accept files");
+        return false;
+    }
+    char name[256];
+    struct stat st;
+    FILE *f = fopen(cmd->text, "rb");
+    if (f == nullptr || fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+        snprintf(why, cap, "cannot read %s: %s", cmd->text, f == nullptr ? strerror(errno) : "not a regular file");
+        if (f != nullptr) fclose(f);
+        return false;
+    }
+    bool ok = proven_is_ok(rs_vdagent_sanitize_filename(proven_u8str_view_from_cstr(cmd->text), name, sizeof(name)));
+    if (!ok) snprintf(why, cap, "Windows does not allow that file name");
+    ok = ok && rs_cli_upload_body(c, f, (uint64_t)st.st_size, name, cmd->timeout_ms, why, cap);
+    fclose(f);
+    if (ok) {
+        rs_json_str(j, "name", name);   /* where it lands is the agent's choice */
+        rs_json_num(j, "bytes", (uint64_t)st.st_size);
+    }
+    return ok;
+}
+
+/* ---- state and sound ---- */
+
+static bool rs_cli_do_status(rs_cli_t *c, rs_json_t *j) {
+    if (c->connected && c->sess.up) (void)rs_cli_pump(&c->sess, 0u);   /* notice a server that has gone */
+    const rs_cli_sess_t *s = &c->sess;
+    bool up = c->connected && s->up;
+    const rs_surface_t *scr = up ? rs_cli_screen(s) : nullptr;
+    uint32_t streams = 0u;
+    for (size_t i = 0u; up && i < RS_DISPLAY_MAX_STREAMS; ++i) streams += s->disp.streams[i].active ? 1u : 0u;
+    rs_json_bool(j, "connected", c->connected);
+    rs_json_bool(j, "up", up);
+    rs_json_num(j, "w", scr != nullptr ? scr->width : 0u);
+    rs_json_num(j, "h", scr != nullptr ? scr->height : 0u);
+    rs_json_bool(j, "agent", up && s->agent_connected);
+    rs_json_bool(j, "abs_mouse", up && s->abs_mouse);
+    rs_json_num(j, "streams", streams);
+    rs_json_bool(j, "sound", up && s->pb_up);
+    if (c->connected && !up) rs_json_str(j, "reason", s->err);
+    return true;
+}
+
+static bool rs_cli_need_sound(rs_cli_t *c, char *why, size_t cap) {
+    if (c->sess.pb_up) return true;
+    snprintf(why, cap, "no sound: %s", c->sess.pb_why);
+    return false;
+}
+
+static bool rs_cli_do_audio_stat(rs_cli_t *c, rs_json_t *j, char *why, size_t cap) {
+    if (!rs_cli_pump_for(c, 50u)) { snprintf(why, cap, "the session went down: %s", c->sess.err); return false; }
+    if (!rs_cli_need_sound(c, why, cap)) return false;
+    const rs_audio_playback_state_t *pb = &c->sess.pb;
+    rs_json_bool(j, "playing", pb->started);
+    rs_json_num(j, "rate", pb->frequency);   /* 0: nothing has played yet */
+    rs_json_num(j, "channels", pb->channels);
+    rs_json_num(j, "packets", pb->packets_rx);
+    rs_json_num(j, "frames", pb->frames_rx);
+    rs_json_bool(j, "muted", pb->muted);
+    if (pb->nvolume > 0u) {
+        rs_json_num(j, "volume", (uint64_t)(rs_audio_volume_to_float(pb->nvolume, pb->volume) * 100.0f + 0.5f));
+    }
+    return true;
+}
+
+typedef struct {
+    const rs_cli_sess_t *s;
+    FILE         *f;
+    uint64_t      t0;
+    uint32_t      ms;
+    uint32_t      rate, channels;   /* 0 until something plays */
+    rs_wav_line_t line;
+    uint64_t      heard;            /* frames that came from the guest */
+    uint32_t      peak;
+    bool          changed, failed;
+} rs_cli_rec_t;
+
+static void rs_cli_rec_silence(rs_cli_rec_t *r, uint64_t frames) {
+    static const uint8_t zero[4096];
+    uint64_t left = frames * r->channels * 2u;
+    while (left > 0u && !r->failed) {
+        size_t n = left < sizeof(zero) ? (size_t)left : sizeof(zero);
+        r->failed = fwrite(zero, 1u, n, r->f) != n;
+        left -= n;
+    }
+}
+
+static void rs_cli_rec_format(rs_cli_rec_t *r, uint32_t rate, uint32_t channels) {
+    r->rate = rate;
+    r->channels = channels;
+    r->line.total = (uint64_t)r->ms * rate / 1000u;
+}
+
+static void rs_cli_rec_sound(void *ctx, proven_mem_view_t pcm) {
+    rs_cli_rec_t *r = ctx;
+    const rs_audio_playback_state_t *pb = &r->s->pb;
+    if (r->rate == 0u) rs_cli_rec_format(r, pb->frequency, pb->channels);
+    if (pb->frequency != r->rate || pb->channels != r->channels) r->changed = true;
+    if (r->changed || r->failed) return;
+    size_t align = (size_t)r->channels * 2u;
+    uint64_t silence = 0u, take = 0u;
+    rs_wav_place(&r->line, (rs_cli_now_ms() - r->t0) * r->rate / 1000u, pcm.size / align, &silence, &take);
+    rs_cli_rec_silence(r, silence);
+    size_t n = (size_t)take * align;
+    uint32_t p = rs_wav_peak(pcm.ptr, n);
+    if (p > r->peak) r->peak = p;
+    r->heard += take;
+    if (n > 0u && !r->failed) r->failed = fwrite(pcm.ptr, 1u, n, r->f) != n;
+}
+
+static bool rs_cli_do_audio_wav(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
+    if (!rs_cli_need_sound(c, why, cap)) return false;
+    rs_cli_sess_t *s = &c->sess;
+    uint8_t hdr[RS_WAV_HEADER_SIZE] = { 0 };
+    rs_cli_rec_t r = { .s = s, .ms = cmd->ms, .f = fopen(cmd->text, "wb") };
+    if (r.f == nullptr || fwrite(hdr, 1u, sizeof(hdr), r.f) != sizeof(hdr)) {
+        snprintf(why, cap, "cannot write %s: %s", cmd->text, strerror(errno));
+        if (r.f != nullptr) fclose(r.f);
+        return false;
+    }
+    /* What already came belongs to the time before; then the clock starts. */
+    bool up = rs_cli_pump(s, 0u);
+    r.t0 = rs_cli_now_ms();
+    s->sound_fn = rs_cli_rec_sound;
+    s->sound_ctx = &r;
+    while (up && s->pb_up && !r.changed && !r.failed && rs_cli_now_ms() - r.t0 < cmd->ms) {
+        up = rs_cli_pump(s, 5u);
+        if (!s->pb.started) r.line.running = false;
+    }
+    s->sound_fn = nullptr;
+    s->sound_ctx = nullptr;
+    if (r.rate == 0u) rs_cli_rec_format(&r, 48000u, 2u);   /* nothing played: silence */
+    if (up && s->pb_up && !r.changed) rs_cli_rec_silence(&r, r.line.total - r.line.written);
+    else r.line.total = r.line.written;
+    bool wrote = rs_wav_header(r.rate, r.channels, r.line.total, hdr) && !r.failed && fseek(r.f, 0, SEEK_SET) == 0 &&
+                 fwrite(hdr, 1u, sizeof(hdr), r.f) == sizeof(hdr);
+    if (fclose(r.f) != 0) wrote = false;
+    if (!up) { snprintf(why, cap, "the session went down: %s", s->err); return false; }
+    if (!s->pb_up) return rs_cli_need_sound(c, why, cap);
+    if (r.changed) { snprintf(why, cap, "the guest changed its sound format; the file ends there"); return false; }
+    if (!wrote) { snprintf(why, cap, "cannot write %s", cmd->text); return false; }
+    rs_json_str(j, "file", cmd->text);
+    rs_json_num(j, "rate", r.rate);
+    rs_json_num(j, "channels", r.channels);
+    rs_json_num(j, "frames", r.line.total);
+    rs_json_num(j, "frames_played", r.heard);   /* the rest is silence */
+    rs_json_num(j, "peak", r.peak);
+    return true;
+}
+
 static bool rs_cli_exec(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
     switch (cmd->kind) {
     case RS_CMD_CONNECT:
@@ -513,16 +822,19 @@ static bool rs_cli_exec(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, c
     case RS_CMD_PRINT:
         rs_json_str(j, "text", cmd->text);
         return true;
+    case RS_CMD_STATUS:
+        return rs_cli_do_status(c, j);
+    case RS_CMD_DISCONNECT:
+        if (!c->connected) break;   /* "not connected" below */
+        rs_cli_close(&c->sess);     /* also one that went down */
+        c->connected = false;
+        return true;
     default:
         break;
     }
     if (!rs_cli_need_session(c, why, cap)) return false;
     bool ok = true;
     switch (cmd->kind) {
-    case RS_CMD_DISCONNECT:
-        rs_cli_close(&c->sess);
-        c->connected = false;
-        return true;
     case RS_CMD_WAIT_DISPLAY:
         return rs_cli_do_wait_display(c, cmd, j, why, cap);
     case RS_CMD_SLEEP:
@@ -574,6 +886,22 @@ static bool rs_cli_exec(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, c
         ok = ok && rs_cli_pump(&c->sess, 0u);
         break;
     }
+    case RS_CMD_CLIP_SET:
+        if (!rs_cli_need_agent(c, why, cap)) return false;
+        if (!rs_cli_clip_set(&c->sess, proven_u8str_view_from_cstr(cmd->text))) {
+            snprintf(why, cap, "the guest agent did not take the clipboard");
+            return false;
+        }
+        ok = rs_cli_pump_for(c, RS_CLI_INPUT_GAP_MS);
+        break;
+    case RS_CMD_CLIP_GET:
+        return rs_cli_do_clip_get(c, cmd, j, why, cap);
+    case RS_CMD_UPLOAD:
+        return rs_cli_do_upload(c, cmd, j, why, cap);
+    case RS_CMD_AUDIO_STAT:
+        return rs_cli_do_audio_stat(c, j, why, cap);
+    case RS_CMD_AUDIO_WAV:
+        return rs_cli_do_audio_wav(c, cmd, j, why, cap);
     case RS_CMD_SHOT:
         return rs_cli_do_shot(c, cmd, j, why, cap);
     case RS_CMD_WAIT_CHANGE:
@@ -706,7 +1034,9 @@ static void rs_cli_usage(FILE *f) {
         "one JSON line per command. The password is never an argument or a script line.\n"
         "\n"
         "  --stdin              read commands one at a time from standard input\n"
-        "  --password-env NAME  take the SPICE password from environment variable NAME\n"
+        "  --password-file FILE take the SPICE password from the first line of FILE\n"
+        "  --password-fd N      ... from the first line of open file descriptor N\n"
+        "  --password-env NAME  ... from environment variable NAME\n"
         "                       (otherwise it is asked on the terminal)\n"
         "  --config FILE        rubraspice.ini with the profiles for `connect <profile>`\n"
         "                       (default: ./rubraspice.ini)\n"
@@ -721,17 +1051,30 @@ int main(int argc, char **argv) {
     rs_cli_t *c = calloc(1u, sizeof(*c));
     if (c == nullptr) return RS_CLI_EXIT_USAGE;
     c->alloc = proven_heap_allocator();
+    c->args.password_fd = -1;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
         if (strcmp(a, "--stdin") == 0) c->args.use_stdin = true;
         else if (strcmp(a, "--keep-going") == 0) c->args.keep_going = true;
         else if (strcmp(a, "--dry-run") == 0) c->args.dry_run = true;
         else if (strcmp(a, "--password-env") == 0 && i + 1 < argc) c->args.password_env = argv[++i];
+        else if (strcmp(a, "--password-file") == 0 && i + 1 < argc) c->args.password_file = argv[++i];
+        else if (strcmp(a, "--password-fd") == 0 && i + 1 < argc) {
+            char *end = nullptr;
+            long fd = strtol(argv[++i], &end, 10);
+            if (end == argv[i] || *end != '\0' || fd < 0 || fd > 1048576 || fcntl((int)fd, F_GETFD) < 0) {
+                fprintf(stderr, "rubraspice-cli: --password-fd needs the number of an open descriptor\n");
+                free(c);
+                return RS_CLI_EXIT_USAGE;
+            }
+            c->args.password_fd = (int)fd;
+        }
         else if (strcmp(a, "--config") == 0 && i + 1 < argc) c->args.config_path = argv[++i];
         else if (strcmp(a, "--version") == 0) { proven_u8str_view_t ver = rs_version_string(); printf("rubraspice-cli %.*s\n", (int)ver.size, (const char *)ver.ptr); free(c); return 0; }
         else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) { rs_cli_usage(stdout); free(c); return 0; }
         else if (strncmp(a, "--pass", 6) == 0 || strncmp(a, "--ticket", 8) == 0) {
-            fprintf(stderr, "rubraspice-cli: a password is never taken as an argument; use --password-env NAME\n");
+            fprintf(stderr, "rubraspice-cli: a password is never taken as an argument; use --password-file FILE,\n"
+                            "--password-fd N or --password-env NAME\n");
             free(c);
             return RS_CLI_EXIT_USAGE;
         } else if (a[0] == '-' && a[1] != '\0') {
@@ -741,6 +1084,12 @@ int main(int argc, char **argv) {
             return RS_CLI_EXIT_USAGE;
         } else if (c->args.script_path == nullptr) c->args.script_path = a;
         else { rs_cli_usage(stderr); free(c); return RS_CLI_EXIT_USAGE; }
+    }
+    int sources = (c->args.password_env != nullptr) + (c->args.password_file != nullptr) + (c->args.password_fd >= 0);
+    if (sources > 1 || (c->args.use_stdin && c->args.password_fd == STDIN_FILENO)) {
+        fprintf(stderr, "rubraspice-cli: give one password source, and not standard input together with --stdin\n");
+        free(c);
+        return RS_CLI_EXIT_USAGE;
     }
     if (c->args.use_stdin == (c->args.script_path != nullptr)) {
         rs_cli_usage(stderr);
@@ -752,6 +1101,7 @@ int main(int argc, char **argv) {
     if (c->connected) rs_cli_close(&c->sess);
     rs_ffmpeg_close(c->ffmpeg);
     int rc = c->exit_code;
+    proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)c->fd_pw, .size = sizeof(c->fd_pw) });
     free(c);
     return rc;
 }

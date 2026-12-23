@@ -54,4 +54,8 @@ typedef enum {
 /* "MJPEG, H.264, VP9" for a mask, in preference order; returns `out`. */
 const char *rs_video_mask_text(uint32_t mask, char *out, size_t cap);
 
+/* What a server's Display channel caps say about video, for the log:
+ * "can send MJPEG, H.264; codec preference yes; stream reports yes". */
+const char *rs_video_server_caps_text(uint32_t channel_caps, char *out, size_t cap);
+
 #endif /* RUBRASPICE_VIDEO_H */

@@ -52,6 +52,8 @@ struct slit__panel {
     int scroll_x, content_w, view_w;
     int focus, fid, findex;                 /* the focused box (-1: none) and its identity */
     int editing, eid, eindex;               /* the box in the edit area (-1: none) */
+    unsigned edit_sum;                      /* the buffer's sum when opened: leaving unchanged is silent */
+    int click_again;                        /* a click that committed with an event: send it again after */
     int edit_custom, edit_dock_h;           /* inline custom rect active; docked multiline height override */
     int edit_drag_mode, edit_drag_x, edit_drag_y;
     int edit_btn_hover, edit_btn_press;     /* 1: commit ok, 2: cancel */
@@ -62,6 +64,7 @@ struct slit__panel {
     int show_keys;                          /* 1 while Alt is held to reveal access keys */
     const slit__capture_ops *cap_ops;       /* optional module hook (src/mod/capture.c) */
     int capturing, cid, cindex;             /* active capture box (-1: none) */
+    int keys_live;                          /* the first enabled KEYS box (-1: none), set by layout */
     unsigned cap_pending_mod;
     wchar_t cap_text[64];
 };
@@ -95,9 +98,12 @@ int slit__panel_wheel(slit__panel *p, int notches);      /* + up; up to 3 lines 
 int slit__panel_hwheel(slit__panel *p, int notches);     /* + right */
 int slit__panel_alt(slit__panel *p, int on);
 
-/* The edit area (RFC-0002). Open on an EDIT box: L1 shows the native box with its text. While
- * it is open the native box sends Enter, Ctrl+Enter, Esc and Tab here (slit__panel_key does). */
+/* The edit area (RFC-0002). Open on an EDIT box: L1 shows the native box with its text. A click,
+ * Enter, F2, or keyboard focus arriving (Tab, arrows, Alt+key) opens it. While it is open the
+ * native box sends Enter, Ctrl+Enter, Esc, Tab, and in one line Up and Down, here. */
 int slit__panel_edit_open(slit__panel *p, const slit__port *port, int box);
+/* Keyboard focus arrived: open the focused EDIT box, unless it is a docked multi-line one. */
+int slit__panel_focus_open(slit__panel *p, const slit__port *port);
 int slit__panel_edit_live(slit__panel *p, const wchar_t *text, int len, slit__event *e);
 int slit__panel_edit_end(slit__panel *p, const slit__port *port, int commit, slit__event *e);
 int slit__panel_capture_key(slit__panel *p, unsigned vk, unsigned mods, int is_up, int extended, slit__event *e);

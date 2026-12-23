@@ -10,7 +10,7 @@ RubraSpice는 플랫폼 비의존 C23 프로토콜 로직과 Win32 플랫폼 코
 | `src/codec/` | 코덱 라우팅(`rs_codec.h`) 및 클린룸 MIT 소프트웨어 디코더(`rs_img_bitmap.c`, `rs_img_lz.c`, `rs_img_quic.c`). |
 | `src/win/` | 직접 Win32/WinAPI Per-Monitor v2 프론트엔드: Direct3D 11 / DXGI 스왑체인 출력(`win_d3d11.c`), 동적 SSPI Kerberos(`win_sasl.c`), WIC/MF·GPU NV12 디코더(`win_codec.c`), WASAPI + MF Opus 오디오(`win_audio.c`), 보조 모니터 뷰어(`win_viewer_sub.c`), WebDAV 재일(`win_webdav.c`), PC/SC 스마트카드(`win_smartcard.c`), 동적 `UsbDkHelper.dll` 로더·선택기(`win_usbdk.c`, `win_usb_dlg.c`), 워커 엔진(`win_session.c`), **Messages & Log**(`win_log.c`), **Session Info**(`win_info.c`), **Guest Setup** 도움말(`win_guest_help.c`, 본문 `win_guest_help_text.c`), **Res.**·**Settings**(`win_res_dlg.c`, `win_settings_dlg.c`), SlitGUI UI(`win_ui.c`), DPI 진입점(`win_main.c`). |
 | `vendor/proven/` | 벤더링된 `proven_c_lib` `v0.141.0` (`fbaf4dfb`, MIT): 검사 산술, 명시적 할당자, 길이 기반 문자열(RFC-0077), 분리된 `io`/`fmt`/`float` 모듈(RFC-0076), deflate, 암호, 소켓, TLS. |
-| `vendor/slit/` | 벤더링된 `slit_gui_lib` `v0.0.12` (`09542ea`, MIT): 가벼운 텍스트 스팬 기반 Win32 GDI UI 라이브러리 (`SLIT_GUI_PANEL`, `SLIT_GUI_CHILD`, `SLIT_GUI_TIGHT`, 런타임 테마 API). |
+| `vendor/slit/` | 벤더링된 `slit_gui_lib` `v0.0.14` (`5aa53bc`, MIT): 가벼운 텍스트 스팬 기반 Win32 GDI UI 라이브러리 (`SLIT_GUI_PANEL`, `SLIT_GUI_CHILD`, `SLIT_GUI_TIGHT`, 런타임 테마 API). |
 | `tests/` | Linux ASan+UBSan 11개 단위·적대적 시험군(`test_core`, `test_p1..p4`, `test_audio`, `test_multimon`, `test_webdav_scard`, `test_usbredir`, `test_sasl`, `test_security`) 및 선택적 라이브 SPICE 시험. |
 
 ## 채널별 스레드 모델

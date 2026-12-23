@@ -543,6 +543,13 @@ proven_err_t rs_spice_channel_connect(
             return err;
         }
         transport = out->tunnel_conn;
+    } else if (opts->dial != nullptr) {
+        err = opts->dial(opts->dial_ctx, until, &out->tunnel_conn);
+        if (!proven_is_ok(err)) {
+            rs_diag_fail(diag, RS_SPICE_STAGE_TCP_CONNECT, err, RS_SPICE_LINK_ERR_ERROR);
+            return err;
+        }
+        transport = out->tunnel_conn;
     } else {
         proven_net_addr_t addrs[8];
         proven_size_t addr_count = 0;

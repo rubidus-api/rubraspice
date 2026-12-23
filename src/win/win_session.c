@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #ifdef _WIN32
 
+#include <winsock2.h>
+#include <mstcpip.h>
+
 #include "win_session_internal.h"
 #include "win_log.h"
 
@@ -171,6 +174,25 @@ static void rs_main_record_channels_list(
     }
 }
 
+/* Connects a channel and turns on TCP keepalive (first probe after 60 s of silence, then every 10 s),
+ * so a router does not forget an idle connection and a dead one is noticed. A channel through the
+ * tunnel has no socket of its own; the tunnel keeps itself alive. */
+static proven_err_t rs_sess_connect(
+    proven_allocator_t alloc,
+    const rs_spice_connect_options_t *opt,
+    rs_spice_channel_t *ch,
+    rs_spice_link_err_t *lerr) {
+    proven_err_t err = rs_spice_channel_connect(alloc, opt, ch, lerr);
+    if (!proven_is_ok(err)) return err;
+    proven_net_handle_t h = proven_net_conn_handle(&ch->tcp);
+    if (h.valid) {
+        struct tcp_keepalive ka = { .onoff = 1u, .keepalivetime = 60000u, .keepaliveinterval = 10000u };
+        DWORD got = 0u;
+        (void)WSAIoctl((SOCKET)h.raw, SIO_KEEPALIVE_VALS, &ka, sizeof(ka), nullptr, 0u, &got, nullptr, nullptr);
+    }
+    return PROVEN_OK;
+}
+
 static void rs_sess_apply_mouse_mode(
     rs_win_session_t *s,
     uint32_t supported_modes,
@@ -190,11 +212,11 @@ static void rs_sess_apply_mouse_mode(
         rs_sess_post_ui(s, WM_APP_MOUSE_MODE, (WPARAM)next, 0);
     }
     if (rs_inputs_should_request_client_mouse(supported_modes, cur_mode, &s->client_mouse_req_sent)) {
-        uint8_t mm_req[4];
-        rs_put_u32_le(mm_req, RS_SPICE_MOUSE_MODE_CLIENT);
+        uint8_t mm_req[2];
+        rs_inputs_encode_mouse_mode_request(RS_SPICE_MOUSE_MODE_CLIENT, mm_req);
         proven_err_t mm_err = rs_spice_channel_write_msg(
             &s->main_ch, RS_SPICE_MSGC_MAIN_MOUSE_MODE_REQUEST,
-            (proven_mem_view_t){ .ptr = mm_req, .size = 4u }, dl);
+            (proven_mem_view_t){ .ptr = mm_req, .size = sizeof(mm_req) }, dl);
         if (!proven_is_ok(mm_err)) {
             s->client_mouse_req_sent = false;
             rs_win_log_appendf_utf8("WARN", "[Main] MOUSE_MODE_REQUEST failed: %s [%s]",
@@ -214,13 +236,15 @@ static proven_err_t rs_main_sub_cb(void *vctx, uint16_t sub_type, proven_mem_vie
         rs_main_record_channels_list(ctx->disc, sub_body);
         break;
 
-    case RS_SPICE_MSG_MAIN_MOUSE_MODE:
-        if (sub_body.size >= 8u) {
-            uint32_t sup_modes = rs_get_u32_le(sub_body.ptr);
-            uint32_t cur_mode = rs_get_u32_le(sub_body.ptr + 4u);
+    case RS_SPICE_MSG_MAIN_MOUSE_MODE: {
+        uint32_t sup_modes = 0u, cur_mode = 0u;
+        if (proven_is_ok(rs_inputs_parse_mouse_mode(sub_body, &sup_modes, &cur_mode))) {
             rs_sess_apply_mouse_mode(s, sup_modes, cur_mode, proven_net_deadline_in(2000u), true);
+        } else {
+            rs_win_log_appendf_utf8("WARN", "[Main] MOUSE_MODE message too short (%u bytes)", (unsigned)sub_body.size);
         }
         break;
+    }
 
     case RS_SPICE_MSG_MAIN_MULTI_MEDIA_TIME:
         if (sub_body.size >= 4u) rs_mm_clock_set(&s->mm_clock, rs_get_u32_le(sub_body.ptr), rs_sess_mono_ms());
@@ -561,7 +585,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     };
 
     rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
-    proven_err_t err = rs_spice_channel_connect(s->alloc, &opt, &s->main_ch, &lerr);
+    proven_err_t err = rs_sess_connect(s->alloc, &opt, &s->main_ch, &lerr);
     if (!proven_is_ok(err)) {
         rs_main_cleanup_creds(s, &ca_pem);
         char dmsg[384];
@@ -750,7 +774,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
                             (1u << RS_SPICE_DISPLAY_CAP_LZ4_COMPRESSION) |
                             rs_video_display_caps(s->video_dec_mask);
     disp_opt.diag = &disp_diag;
-    err = rs_spice_channel_connect(s->alloc, &disp_opt, &s->disp_ch, &lerr);
+    err = rs_sess_connect(s->alloc, &disp_opt, &s->disp_ch, &lerr);
     if (!proven_is_ok(err)) {
         rs_main_cleanup_creds(s, &ca_pem);
         char dmsg[384];
@@ -763,6 +787,11 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     InterlockedExchange(&s->disp_up, 1);
     rs_win_log_appendf_utf8("INFO", "[Display] Connected (channel_caps=0x%x)",
                             (unsigned)s->disp_ch.channel_caps);
+    {
+        char srv_txt[160];
+        rs_win_log_appendf_utf8("INFO", "[Video] Server: %s",
+                                rs_video_server_caps_text(s->disp_ch.channel_caps, srv_txt, sizeof(srv_txt)));
+    }
 
     uint32_t ex_n = 0u;
     for (size_t ei = 0u;
@@ -774,7 +803,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         ex_opt.diag = &ex_diag;
         rs_spice_link_err_t ex_lerr = RS_SPICE_LINK_ERR_ERROR;
         rs_win_extra_disp_t *ed = &s->extra_disp[ex_n];
-        if (proven_is_ok(rs_spice_channel_connect(s->alloc, &ex_opt, &ed->ch, &ex_lerr))) {
+        if (proven_is_ok(rs_sess_connect(s->alloc, &ex_opt, &ed->ch, &ex_lerr))) {
             ed->parent = s;
             ed->channel_id = extra_disp_ids[ei];
             ed->connected = true;
@@ -804,7 +833,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     cur_opt.channel_type = RS_SPICE_CH_CURSOR;
     cur_opt.channel_caps = 0u;
     cur_opt.diag = &cur_diag;
-    s->has_cur = proven_is_ok(rs_spice_channel_connect(s->alloc, &cur_opt, &s->cur_ch, &lerr));
+    s->has_cur = proven_is_ok(rs_sess_connect(s->alloc, &cur_opt, &s->cur_ch, &lerr));
     if (s->has_cur) {
         InterlockedExchange(&s->cur_up, 1);
         rs_win_log_append_utf8("INFO", "[Cursor] Connected");
@@ -821,7 +850,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         inp_opt.channel_type = RS_SPICE_CH_INPUTS;
         inp_opt.channel_caps = 0u;
         inp_opt.diag = &inp_diag;
-        s->has_inp = proven_is_ok(rs_spice_channel_connect(s->alloc, &inp_opt, &s->inp_ch, &lerr));
+        s->has_inp = proven_is_ok(rs_sess_connect(s->alloc, &inp_opt, &s->inp_ch, &lerr));
         if (s->has_inp) {
             InterlockedExchange(&s->inp_up, 1);
             rs_win_log_append_utf8("INFO", "[Inputs] Connected");
@@ -867,7 +896,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
                               (s->pb_opus_cap ? (1u << RS_SPICE_PLAYBACK_CAP_OPUS) : 0u);
         pb_opt.diag = &pb_diag;
         rs_spice_link_err_t pb_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_pb = proven_is_ok(rs_spice_channel_connect(s->alloc, &pb_opt, &s->pb_ch, &pb_lerr));
+        s->has_pb = proven_is_ok(rs_sess_connect(s->alloc, &pb_opt, &s->pb_ch, &pb_lerr));
         if (s->has_pb) {
             InterlockedExchange(&s->pb_up, 1);
             rs_win_log_appendf_utf8(
@@ -890,7 +919,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         rec_opt.channel_caps = s->rec_opus_cap ? (1u << RS_SPICE_RECORD_CAP_OPUS) : 0u;
         rec_opt.diag = &rec_diag;
         rs_spice_link_err_t rec_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_rec = proven_is_ok(rs_spice_channel_connect(s->alloc, &rec_opt, &s->rec_ch, &rec_lerr));
+        s->has_rec = proven_is_ok(rs_sess_connect(s->alloc, &rec_opt, &s->rec_ch, &rec_lerr));
         if (s->has_rec) {
             bool srv_opus = ((s->rec_ch.channel_caps & (1u << RS_SPICE_RECORD_CAP_OPUS)) != 0u);
             InterlockedExchange(&s->rec_up, 1);
@@ -915,7 +944,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         wd_opt.channel_caps = 0u;
         wd_opt.diag = &wd_diag;
         rs_spice_link_err_t wd_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_webdav = proven_is_ok(rs_spice_channel_connect(s->alloc, &wd_opt, &s->webdav_ch, &wd_lerr));
+        s->has_webdav = proven_is_ok(rs_sess_connect(s->alloc, &wd_opt, &s->webdav_ch, &wd_lerr));
         if (s->has_webdav) {
             EnterCriticalSection(&s->agent_lock);
             snprintf(s->wd_active_dir, sizeof(s->wd_active_dir), "%s", wd_dir);
@@ -941,7 +970,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         sc_opt.channel_caps = 0u;
         sc_opt.diag = &sc_diag;
         rs_spice_link_err_t sc_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_scard = proven_is_ok(rs_spice_channel_connect(s->alloc, &sc_opt, &s->scard_ch, &sc_lerr));
+        s->has_scard = proven_is_ok(rs_sess_connect(s->alloc, &sc_opt, &s->scard_ch, &sc_lerr));
         if (s->has_scard) {
             InterlockedExchange(&s->scard_up, 1);
             rs_win_log_append_utf8("INFO", "[Smartcard] Connected");
@@ -967,7 +996,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         u_opt.diag = &u_diag;
         rs_spice_link_err_t u_lerr = RS_SPICE_LINK_ERR_ERROR;
         rs_win_usb_slot_t *us = &s->usb_slots[usb_n];
-        if (proven_is_ok(rs_spice_channel_connect(s->alloc, &u_opt, &us->ch, &u_lerr))) {
+        if (proven_is_ok(rs_sess_connect(s->alloc, &u_opt, &us->ch, &u_lerr))) {
             us->parent = s;
             us->channel_id = usb_ids[ui];
             us->connected = true;
@@ -1399,6 +1428,15 @@ void rs_win_session_enqueue_input(rs_win_session_t *s, const rs_win_input_cmd_t 
             s->inp_q[tail] = *cmd;
             LeaveCriticalSection(&s->input_lock);
             SetEvent(s->input_event);
+            return;
+        }
+    }
+    if (cmd->kind == RS_INP_CMD_MOUSE_MOTION && s->inp_count > 0u) {
+        rs_win_input_cmd_t *last = &s->inp_q[(s->inp_head + s->inp_count - 1u) % RS_WIN_INP_Q_CAP];
+        if (last->kind == RS_INP_CMD_MOUSE_MOTION &&
+            rs_inputs_merge_motion(&last->dx, &last->dy, cmd->dx, cmd->dy)) {
+            LeaveCriticalSection(&s->input_lock);
+            if (s->input_event != nullptr) SetEvent(s->input_event);
             return;
         }
     }

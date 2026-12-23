@@ -9,20 +9,21 @@ It needs only what a viewer needs: the SPICE port and its password. It needs no 
 ## Running
 
 ```sh
-export SPICE_PW='...'                        # from your secret store, not typed into the script
-rubraspice-cli --password-env SPICE_PW steps.txt
-rubraspice-cli --password-env SPICE_PW --stdin   # one command at a time
+rubraspice-cli --password-file ~/.config/vm-pw steps.txt   # a file only you can read (chmod 600)
+rubraspice-cli --password-file ~/.config/vm-pw --stdin     # one command at a time
 ```
 
 | Option | Meaning |
 |---|---|
-| `--password-env NAME` | Read the SPICE password from the environment variable `NAME`. Without this option, the runner asks on the terminal. |
+| `--password-file FILE` | Read the SPICE password from the first line of `FILE`. The runner warns when other users can read the file. |
+| `--password-fd N` | Read it from the first line of the open file descriptor `N`, such as a pipe from the calling program. |
+| `--password-env NAME` | Read it from the environment variable `NAME`. Other programs of the same user can see a process's environment, so prefer a file or a descriptor. |
 | `--stdin` | Read commands from standard input, one at a time. Each command gets its JSON line before the runner reads the next one. A failed command does not end the run. |
 | `--config FILE` | The `rubraspice.ini` that holds the profiles for `connect <profile>` (default `./rubraspice.ini`). |
 | `--keep-going` | Run the rest of a script after a command fails. |
 | `--dry-run` | Check the script without connecting. |
 
-The password is never accepted as an argument or as a script line. In `--stdin` mode it is never read from standard input either. The runner opens no port, pipe or other way in. Standard input is the pipe of the process that started it.
+Give at most one of the three password options. Without any, the runner asks on the terminal. The password is never accepted as an argument or as a script line. In `--stdin` mode it is never read from standard input either. The runner opens no port, pipe or other way in. Standard input is the pipe of the process that started it.
 
 **Exit codes:**
 - `0`: every command succeeded.
@@ -38,11 +39,18 @@ Write one command per line. A `#` starts a comment, and quoted text takes `\"` a
 |---|---|
 | `connect <profile>` | Connects to a profile from `rubraspice.ini`. A profile that uses the VPN tunnel is refused. The runner has no tunnel yet, and it never falls back to a direct connection. |
 | `connect <host> <port> [tls\|plain] [ca=<pem>]` | Connects to a host and port. The default is `tls`. |
+| `connect ws://<host>[:port][/path]`, `connect wss://… [ca=<pem>]` | Connects through a WebSocket, as `websockify` and web consoles offer it (binary messages, subprotocol `binary`). `wss` checks the server's certificate. A URL with a user name or password is refused. |
+| `status` | Reports `connected`, `up`, `w`, `h`, `agent`, `abs_mouse`, `streams` (video streams now) and `sound`. Works at any time. When a session went down, `up` is `false` and `reason` says why; `connect` then starts a new one. |
 | `wait-display [timeout=10s]` | Waits until the guest shows a picture. Reports `w`, `h`, `agent` and `abs_mouse`. |
 | `sleep <duration>` | Waits for the given time and keeps the session alive. |
 | `key <chord>` | Presses a key or chord, such as `enter`, `ctrl+alt+del` or `win+r`. Keys go down in order and come up in reverse. |
 | `key-down <key>`, `key-up <key>` | Holds a key down or lets it go. |
 | `type "<text>"` | Types printable ASCII on a US keyboard layout. |
+| `clip-set "<text>"` | Puts any Unicode text on the guest's clipboard, up to 1023 bytes of UTF-8. `key ctrl+v` then pastes it, which is the way to enter Korean and other non-ASCII text. |
+| `clip-get [timeout=10s]` | Reports as `text` what the guest copied since the last `clip-get` or `clip-set`, and waits for a copy if there was none. |
+| `upload <file> [timeout=10s]` | Sends a file to the guest through its agent, which chooses the folder (on Windows, the desktop). The timeout counts only while nothing moves. |
+| `audio-stat` | Reports whether the guest is playing sound, with `rate`, `channels`, `packets`, `frames`, `muted` and `volume` (percent). |
+| `audio-wav <file.wav> <duration>` | Records what the guest plays as a 16-bit WAV file of that length, with silence where nothing plays. Reports `frames_played` and `peak` (0 to 32768; 0 means silence). The guest's volume setting is not applied. |
 | `move X Y`, `click [left\|right\|middle] X Y`, `double-click …`, `drag [button] X1 Y1 X2 Y2` | Mouse actions at guest pixels. These need the guest agent. |
 | `wheel N [X Y]` | Turns the mouse wheel N steps. A negative N scrolls up. |
 | `shot <file.png> [X Y W H]` | Saves the screen, or the given region, as a PNG file. |
@@ -74,6 +82,9 @@ shot notepad.png
 ## Limits
 
 - **Mouse positions** need the guest agent (spice-vdagent): with it, SPICE uses client mouse mode and positions are exact. Without it, the runner reports an error rather than guessing.
+- **Clipboard and files** need the guest agent and a signed-in guest desktop. The guest fetches the text at the moment of the paste, so keep the session open for a moment after `key ctrl+v`, for example with `wait-still`.
+- **Sound** needs a SPICE sound device in the VM. Without one, `audio-stat` and `audio-wav` fail and say so; everything else works.
+- **Idle sessions** stay open: the runner answers the server and keeps the connection alive while it waits for the next command.
 - **`type`** assumes a US keyboard layout in the guest. On another layout, some characters come out differently.
 - **Linux decoding:** JPEG images and video streams (MJPEG, H.264, VP8, VP9, HEVC) are decoded with the system's FFmpeg 7 (`libavcodec.so.61`, `libavutil.so.59`, `libswscale.so.8`; on Debian and Ubuntu the `libavcodec61` and `libswscale8` packages). The runner loads them when it connects. Nothing of FFmpeg is linked into it or shipped with it. `connect` reports what it found in `"decoder"` and `"streams"`. Without FFmpeg 7, those areas keep their last picture, and `shot` says so with `"stream":"not decoded"` or `"images_not_decoded":N`. Either way, the runner asks the server for lossless LZ images, so a still screen is exact.
 - **Monitors:** the runner shows and uses the first monitor only.

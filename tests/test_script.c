@@ -174,6 +174,22 @@ static int test_script_parse(void) {
     return 0;
 }
 
+static int test_script_vm_commands(void) {
+    SCR_ASSERT(scr_ok("connect ws://h:5959/websockify", RS_CMD_CONNECT) && g_cmd.ws && g_cmd.tls == RS_TLS_OFF && g_cmd.port == 0u);
+    SCR_ASSERT(scr_ok("connect WSS://h ca=/x/ca.pem", RS_CMD_CONNECT) && g_cmd.ws && g_cmd.tls == RS_TLS_ON && strcmp(g_cmd.ca, "/x/ca.pem") == 0);
+    SCR_ASSERT(scr_bad("connect ws://user:pw@h/") && scr_bad("connect http://h/") && scr_bad("connect ws://h ca=x"));
+    SCR_ASSERT(scr_ok("connect myvm", RS_CMD_CONNECT) && !g_cmd.ws);
+    SCR_ASSERT(scr_ok("clip-set \"한글 \\n x\"", RS_CMD_CLIP_SET) && strcmp(g_cmd.text, "한글 \n x") == 0);
+    SCR_ASSERT(scr_bad("clip-set") && scr_bad("clip-set \"\"") && scr_bad("clip-set \"\xff\""));
+    SCR_ASSERT(scr_ok("clip-get", RS_CMD_CLIP_GET) && scr_ok("clip-get timeout=2s", RS_CMD_CLIP_GET) && g_cmd.timeout_ms == 2000u);
+    SCR_ASSERT(scr_ok("upload \"/a b/c.txt\" timeout=1m", RS_CMD_UPLOAD) && strcmp(g_cmd.text, "/a b/c.txt") == 0 && g_cmd.timeout_ms == 60000u);
+    SCR_ASSERT(scr_bad("upload") && scr_bad("upload a b") && scr_bad("clip-get x"));
+    SCR_ASSERT(scr_ok("status", RS_CMD_STATUS) && scr_ok("audio-stat", RS_CMD_AUDIO_STAT) && scr_bad("status now"));
+    SCR_ASSERT(scr_ok("audio-wav o.wav 3s", RS_CMD_AUDIO_WAV) && g_cmd.ms == 3000u && strcmp(g_cmd.text, "o.wav") == 0);
+    SCR_ASSERT(scr_bad("audio-wav o.wav") && scr_bad("audio-wav o.wav 0") && scr_bad("audio-wav o.wav 2h"));
+    return 0;
+}
+
 static int test_script_keys(void) {
     SCR_ASSERT(scr_key("a") == 0x1eu && scr_key("Z") == 0x2cu && scr_key("q") == 0x10u && scr_key("m") == 0x32u);
     SCR_ASSERT(scr_key("1") == 0x02u && scr_key("9") == 0x0au && scr_key("0") == 0x0bu);
@@ -396,6 +412,7 @@ static int test_script_screen(void) {
 
 int test_script_run_all(void) {
     if (test_script_parse() != 0) return 1;
+    if (test_script_vm_commands() != 0) return 1;
     if (test_script_keys() != 0) return 1;
     if (test_script_json() != 0) return 1;
     if (test_png() != 0) return 1;

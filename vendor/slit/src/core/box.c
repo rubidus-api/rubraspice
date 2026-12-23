@@ -3,22 +3,10 @@
 #include "flow.h"
 
 #define RGB_(r, g, b) ((unsigned)(r) << 16 | (unsigned)(g) << 8 | (unsigned)(b))
-/* Plan theme-inanis (the workspace UI guide's default palette), as gates_gui_lib 0.17's theme
- * carries it; ring is accent2. */
-const slit__look slit__look_light = { {
-    [SLIT__C_BG] = RGB_(248, 246, 251), [SLIT__C_BG2] = RGB_(238, 234, 244),
-    [SLIT__C_BG3] = RGB_(224, 216, 236), [SLIT__C_EDIT_BG] = RGB_(255, 250, 232),
-    [SLIT__C_FG] = RGB_(34, 30, 44), [SLIT__C_MUTED] = RGB_(89, 80, 102), [SLIT__C_LINE] = RGB_(147, 127, 176),
-    [SLIT__C_ACCENT] = RGB_(88, 69, 118), [SLIT__C_ON_ACCENT] = RGB_(255, 255, 255),
-    [SLIT__C_SELECT] = RGB_(208, 197, 224), [SLIT__C_DANGER] = RGB_(155, 27, 48), [SLIT__C_RING] = RGB_(150, 83, 15),
-    [SLIT__C_SUCCESS] = RGB_(26, 122, 68), [SLIT__C_WARN] = RGB_(154, 88, 0) } };
-const slit__look slit__look_dark = { {
-    [SLIT__C_BG] = RGB_(27, 24, 34), [SLIT__C_BG2] = RGB_(35, 31, 44),
-    [SLIT__C_BG3] = RGB_(51, 44, 64), [SLIT__C_EDIT_BG] = RGB_(56, 46, 36),
-    [SLIT__C_FG] = RGB_(230, 225, 238), [SLIT__C_MUTED] = RGB_(170, 161, 184), [SLIT__C_LINE] = RGB_(114, 99, 147),
-    [SLIT__C_ACCENT] = RGB_(196, 179, 230), [SLIT__C_ON_ACCENT] = RGB_(27, 24, 34),
-    [SLIT__C_SELECT] = RGB_(74, 64, 99), [SLIT__C_DANGER] = RGB_(240, 122, 140), [SLIT__C_RING] = RGB_(212, 136, 59),
-    [SLIT__C_SUCCESS] = RGB_(104, 211, 145), [SLIT__C_WARN] = RGB_(246, 189, 86) } };
+/* Built-in palettes (N-C2, N-C6, N-C9), generated into palettes.inc: never edit by hand. */
+const slit__look slit__looks[SLIT__P_COUNT][2] = {
+#include "palettes.inc"
+};
 
 static const wchar_t *const glyphs[2][SLIT__G_COUNT] = {
     { L"\x25A0", L"\x25A1", L"\x25CF", L"\x25CB", L"< ", L" >", L"\x25A0", L"\x25A1", L"^", L"v" },
@@ -106,11 +94,14 @@ int slit__box_label(const slit__box *b, int unicode, wchar_t *o, int cap) {
         add(&w, L" ", 1); add_int(&w, b->value);
         goto done;
     }
-    case SLIT__B_EDIT: {                         /* the buffer's first line, or placeholder text when empty */
+    case SLIT__B_EDIT: case SLIT__B_KEYS: {     /* the buffer's first line, or placeholder text when empty */
         if (b->buf && b->cap > 0 && b->buf[0]) {
             int n = 0;
             while (n < b->cap && b->buf[n] && b->buf[n] != L'\r' && b->buf[n] != L'\n') n++;
-            if (n > 0) add(&w, b->buf, n);
+            if (b->behaviour == SLIT__B_EDIT && (b->flags & SLIT__BF_EDIT_MASKED)) {
+                static const wchar_t dot = L'\x2022';
+                for (int k = 0; k < n; k++) add(&w, &dot, 1);
+            } else if (n > 0) add(&w, b->buf, n);
         } else if (b->text && b->len != 0) {
             add(&w, b->text, b->len);
         }
@@ -126,7 +117,7 @@ done:
 
 int slit__box_focusable(const slit__box *b) {
     return b->kind == SLIT__BOX && b->behaviour != SLIT__B_NONE && b->behaviour != SLIT__B_METER &&
-           !(b->flags & SLIT__BF_DISABLED);
+           b->behaviour != SLIT__B_KEYS && !(b->flags & SLIT__BF_DISABLED);
 }
 
 slit__paint slit__box_paint(const slit__box *b, unsigned state, const slit__look *k) {
@@ -142,7 +133,7 @@ slit__paint slit__box_paint(const slit__box *b, unsigned state, const slit__look
         p.has_fill = 1; p.fill = k->c[SLIT__C_BG3];
         if (b->flags & SLIT__BF_DEFAULT) { p.fill = k->c[SLIT__C_ACCENT]; p.fg = k->c[SLIT__C_ON_ACCENT]; }
     }
-    if (b->behaviour == SLIT__B_EDIT) {
+    if (b->behaviour == SLIT__B_EDIT || b->behaviour == SLIT__B_KEYS) {
         p.has_fill = 1; p.fill = k->c[SLIT__C_BG2];
         if (!(b->buf && b->cap > 0 && b->buf[0]) && b->text && b->len != 0 && !(b->flags & SLIT__BF_DISABLED))
             p.fg = k->c[SLIT__C_MUTED];

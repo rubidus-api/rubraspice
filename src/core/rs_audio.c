@@ -244,6 +244,38 @@ float rs_audio_volume_to_float(uint8_t nchannels, const uint16_t *vol) {
     return avg;
 }
 
+static uint32_t rs_audio_ms_frames(uint32_t rate, uint32_t ms) { return (uint32_t)((uint64_t)rate * ms / 1000u); }
+
+rs_audio_out_plan_t rs_audio_plan_out(
+    rs_audio_out_queue_t *q, uint32_t queued, uint32_t buffer, uint32_t rate, size_t incoming) {
+    rs_audio_out_plan_t plan = { 0 };
+    if (q == nullptr) return plan;
+    uint32_t lead = rs_audio_ms_frames(rate, RS_AUDIO_OUT_LEAD_MS);
+
+    if (q->watched == 0u || queued < q->low) q->low = queued;
+    q->watched += incoming;
+    if (q->watched >= rs_audio_ms_frames(rate, RS_AUDIO_OUT_WATCH_MS)) {
+        if (q->low > lead + rs_audio_ms_frames(rate, RS_AUDIO_OUT_SPARE_MS)) q->skip = q->low - lead;
+        q->watched = 0u;
+    }
+    if (queued == 0u) q->skip = 0u;
+    if (q->skip > 0u) {
+        q->skip -= incoming < q->skip ? (uint32_t)incoming : q->skip;
+        return plan;
+    }
+
+    uint32_t limit = rs_audio_ms_frames(rate, RS_AUDIO_OUT_MAX_MS);
+    if (limit > buffer) limit = buffer;
+    if (queued >= limit) return plan;
+    uint32_t room = limit - queued;
+    if (queued == 0u) {
+        plan.silence = lead < room / 2u ? lead : room / 2u;   /* a small device buffer still takes sound */
+        room -= plan.silence;
+    }
+    plan.frames = incoming < room ? (uint32_t)incoming : room;
+    return plan;
+}
+
 size_t rs_audio_pcm_s16_to_f32(
     const int16_t *src,
     size_t frames,

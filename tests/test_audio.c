@@ -296,7 +296,48 @@ static int test_pcm_volume_and_settings_roundtrip(void) {
     return 0;
 }
 
+/* 10 ms packets at 48 kHz into a device queue that drains in real time. */
+static int test_playback_queue_plan(void) {
+    enum { RATE = 48000u, PKT = 480u, BUF = 24000u };
+    rs_audio_out_queue_t q = { 0 };
+    rs_audio_out_plan_t p = rs_audio_plan_out(&q, 0u, BUF, RATE, PKT);
+    AUD_ASSERT(p.silence == 2880u && p.frames == PKT);          /* 60 ms, then the packet */
+    p = rs_audio_plan_out(&q, 100u, BUF, RATE, PKT);
+    AUD_ASSERT(p.silence == 0u && p.frames == PKT);
+    p = rs_audio_plan_out(&q, 19200u - 80u, BUF, RATE, PKT);
+    AUD_ASSERT(p.silence == 0u && p.frames == 80u);             /* only up to 400 ms */
+    p = rs_audio_plan_out(&q, 19200u, BUF, RATE, PKT);
+    AUD_ASSERT(p.silence == 0u && p.frames == 0u);
+    p = rs_audio_plan_out(&q, 0u, 480u, RATE, 4800u);
+    AUD_ASSERT(p.silence == 240u && p.frames == 240u);          /* a tiny device buffer still plays */
+    AUD_ASSERT(rs_audio_plan_out(&q, 0u, 0u, RATE, PKT).frames == 0u);
+    AUD_ASSERT(rs_audio_plan_out(nullptr, 0u, BUF, RATE, PKT).frames == 0u);
+
+    /* Packets always up to 50 ms late: no gap. Then a 250 ms stall every 3 s: only the first is heard,
+     * and nothing that came late is lost. Then a calm link: one skip brings the delay down again. */
+    q = (rs_audio_out_queue_t){ 0 };
+    uint32_t queued = 0u, gaps[3] = { 0 }, lost[3] = { 0 }, waiting = 0u;
+    for (uint32_t t = 0u; t < 9000u; ++t) {
+        uint32_t part = t / 3000u;
+        bool held = part == 1u ? t % 300u < 25u : part == 0u && t % 6u != 0u;
+        ++waiting;
+        for (; !held && waiting > 0u; --waiting) {
+            p = rs_audio_plan_out(&q, queued, BUF, RATE, PKT);
+            if (t > 0u && p.silence > 0u) ++gaps[part];
+            lost[part] += PKT - p.frames;
+            queued += p.silence + p.frames;
+        }
+        queued = queued > PKT ? queued - PKT : 0u;
+    }
+    AUD_ASSERT(gaps[0] == 0u && lost[0] == 0u);
+    AUD_ASSERT(gaps[1] == 1u && lost[1] == 0u);
+    AUD_ASSERT(gaps[2] == 0u && lost[2] > 0u && lost[2] <= RATE * 3u / 10u);
+    AUD_ASSERT(queued >= RATE * 4u / 100u && queued <= RATE * 8u / 100u);
+    return 0;
+}
+
 int test_audio_run_all(void) {
+    if (test_playback_queue_plan() != 0) return 1;
     if (test_playback_protocol() != 0) return 1;
     if (test_record_and_encoders() != 0) return 1;
     if (test_pcm_volume_and_settings_roundtrip() != 0) return 1;

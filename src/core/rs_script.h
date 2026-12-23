@@ -19,7 +19,7 @@ enum {
 
 typedef enum {
     RS_CMD_NONE = 0,       /* an empty line or a comment */
-    RS_CMD_CONNECT,        /* connect <profile> | connect <host> <port> [tls|plain] [ca=<pem>] */
+    RS_CMD_CONNECT,        /* connect <profile> | connect <host> <port> [tls|plain] [ca=<pem>] | connect ws[s]://... [ca=<pem>] */
     RS_CMD_DISCONNECT,
     RS_CMD_WAIT_DISPLAY,   /* [timeout] */
     RS_CMD_SLEEP,          /* <duration> */
@@ -37,6 +37,12 @@ typedef enum {
     RS_CMD_WAIT_STILL,     /* wait-still [X Y W H] <duration> [timeout] */
     RS_CMD_WAIT_PIXEL,     /* wait-pixel X Y #rrggbb [tolerance] [timeout] */
     RS_CMD_RESOLUTION,     /* resolution W H */
+    RS_CMD_CLIP_SET,       /* clip-set "<text>": any UTF-8 */
+    RS_CMD_CLIP_GET,       /* clip-get [timeout] */
+    RS_CMD_UPLOAD,         /* upload <file> [timeout] */
+    RS_CMD_STATUS,
+    RS_CMD_AUDIO_STAT,
+    RS_CMD_AUDIO_WAV,      /* audio-wav <file.wav> <duration> */
     RS_CMD_PRINT,          /* print "<text>": a mark in the output */
     RS_CMD_COUNT_
 } rs_cmd_kind_t;
@@ -50,6 +56,7 @@ typedef struct {
     char               text[RS_SCRIPT_TEXT_CAP];   /* profile/host, file, type/print text */
     char               ca[RS_SCRIPT_TEXT_CAP];     /* connect: ca=<pem> */
     uint16_t           port;                       /* connect with a host */
+    bool               ws;                         /* connect: `text` is a ws:// or wss:// URL */
     rs_script_tls_t    tls;
     uint32_t           keys[RS_SCRIPT_KEYS_MAX];   /* XT make scancodes (0xe0-prefixed as sc << 8 | 0xe0) */
     uint32_t           nkeys;

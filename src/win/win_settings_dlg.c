@@ -361,8 +361,6 @@ bool rs_win_settings_dialog(
     };
     if (slit_gui_create(&d, &st.win) != SLIT_GUI_OK || st.win == nullptr) return false;
     HWND dlg = slit_gui_hwnd(st.win);
-    /* slit v0.0.12 returns from WM_NCCREATE without DefWindowProc, so the title is not set. */
-    SetWindowTextW(dlg, d.title);
     rs_win_apply_window_icon(dlg, hinst);
 
     /* Centre on the owner, kept inside the owner's monitor work area. */

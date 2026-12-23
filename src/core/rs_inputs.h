@@ -66,6 +66,14 @@ bool rs_inputs_should_request_client_mouse(
     uint32_t current_mode,
     bool *inout_req_sent);
 
+/* MAIN_MOUSE_MODE is two flags16 (4 bytes) and MOUSE_MODE_REQUEST one (2 bytes); only MAIN_INIT
+ * carries the modes as uint32. */
+proven_err_t rs_inputs_parse_mouse_mode(proven_mem_view_t body, uint32_t *out_supported, uint32_t *out_current);
+void rs_inputs_encode_mouse_mode_request(uint32_t mode, uint8_t out2[2]);
+
+/* Adds a relative move to one still waiting to be sent. False, and nothing changed, on overflow. */
+bool rs_inputs_merge_motion(int32_t *dx, int32_t *dy, int32_t add_dx, int32_t add_dy);
+
 void rs_inputs_state_init(rs_inputs_state_t *st);
 proven_err_t rs_inputs_handle_msg(
     rs_inputs_state_t *st,

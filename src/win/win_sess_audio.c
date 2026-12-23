@@ -72,6 +72,8 @@ DWORD WINAPI rs_pb_thread_fn(LPVOID param) {
     HRESULT hr_com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool com_owned = SUCCEEDED(hr_com);
 
+    (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);   /* little work, but on time */
+
     rs_pb_ctx_t ctx = { .s = s };
     rs_audio_playback_init(&ctx.st);
     rs_win_audio_out_init(&ctx.out, s->alloc);

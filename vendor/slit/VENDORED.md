@@ -2,7 +2,7 @@
 
 A copied snapshot of `slit_gui_lib` (MIT License). Do not edit files here. If a defect is found or a feature is missing, report it upstream and resync from a released commit.
 
-- Snapshot: `v0.0.12` (commit `09542ea`), taken `2026-12-16`, MIT License.
+- Snapshot: `v0.0.14` (commit `5aa53bc`, the release plus one comment-only change), taken `2026-12-23`, MIT License.
 - Files taken: `src/slit_gui.h`, `src/core/` (including `win_core.{c,h}` and `mod_api.h`), `LICENSE`. Optional M2 modules (`src/mod/`) are not taken; their core hooks link zero bytes when unused.
 - Scope: Minimal Win32 GDI UI library used for the connection list panel and floating top toolbar (`SLIT_GUI_PANEL`, `SLIT_GUI_CHILD`, `SLIT_GUI_TIGHT`, `slit_gui_box_rect`, `slit_gui_attach` / `slit_gui_handle_msg` / `slit_gui_detach` / `slit_gui_create`).
 - Windows compile/link requirements: `-Ivendor/slit/src` and `-lgdi32 -luser32 -ladvapi32`.

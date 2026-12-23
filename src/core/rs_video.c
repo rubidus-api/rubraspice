@@ -97,3 +97,18 @@ const char *rs_video_mask_text(uint32_t mask, char *out, size_t cap) {
     if (len == 0u) snprintf(out, cap, "none");
     return out;
 }
+
+const char *rs_video_server_caps_text(uint32_t channel_caps, char *out, size_t cap) {
+    if (out == nullptr || cap == 0u) return "";
+    uint32_t mask = 0u;
+    for (size_t i = 0u; i < RS_VIDEO_PREF_MAX; ++i) {
+        if ((channel_caps & rs_video_cap_of(k_rs_video_order[i])) != 0u) mask |= RS_VIDEO_BIT(k_rs_video_order[i]);
+    }
+    char codecs[96];
+    (void)snprintf(out, cap, "%s%s; codec preference %s; stream reports %s",
+                   mask != 0u ? "can send " : "names no codecs",
+                   mask != 0u ? rs_video_mask_text(mask, codecs, sizeof(codecs)) : "",
+                   (channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_VIDEO_CODEC_TYPE)) != 0u ? "yes" : "no",
+                   (channel_caps & (1u << RS_SPICE_DISPLAY_CAP_STREAM_REPORT)) != 0u ? "yes" : "no");
+    return out;
+}

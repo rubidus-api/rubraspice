@@ -37,7 +37,7 @@ static void rs_cursor_cache_clear(rs_cursor_state_t *st) {
         rs_cursor_image_free(st->alloc, &st->cache[i]);
     }
     st->cache_bytes = 0u;
-    st->cache_next_slot = 0u;
+    st->cache_clock = 0u;
 }
 
 static void rs_cursor_cache_remove(rs_cursor_state_t *st, uint64_t unique) {
@@ -49,9 +49,10 @@ static void rs_cursor_cache_remove(rs_cursor_state_t *st, uint64_t unique) {
     }
 }
 
-static const rs_cursor_image_t *rs_cursor_cache_find(const rs_cursor_state_t *st, uint64_t unique) {
+static const rs_cursor_image_t *rs_cursor_cache_find(rs_cursor_state_t *st, uint64_t unique) {
     for (uint32_t i = 0; i < RS_CURSOR_CACHE_SLOTS; ++i) {
         if (st->cache[i].bgra != nullptr && st->cache[i].unique == unique) {
+            st->cache[i].last_use = ++st->cache_clock;
             return &st->cache[i];
         }
     }
@@ -64,29 +65,28 @@ static void rs_cursor_cache_insert(rs_cursor_state_t *st, const rs_cursor_image_
     }
     rs_cursor_cache_remove(st, img->unique);
 
-    while (st->cache_bytes + img->bgra_size > RS_CURSOR_CACHE_MAX_BYTES) {
-        bool evicted = false;
-        for (uint32_t k = 0; k < RS_CURSOR_CACHE_SLOTS; ++k) {
-            uint32_t idx = (st->cache_next_slot + k) % RS_CURSOR_CACHE_SLOTS;
-            if (st->cache[idx].bgra != nullptr) {
-                st->cache_bytes -= st->cache[idx].bgra_size;
-                rs_cursor_image_free(st->alloc, &st->cache[idx]);
-                evicted = true;
-                break;
+    /* A free slot, dropping the least recently used image while there is none or the bytes run out. */
+    rs_cursor_image_t *slot = nullptr;
+    for (;;) {
+        rs_cursor_image_t *oldest = nullptr;
+        slot = nullptr;
+        for (uint32_t i = 0; i < RS_CURSOR_CACHE_SLOTS; ++i) {
+            rs_cursor_image_t *e = &st->cache[i];
+            if (e->bgra == nullptr) {
+                if (slot == nullptr) slot = e;
+            } else if (oldest == nullptr || e->last_use < oldest->last_use) {
+                oldest = e;
             }
         }
-        if (!evicted) break;
+        if (slot != nullptr && st->cache_bytes + img->bgra_size <= RS_CURSOR_CACHE_MAX_BYTES) break;
+        if (oldest == nullptr) return;
+        st->cache_bytes -= oldest->bgra_size;
+        rs_cursor_image_free(st->alloc, oldest);
     }
 
-    uint32_t slot = st->cache_next_slot;
-    if (st->cache[slot].bgra != nullptr) {
-        st->cache_bytes -= st->cache[slot].bgra_size;
-        rs_cursor_image_free(st->alloc, &st->cache[slot]);
-    }
-
-    if (proven_is_ok(rs_cursor_image_copy(st->alloc, &st->cache[slot], img))) {
+    if (proven_is_ok(rs_cursor_image_copy(st->alloc, slot, img))) {
+        slot->last_use = ++st->cache_clock;
         st->cache_bytes += img->bgra_size;
-        st->cache_next_slot = (slot + 1u) % RS_CURSOR_CACHE_SLOTS;
     }
 }
 
@@ -461,6 +461,7 @@ proven_err_t rs_cursor_handle_msg(
         uint16_t ntl = rs_get_u16_le(p + 4);
         uint16_t ntf = rs_get_u16_le(p + 6);
         bool nvis = p[8] != 0u;
+        rs_cursor_cache_clear(st);   /* the server starts an empty cache here too */
         proven_err_t err = rs_cursor_apply_spice_cursor(st, p + 9u, sz - 9u);
         if (proven_is_ok(err)) {
             st->x = nx;

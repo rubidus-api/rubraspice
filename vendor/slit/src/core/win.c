@@ -17,6 +17,7 @@ struct slit_gui_win {
     HDC mdc; HBITMAP back, back_old; int back_w, back_h;
     HFONT font[SLIT__FONT_COUNT];
     int dpi, theme, ime_note, ime_ext, in_key, committing, setting_edit, describing, closing, owned_hwnd;
+    int focus_seen;                         /* the first keyboard focus opens a focused EDIT box */
     slit__life life; int wheel_acc, hwheel_acc, tracking_mouse, alt_used, win_drag;
     POINT drag_pt; RECT drag_win;
     slit__win *dd;
@@ -90,17 +91,16 @@ static void back_buffer(slit__win *w, int cw, int ch);
 static void win_release(slit__win *w) {
     if (!w || !slit__life_release(&w->life)) return;
     back_buffer(w, 0, 0);
-    if (w->mdc) {
-        SelectObject(w->mdc, GetStockObject(SYSTEM_FONT));
-        for (int k = 0; k < SLIT__FONT_COUNT; k++)
-            if (w->font[k]) { DeleteObject(w->font[k]); w->font[k] = NULL; }
-        DeleteDC(w->mdc);
-        w->mdc = NULL;
-    } else {
-        for (int k = 0; k < SLIT__FONT_COUNT; k++)
-            if (w->font[k]) { DeleteObject(w->font[k]); w->font[k] = NULL; }
-    }
+    if (w->mdc) SelectObject(w->mdc, GetStockObject(SYSTEM_FONT));
+    for (int k = 0; k < SLIT__FONT_COUNT; k++)
+        if (w->font[k]) { DeleteObject(w->font[k]); w->font[k] = NULL; }
+    if (w->mdc) { DeleteDC(w->mdc); w->mdc = NULL; }
     HeapFree(GetProcessHeap(), 0, w);
+}
+
+static void scrub_w(wchar_t *p, int n) {
+    volatile wchar_t *vp = p;
+    for (int k = 0; k < n; k++) vp[k] = 0;
 }
 
 static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM wp, LPARAM lp);
@@ -116,7 +116,7 @@ static void g_edit_open(void *ctx, slit__rect r, const wchar_t *s, int n, unsign
         }
     }
     wchar_t stack_buf[512], *saved = NULL;
-    int saved_n = 0, saved_focus = 0;
+    int saved_n = 0, saved_focus = 0, mask_copy = ((flags | w->edit_flags) & SLIT__EDIT_MASKED) != 0;
     DWORD sel_s = 0, sel_e = 0;
     if (w->edit && flags != w->edit_flags) {
         if (!s) {
@@ -141,16 +141,22 @@ static void g_edit_open(void *ctx, slit__rect r, const wchar_t *s, int n, unsign
             if (flags & SLIT__EDIT_NOWRAP) st |= ES_AUTOHSCROLL | WS_HSCROLL;
         } else {
             st |= ES_AUTOHSCROLL;
+            if (flags & SLIT__EDIT_MASKED) st |= ES_PASSWORD;
         }
         w->edit = CreateWindowExW(0, L"EDIT", L"", st, r.l, r.t, r.r - r.l, r.b - r.t, w->hwnd, NULL,
                                   (HINSTANCE)GetWindowLongPtrW(w->hwnd, GWLP_HINSTANCE), NULL);
         if (!w->edit) {
-            if (saved && saved != stack_buf) HeapFree(GetProcessHeap(), 0, saved);
+            if (saved) {
+                if (mask_copy) scrub_w(saved, saved_n);
+                if (saved != stack_buf) HeapFree(GetProcessHeap(), 0, saved);
+            }
             return;
         }
         w->edit_flags = flags;
         w->edit_rect = r;
         SendMessageW(w->edit, WM_SETFONT, (WPARAM)w->font[SLIT__FONT_NORMAL], 0);
+        if (!(flags & SLIT__EDIT_MULTILINE) && (flags & SLIT__EDIT_MASKED))
+            SendMessageW(w->edit, EM_SETPASSWORDCHAR, (WPARAM)L'\x2022', 0);
         int margin = (flags & SLIT__EDIT_MULTILINE) ? 2 : 1;
         SendMessageW(w->edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(margin, margin));
         w->edit_old = (WNDPROC)GetWindowLongPtrW(w->edit, GWLP_WNDPROC);
@@ -165,6 +171,7 @@ static void g_edit_open(void *ctx, slit__rect r, const wchar_t *s, int n, unsign
         w->setting_edit = 1;
         SetWindowTextW(w->edit, saved);
         w->setting_edit = 0;
+        if (mask_copy) scrub_w(saved, saved_n);
         if (saved != stack_buf) HeapFree(GetProcessHeap(), 0, saved);
         SendMessageW(w->edit, EM_SETSEL, (WPARAM)sel_s, (LPARAM)sel_e);
         if (saved_focus) SetFocus(w->edit);
@@ -178,6 +185,7 @@ static void g_edit_open(void *ctx, slit__rect r, const wchar_t *s, int n, unsign
             w->setting_edit = 1;
             SetWindowTextW(w->edit, z);
             w->setting_edit = 0;
+            if (mask_copy) scrub_w(z, n);
             if (z != stack_buf) HeapFree(GetProcessHeap(), 0, z);
         }
         SendMessageW(w->edit, EM_SETSEL, (WPARAM)n, (LPARAM)n);
@@ -204,7 +212,7 @@ static int g_edit_text(void *ctx, wchar_t *buf, int cap) {
 static void g_edit_close(void *ctx) {
     slit__win *w = ctx;
     if (!w || !w->edit) return;
-    HWND e = w->edit; w->edit = NULL;
+    HWND e = w->edit; w->edit = NULL; w->edit_flags = 0;
     w->edit_rect = (slit__rect){ 0, 0, 0, 0 };
     if (!w->life.destroyed && w->hwnd && GetFocus() == e) SetFocus(w->hwnd);
     DestroyWindow(e);
@@ -242,7 +250,7 @@ static void read_look(slit__win *w) {
                      L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &v, &sz);
         light = v != 0;
     }
-    w->look = light ? slit__look_light : slit__look_dark;
+    w->look = slit__looks[(unsigned)w->d.palette < SLIT__P_COUNT ? w->d.palette : 0][!light];
     apply_dwm_dark(w->hwnd, !light);
 }
 static void *resolve_proc(void *volatile *slot, const wchar_t *dll, const char *name, int load) {
@@ -321,6 +329,9 @@ static slit_gui_status check_win(const slit__win *w) {
 slit__panel *slit__win_panel(slit__win *w) {
     return check_win(w) == SLIT_GUI_OK ? &w->panel : NULL;
 }
+slit__panel *slit__win_idle_panel(slit__win *w) {
+    return check_win(w) == SLIT_GUI_OK && !w->describing ? &w->panel : NULL;
+}
 static slit_gui_status put(slit__win *w, const slit__box *b) {
     slit_gui_status st = check_win(w);
     if (st != SLIT_GUI_OK) return st;
@@ -349,7 +360,8 @@ slit_gui_status slit_gui_put(slit__win *w, const slit_gui_box *g) {
     slit__box b = { .id = g->id, .index = g->index, .text = g->text, .len = g->len, .kind = SLIT__BOX,
                     .behaviour = (unsigned char)g->behaviour, .form = (unsigned char)g->form, .style = (unsigned char)g->style,
                     .flags = g->flags, .rgb = rgbof(g->swatch), .value = g->value, .min = g->min, .max = g->max,
-                    .step = g->step, .group = g->group, .choices = g->choices, .buf = g->buf, .cap = g->cap };
+                    .step = g->step, .group = g->group, .choices = g->choices, .buf = g->buf, .cap = g->cap,
+                    .accept = g->accept };
     if (b.text && b.len < 0) {
         int lim = w->text_cap - w->text_used + 1;
         b.len = 0;
@@ -412,15 +424,41 @@ slit_gui_status slit_gui_set_status(slit__win *w, const wchar_t *s) {
     InvalidateRect(w->hwnd, NULL, FALSE);
     return SLIT_GUI_OK;
 }
+static void refresh_look(slit__win *w) {
+    read_look(w);
+    InvalidateRect(w->hwnd, NULL, FALSE);
+    if (w->edit) InvalidateRect(w->edit, NULL, TRUE);
+    if (w->dd && slit__life_alive(&w->dd->life)) {
+        w->dd->theme = w->theme;
+        w->dd->d.palette = w->d.palette;
+        refresh_look(w->dd);
+    }
+}
+static void sync_surface(slit__win *w, int do_rebuild) {
+    if (!slit__life_alive(&w->life) || !w->hwnd) return;
+    RECT cr; GetClientRect(w->hwnd, &cr);
+    back_buffer(w, cr.right, cr.bottom);
+    if (do_rebuild) rebuild(w);
+    else { layout(w); InvalidateRect(w->hwnd, NULL, FALSE); }
+}
+static void maybe_capture(slit__win *w, HWND h) {
+    if (w->panel.drag || w->panel.edit_btn_press || w->panel.pressed >= 0 ||
+        w->panel.press_sb != SLIT__HIT_NONE || w->panel.press_hsb != SLIT__HIT_NONE) SetCapture(h);
+}
 slit_gui_status slit_gui_set_theme(slit__win *w, slit_gui_theme theme) {
     slit_gui_status st = check_win(w);
     if (st != SLIT_GUI_OK) return st;
     if (theme < SLIT_GUI_THEME_SYSTEM || theme > SLIT_GUI_THEME_DARK) return SLIT_GUI_E_ARG;
     w->theme = theme;
-    read_look(w);
-    InvalidateRect(w->hwnd, NULL, FALSE);
-    if (w->edit) InvalidateRect(w->edit, NULL, TRUE);
-    if (w->dd && slit__life_alive(&w->dd->life)) slit_gui_set_theme(w->dd, theme);
+    refresh_look(w);
+    return SLIT_GUI_OK;
+}
+slit_gui_status slit_gui_set_palette(slit__win *w, slit_gui_palette palette) {
+    slit_gui_status st = check_win(w);
+    if (st != SLIT_GUI_OK) return st;
+    if ((unsigned)palette >= SLIT__P_COUNT) return SLIT_GUI_E_ARG;
+    w->d.palette = palette;
+    refresh_look(w);
     return SLIT_GUI_OK;
 }
 slit_gui_status slit_gui_close(slit__win *w) {   /* after the current message: never frees w under a caller */
@@ -449,6 +487,13 @@ static void after(slit__win *w, int consumed, const slit__event *e) {
     if (!slit__life_alive(&w->life)) return;
     if (e->kind && deliver(w, e)) { if (slit__life_alive(&w->life)) rebuild(w); }
     else if (consumed && slit__life_alive(&w->life) && w->hwnd) InvalidateRect(w->hwnd, NULL, FALSE);
+}
+
+void slit__win_after(slit__win *w, const slit__event *e) {   /* modules: deliver, then repaint */
+    if (check_win(w) != SLIT_GUI_OK) return;
+    slit__life_retain(&w->life);
+    after(w, 1, e);
+    win_release(w);
 }
 
 static void dd_describe(slit_gui_win *ddw, void *u) {
@@ -552,7 +597,7 @@ static int dd_open(slit__win *w, int b) {
     w->dd->panel.fid = 1;
     w->dd->panel.findex = sel;
     w->dd->panel.top = 0;
-    w->dd->theme = w->theme;
+    w->dd->theme = w->theme; w->dd->d.palette = w->d.palette;
     slit_gui_show_at(w->dd, anchor);
     if (w->dd && slit__life_alive(&w->dd->life)) {
         slit__panel_reveal(&w->dd->panel, w->dd->panel.focus);
@@ -561,7 +606,7 @@ static int dd_open(slit__win *w, int b) {
     return 1;
 }
 
-/* The native box's keys (D6, D6a): Enter, Esc and Tab go to the router; an Esc that ends a
+/* The native box's keys (D6, D6a): Enter, Esc, Tab (and Up, Down in one line) go to the router; an Esc that ends a
  * composition (WM_IME_ENDCOMPOSITION, or an external commit such as Jamotong's EM_REPLACESEL /
  * EN_CHANGE) only ends it. */
 static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -594,21 +639,29 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             SendMessageW(h, EM_SETSEL, 0, -1);
             goto done;
         }
-        if (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB) {
+        if (wp == VK_TAB && multi && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+            w->in_key++;                         /* Ctrl+Tab: a tab character in a multi-line box */
+            SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"\t");
+            w->in_key--;
+            goto done;
+        }
+        if (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB || (!multi && (wp == VK_UP || wp == VK_DOWN))) {
             slit__event e;
             if (slit__panel_key(&w->panel, &w->port, (unsigned)wp, mods(), &e)) { after(w, 1, &e); goto done; }
         }
-        w->in_key++;
-        res = CallWindowProcW(old, h, m, wp, lp);
-        w->in_key--;
-        goto done;
+        goto call_in_key;
     case WM_CHAR:                                /* no beep, no stray character */
-        if (wp == 0x01 || wp == 0x1B || wp == L'\t' || wp == 0x0A || (wp == L'\r' && !multi)) goto done;
-        w->in_key++;
-        res = CallWindowProcW(old, h, m, wp, lp);
-        w->in_key--;
-        goto done;
-    case WM_PASTE: case WM_CUT: case WM_CLEAR: case WM_UNDO:
+        if (wp == 0x01 || wp == 0x1B || wp == L'\t' || wp == 0x0A || (wp == L'\r' && !multi) ||
+            ((w->edit_flags & SLIT__EDIT_MASKED) && (wp == 0x03 || wp == 0x18))) goto done;
+        goto call_in_key;
+    case WM_COPY:
+        if (w->edit_flags & SLIT__EDIT_MASKED) goto done;
+        break;
+    case WM_CUT:
+        if (w->edit_flags & SLIT__EDIT_MASKED) goto done;
+        goto call_in_key;
+    case WM_PASTE: case WM_CLEAR: case WM_UNDO:
+    call_in_key:
         w->in_key++;
         res = CallWindowProcW(old, h, m, wp, lp);
         w->in_key--;
@@ -712,7 +765,11 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
         break;
     case WM_SETFOCUS:
         if (w->edit && !w->committing) { SetFocus(w->edit); handled = true; }
-        else handled = w->owned_hwnd != 0;
+        else if (!w->focus_seen && !w->describing && !w->committing &&
+                 slit__panel_focus_open(&w->panel, &w->port)) {
+            InvalidateRect(h, NULL, FALSE); handled = true;
+        } else handled = w->owned_hwnd != 0;
+        w->focus_seen = 1;
         break;
     case WM_COMMAND:
         if ((HWND)lp == w->edit && HIWORD(wp) == EN_CHANGE) {
@@ -808,19 +865,22 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
         break;
     case WM_LBUTTONDOWN: {
         if (is_interactive_host(w) && !w->edit && GetFocus() != h) SetFocus(h);
-        int c = slit__panel_down(&w->panel, &w->port, (short)LOWORD(lp), (short)HIWORD(lp), &e);
-        if (w->panel.drag || w->panel.edit_btn_press || w->panel.pressed >= 0 ||
-            w->panel.press_sb != SLIT__HIT_NONE || w->panel.press_hsb != SLIT__HIT_NONE) {
-            SetCapture(h);
-        } else if (!c && w->d.kind == SLIT_GUI_POPUP && w->panel.editing < 0) {
-            w->win_drag = 1;
-            GetCursorPos(&w->drag_pt);
-            GetWindowRect(h, &w->drag_win);
-            SetCapture(h);
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+        int c = slit__panel_down(&w->panel, &w->port, x, y, &e);
+        maybe_capture(w, h);
+        if (!w->panel.drag && !w->panel.edit_btn_press && w->panel.pressed < 0 &&
+            w->panel.press_sb == SLIT__HIT_NONE && w->panel.press_hsb == SLIT__HIT_NONE &&
+            !c && w->d.kind == SLIT_GUI_POPUP && w->panel.editing < 0) {
+            w->win_drag = 1; GetCursorPos(&w->drag_pt); GetWindowRect(h, &w->drag_win); SetCapture(h);
         }
         after(w, c, &e);
-        if (slit__life_alive(&w->life) && w->edit && !w->panel.drag && !w->panel.edit_btn_press &&
-            GetFocus() != w->edit)
+        if (slit__life_alive(&w->life) && w->panel.click_again) {   /* the commit is delivered: now the click */
+            w->panel.click_again = 0;
+            c = slit__panel_down(&w->panel, &w->port, x, y, &e);
+            maybe_capture(w, h);
+            after(w, c, &e);
+        }
+        if (slit__life_alive(&w->life) && w->edit && !w->panel.drag && !w->panel.edit_btn_press && GetFocus() != w->edit)
             SetFocus(w->edit);
         handled = true;
         break;
@@ -839,8 +899,7 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
             if (TrackMouseEvent(&tme)) w->tracking_mouse = 1;
         }
         int c = slit__panel_move(&w->panel, &w->port, (short)LOWORD(lp), (short)HIWORD(lp), &e);
-        if (c) { after(w, 1, &e); handled = true; }
-        else handled = w->owned_hwnd != 0;
+        if (c) { after(w, 1, &e); handled = true; } else handled = w->owned_hwnd != 0;
         break;
     }
     case WM_MOUSELEAVE:
@@ -850,35 +909,19 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
         break;
     case WM_LBUTTONUP: {
         bool had_cap = (GetCapture() == h);
-        if (w->win_drag) {
-            w->win_drag = 0;
-            if (had_cap) ReleaseCapture();
-            handled = true;
-            break;
-        }
-        int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        int pb = w->panel.pressed;
+        if (w->win_drag) { w->win_drag = 0; if (had_cap) ReleaseCapture(); handled = true; break; }
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp), pb = w->panel.pressed, c = 0;
         int open_dd = (pb >= 0 && pb < w->panel.n && w->panel.press_inside &&
-                       w->panel.box[pb].behaviour == SLIT__B_PICK &&
-                       w->panel.box[pb].form == SLIT__PICK_CHOICE);
+                       w->panel.box[pb].behaviour == SLIT__B_PICK && w->panel.box[pb].form == SLIT__PICK_CHOICE);
         if (open_dd) {
             slit__rect br;
             open_dd = slit__panel_box_rect(&w->panel, pb, &br) && slit__rect_has(br, x, y);
         }
-        int c = 0;
-        if (open_dd) {
-            c = slit__panel_cancel_press(&w->panel);
-            slit__panel_hover(&w->panel, x, y);
-        } else {
-            c = slit__panel_up(&w->panel, &w->port, x, y, &e);
-        }
+        if (open_dd) { c = slit__panel_cancel_press(&w->panel); slit__panel_hover(&w->panel, x, y); }
+        else c = slit__panel_up(&w->panel, &w->port, x, y, &e);
         if (had_cap) ReleaseCapture();
-        if (open_dd) {
-            InvalidateRect(h, NULL, FALSE);
-            dd_open(w, pb);
-        } else {
-            after(w, c, &e);
-        }
+        if (open_dd) { InvalidateRect(h, NULL, FALSE); dd_open(w, pb); }
+        else after(w, c, &e);
         handled = c || open_dd || had_cap || w->owned_hwnd != 0;
         break;
     }
@@ -887,21 +930,12 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
         if (slit__panel_cancel_press(&w->panel)) InvalidateRect(h, NULL, FALSE);
         handled = w->owned_hwnd != 0;
         break;
-    case WM_MOUSEWHEEL: {
-        if ((GetKeyState(VK_SHIFT) < 0) && w->panel.has_hbar) {
-            int notches = slit__wheel_step(&w->hwheel_acc, (short)HIWORD(wp), WHEEL_DELTA);
-            if (notches && slit__panel_hwheel(&w->panel, -notches)) { InvalidateRect(h, NULL, FALSE); handled = true; }
-            else handled = w->owned_hwnd != 0;
-        } else {
-            int notches = slit__wheel_step(&w->wheel_acc, (short)HIWORD(wp), WHEEL_DELTA);
-            if (notches && slit__panel_wheel(&w->panel, notches)) { InvalidateRect(h, NULL, FALSE); handled = true; }
-            else handled = w->owned_hwnd != 0;
-        }
-        break;
-    }
-    case WM_MOUSEHWHEEL: {
-        int notches = slit__wheel_step(&w->hwheel_acc, (short)HIWORD(wp), WHEEL_DELTA);
-        if (notches && slit__panel_hwheel(&w->panel, notches)) { InvalidateRect(h, NULL, FALSE); handled = true; }
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
+        int horiz = (m == WM_MOUSEHWHEEL) || ((GetKeyState(VK_SHIFT) < 0) && w->panel.has_hbar);
+        int notches = slit__wheel_step(horiz ? &w->hwheel_acc : &w->wheel_acc, (short)HIWORD(wp), WHEEL_DELTA);
+        int moved = notches && (horiz ? slit__panel_hwheel(&w->panel, m == WM_MOUSEHWHEEL ? notches : -notches)
+                                      : slit__panel_wheel(&w->panel, notches));
+        if (moved) { InvalidateRect(h, NULL, FALSE); handled = true; }
         else handled = w->owned_hwnd != 0;
         break;
     }
@@ -941,7 +975,7 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         w->hwnd = h;
         SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)w);
         slit__life_attach(&w->life);
-        return TRUE;
+        return DefWindowProcW(h, m, wp, lp);     /* it stores CREATESTRUCT.lpszName: the title */
     }
     LRESULT res = 0;
     if (w && slit_gui_handle_msg(w, h, m, wp, lp, &res)) return res;
@@ -1027,10 +1061,7 @@ slit_gui_status slit_gui_show_at(slit__win *w, RECT anchor) {
     UINT swp = zf | SWP_SHOWWINDOW | (activate ? 0u : SWP_NOACTIVATE);
     SetWindowPos(w->hwnd, z, pos.l, pos.t, pos.r - pos.l, pos.b - pos.t, swp);
     if (slit__life_alive(&w->life) && w->hwnd) {
-        RECT cr; GetClientRect(w->hwnd, &cr);
-        back_buffer(w, cr.right, cr.bottom);
-        layout(w);
-        InvalidateRect(w->hwnd, NULL, FALSE);
+        sync_surface(w, 0);
         if (activate) {
             if (!is_child) SetForegroundWindow(w->hwnd);
             SetFocus(w->hwnd);
@@ -1049,11 +1080,7 @@ slit_gui_status slit_gui_show(slit__win *w) {
     int dpi = dpi_of(w->hwnd);
     if (dpi != w->dpi) { w->dpi = dpi; make_fonts(w); }
     read_look(w);
-    if (slit__life_alive(&w->life) && w->hwnd) {
-        RECT cr; GetClientRect(w->hwnd, &cr);
-        back_buffer(w, cr.right, cr.bottom);
-    }
-    rebuild(w);
+    sync_surface(w, 1);
     if (slit__life_alive(&w->life) && w->hwnd)
         ShowWindow(w->hwnd, is_interactive_host(w) ? SW_SHOW : SW_SHOWNOACTIVATE);
     slit_gui_status out_st = slit__life_alive(&w->life) ? SLIT_GUI_OK : SLIT_GUI_E_STATE;
@@ -1077,9 +1104,8 @@ slit_gui_status slit_gui_hide(slit__win *w) {
 
 bool slit_gui_visible(const slit__win *w) { return check_win(w) == SLIT_GUI_OK && IsWindowVisible(w->hwnd); }
 
-static slit_gui_status win_alloc_init(const slit_gui_desc *d, int has_owner, const slit__desc_spec *dn_in,
-                                      slit__desc_spec *dn_out, slit__win **out) {
-    (void)has_owner;
+static slit_gui_status win_alloc_init(const slit_gui_desc *d, const slit__desc_spec *dn_in, slit__win **out) {
+    if ((unsigned)d->palette >= SLIT__P_COUNT) return SLIT_GUI_E_ARG;
     slit__win_arena_plan pl;
     if (slit__win_arena_calc(sizeof(slit__win), dn_in->max_boxes, dn_in->text_units, &pl) < 0) return SLIT_GUI_E_ARG;
     unsigned char *mem = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, pl.total_bytes);   /* one block (D13) */
@@ -1111,7 +1137,6 @@ static slit_gui_status win_alloc_init(const slit_gui_desc *d, int has_owner, con
     w->mdc = CreateCompatibleDC(NULL);
     if (!w->mdc) { win_release(w); return SLIT_GUI_E_SYSTEM; }
     read_look(w);
-    *dn_out = *dn_in;
     *out = w;
     return SLIT_GUI_OK;
 }
@@ -1128,16 +1153,14 @@ slit_gui_status slit_gui_attach(HWND hwnd, const slit_gui_desc *d, slit__win **o
     slit__desc_spec dn;
     if (slit__desc_normalize(&in, &dn) < 0) return SLIT_GUI_E_ARG;
     slit__win *w = NULL;
-    slit_gui_status st = win_alloc_init(d, has_owner, &dn, &dn, &w);
+    slit_gui_status st = win_alloc_init(d, &dn, &w);
     if (st != SLIT_GUI_OK) return st;
     w->hwnd = hwnd; w->owned_hwnd = 0;
     slit__life_attach(&w->life);
     no_ime(hwnd);
     w->dpi = dpi_of(hwnd); make_fonts(w);
     read_look(w);
-    RECT cr; GetClientRect(hwnd, &cr);
-    back_buffer(w, cr.right, cr.bottom);
-    if (slit__life_alive(&w->life)) rebuild(w);
+    sync_surface(w, 1);
     if (!slit__life_alive(&w->life)) { win_release(w); return SLIT_GUI_E_STATE; }
     win_release(w);
     *out = w;
@@ -1178,7 +1201,7 @@ slit_gui_status slit_gui_create(const slit_gui_desc *d, slit__win **out) {
     }
 
     slit__win *w = NULL;
-    slit_gui_status st = win_alloc_init(d, d->owner != NULL, &dn, &dn, &w);
+    slit_gui_status st = win_alloc_init(d, &dn, &w);
     if (st != SLIT_GUI_OK) return st;
     w->owned_hwnd = 1;
     int cx = dn.kind == SLIT_GUI_PANEL ? CW_USEDEFAULT : 0, cy = dn.kind == SLIT_GUI_PANEL ? CW_USEDEFAULT : 0;
@@ -1199,21 +1222,13 @@ slit_gui_status slit_gui_create(const slit_gui_desc *d, slit__win **out) {
         RECT r = { 0, 0, slit__px(dn.width_dip, w->dpi), slit__px(dn.height_dip, w->dpi) };
         AdjustWindowRectEx(&r, style, FALSE, 0);
         SetWindowPos(h, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if (slit__life_alive(&w->life) && w->hwnd) {
-            RECT cr; GetClientRect(h, &cr);
-            back_buffer(w, cr.right, cr.bottom);
-            rebuild(w);
-        }
+        sync_surface(w, 1);
         if (slit__life_alive(&w->life) && w->hwnd && !(dn.flags & SLIT_GUI_HIDDEN)) ShowWindow(h, SW_SHOW);
     } else if (dn.kind == SLIT_GUI_CHILD) {
         if (dn.width_dip > 0 && dn.height_dip > 0)
             SetWindowPos(h, NULL, 0, 0, slit__px(dn.width_dip, w->dpi), slit__px(dn.height_dip, w->dpi),
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if (slit__life_alive(&w->life) && w->hwnd) {
-            RECT cr; GetClientRect(h, &cr);
-            back_buffer(w, cr.right, cr.bottom);
-            rebuild(w);
-        }
+        sync_surface(w, 1);
     }
     if (!slit__life_alive(&w->life)) { win_release(w); return SLIT_GUI_E_STATE; }
     win_release(w);

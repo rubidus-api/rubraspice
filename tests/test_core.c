@@ -22,6 +22,7 @@
 #include "test_usbredir.h"
 #include "test_tunnel.h"
 #include "test_utcp.h"
+#include "test_ws.h"
 #include "test_wg.h"
 #include "test_wg_live.h"
 #include "test_wg_conf.h"
@@ -43,13 +44,13 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.15")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.16")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.15")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.16")) == 1);
     proven_u8str_destroy(alloc, &s);
 
     /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */
@@ -274,6 +275,15 @@ static int test_video_negotiation(void) {
                        "H.264, VP8, MJPEG") == 0);
     ASSERT_TRUE(strcmp(rs_video_mask_text(0u, txt, sizeof(txt)), "none") == 0);
     ASSERT_TRUE(strcmp(rs_video_codec_name(RS_SPICE_VIDEO_CODEC_H265), "HEVC") == 0);
+    char srv[160];
+    ASSERT_TRUE(strcmp(rs_video_server_caps_text(0u, srv, sizeof(srv)),
+                       "names no codecs; codec preference no; stream reports no") == 0);
+    ASSERT_TRUE(strcmp(rs_video_server_caps_text((1u << RS_SPICE_DISPLAY_CAP_CODEC_MJPEG) |
+                                                     (1u << RS_SPICE_DISPLAY_CAP_CODEC_H264) |
+                                                     (1u << RS_SPICE_DISPLAY_CAP_STREAM_REPORT) |
+                                                     (1u << RS_SPICE_DISPLAY_CAP_PREF_VIDEO_CODEC_TYPE),
+                                                 srv, sizeof(srv)),
+                       "can send H.264, MJPEG; codec preference yes; stream reports yes") == 0);
     ASSERT_TRUE(strstr(rs_video_verdict_text(RS_VIDEO_VERDICT_SERVER_GST), "GStreamer") != nullptr);
     ASSERT_TRUE(strstr(rs_video_verdict_text(RS_VIDEO_VERDICT_NONE), "unknown") != nullptr);
     return 0;
@@ -320,6 +330,7 @@ int main(int argc, char **argv) {
     if (test_security_run_all() != 0) return 1;
     if (test_script_run_all() != 0) return 1;
     if (test_ffmpeg_run_all() != 0) return 1;
+    if (test_ws_run_all() != 0) return 1;
     printf("rubraspice test_core: all test groups passed\n");
     return 0;
 }

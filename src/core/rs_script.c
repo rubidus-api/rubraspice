@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "rs_script.h"
+#include "rs_ws.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -330,6 +331,8 @@ static const rs_cmd_name_t k_rs_cmds[] = {
     { "double-click", RS_CMD_DOUBLE_CLICK }, { "drag", RS_CMD_DRAG }, { "wheel", RS_CMD_WHEEL },
     { "shot", RS_CMD_SHOT }, { "wait-change", RS_CMD_WAIT_CHANGE }, { "wait-still", RS_CMD_WAIT_STILL },
     { "wait-pixel", RS_CMD_WAIT_PIXEL }, { "resolution", RS_CMD_RESOLUTION }, { "print", RS_CMD_PRINT },
+    { "clip-set", RS_CMD_CLIP_SET }, { "clip-get", RS_CMD_CLIP_GET }, { "upload", RS_CMD_UPLOAD },
+    { "status", RS_CMD_STATUS }, { "audio-stat", RS_CMD_AUDIO_STAT }, { "audio-wav", RS_CMD_AUDIO_WAV },
 };
 
 const char *rs_script_cmd_name(rs_cmd_kind_t kind) {
@@ -346,6 +349,17 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
     switch (c->kind) {
     case RS_CMD_CONNECT: {
         if (!rs_named_tail(a, &na, c, false, true, why)) return false;
+        if (na == 1u && rs_tok_text(&a[0], c->text, sizeof(c->text)) && strstr(c->text, "://") != nullptr) {
+            bool tls = false;
+            if (!rs_ws_url_ok(proven_u8str_view_from_cstr(c->text), &tls)) {
+                *why = "a URL must be ws://host[:port][/path] or wss://..., without a user name or password";
+                return false;
+            }
+            if (!tls && c->ca[0] != '\0') { *why = "ca= needs wss"; return false; }
+            c->ws = true;
+            c->tls = tls ? RS_TLS_ON : RS_TLS_OFF;
+            return true;
+        }
         if (na == 1u) {
             if (c->ca[0] != '\0') { *why = "ca= goes with a host and port, not a profile"; return false; }
             if (!rs_tok_text(&a[0], c->text, sizeof(c->text)) || c->text[0] == '\0') { *why = "a bad profile name"; return false; }
@@ -365,7 +379,27 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
         return true;
     }
     case RS_CMD_DISCONNECT:
-        if (na != 0u) { *why = "disconnect takes nothing"; return false; }
+    case RS_CMD_STATUS:
+    case RS_CMD_AUDIO_STAT:
+        if (na != 0u) { *why = "this command takes nothing"; return false; }
+        return true;
+    case RS_CMD_CLIP_GET:
+        if (!rs_named_tail(a, &na, c, false, false, why)) return false;
+        if (na != 0u) { *why = "clip-get [timeout=<duration>]"; return false; }
+        return true;
+    case RS_CMD_UPLOAD:
+        if (!rs_named_tail(a, &na, c, false, false, why)) return false;
+        if (na != 1u || !rs_tok_text(&a[0], c->text, sizeof(c->text)) || c->text[0] == '\0') {
+            *why = "upload <file> [timeout=<duration>]";
+            return false;
+        }
+        return true;
+    case RS_CMD_AUDIO_WAV:
+        if (na != 2u || !rs_tok_text(&a[0], c->text, sizeof(c->text)) || c->text[0] == '\0' || a[1].quoted ||
+            !rs_parse_duration(a[1].raw, &c->ms) || c->ms == 0u) {
+            *why = "audio-wav <file.wav> <duration>";
+            return false;
+        }
         return true;
     case RS_CMD_WAIT_DISPLAY:
         if (!rs_named_tail(a, &na, c, false, false, why)) return false;
@@ -381,8 +415,14 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
         return rs_chord(&a[0], c, c->kind != RS_CMD_KEY, why);
     case RS_CMD_TYPE:
     case RS_CMD_PRINT:
+    case RS_CMD_CLIP_SET:
         if (na != 1u) { *why = "one quoted text, like \"hello world\""; return false; }
         if (!rs_tok_text(&a[0], c->text, sizeof(c->text))) { *why = "the text is too long"; return false; }
+        if (c->kind == RS_CMD_CLIP_SET &&
+            (c->text[0] == '\0' || !proven_is_ok(proven_utf8_validate(proven_u8str_view_from_cstr(c->text), nullptr)))) {
+            *why = "the text must be UTF-8 and not empty";
+            return false;
+        }
         if (c->kind == RS_CMD_TYPE) {
             for (size_t i = 0u; c->text[i] != '\0'; ++i) {
                 uint32_t sc = 0u;

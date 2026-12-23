@@ -18,7 +18,8 @@ typedef enum { SLIT_GUI_OK, SLIT_GUI_E_ARG, SLIT_GUI_E_THREAD, SLIT_GUI_E_STATE,
 
 /* What a box does. NONE is text: a label, a heading, a note. */
 typedef enum { SLIT_GUI_B_NONE, SLIT_GUI_B_PRESS, SLIT_GUI_B_TOGGLE, SLIT_GUI_B_PICK,
-               SLIT_GUI_B_RANGE, SLIT_GUI_B_EDIT, SLIT_GUI_B_METER, SLIT_GUI_B_CAPTURE } slit_gui_behaviour;
+               SLIT_GUI_B_RANGE, SLIT_GUI_B_EDIT, SLIT_GUI_B_METER, SLIT_GUI_B_CAPTURE,
+               SLIT_GUI_B_KEYS } slit_gui_behaviour;
 enum { SLIT_GUI_RADIO, SLIT_GUI_CHOICE, SLIT_GUI_TAB };                       /* PICK's form */
 enum { SLIT_GUI_NORMAL, SLIT_GUI_MUTED, SLIT_GUI_HEADING, SLIT_GUI_ERROR, SLIT_GUI_KEY,
        SLIT_GUI_SUCCESS, SLIT_GUI_WARN, SLIT_GUI_BOLD = 0x10 };               /* style */
@@ -26,7 +27,8 @@ enum { SLIT_GUI_DISABLED = 1, SLIT_GUI_DEFAULT = 2, SLIT_GUI_CANCEL = 4,      /*
        SLIT_GUI_MULTILINE = 8, SLIT_GUI_SWATCH = 16,
        SLIT_GUI_ALIGN_LEFT = 32, SLIT_GUI_ALIGN_CENTER = 64, SLIT_GUI_ALIGN_RIGHT = 128,
        SLIT_GUI_EDIT_INLINE = 256, SLIT_GUI_EDIT_NOWRAP = 512, SLIT_GUI_EDIT_DOCKED = 1024,
-       SLIT_GUI_EDIT_LIVE = 2048 };
+       SLIT_GUI_EDIT_LIVE = 2048, SLIT_GUI_KEYS_UPPER = 4096,
+       SLIT_GUI_EDIT_MASKED = 8192 };
 
 typedef struct slit_gui_box {
     int id, index;                  /* identity across rebuilds; plain text may leave both 0 */
@@ -39,15 +41,17 @@ typedef struct slit_gui_box {
     int value, min, max, step;      /* TOGGLE, RADIO, TAB: 0 or 1; CHOICE: min..max; RANGE */
     int group;                      /* RADIO and TAB: one chosen per group */
     const wchar_t *const *choices;  /* CHOICE: the texts of min..max */
-    wchar_t *buf; int cap;          /* EDIT: the program's buffer, 0-terminated */
+    wchar_t *buf; int cap;          /* EDIT, KEYS: the program's buffer, 0-terminated */
     int width;                      /* DIPs; 0: the text's width. Fixed widths make columns */
+    const wchar_t *accept;          /* KEYS: the characters it takes (kept, not copied); 0: any printable */
 } slit_gui_box;
 
 typedef struct slit_gui_event {
     int id, index;
     int kind;                       /* the box's behaviour */
-    int value;                      /* TOGGLE, PICK, RANGE: the new value; EDIT: 0 commit, 1 live */
-    const wchar_t *text;            /* EDIT: the buffer after commit or live change */
+    int value;                      /* TOGGLE, PICK, RANGE: the new value; EDIT: 0 commit, 1 live;
+                                       KEYS: 0 changed, 1 Enter, 2 Esc (the text is kept) */
+    const wchar_t *text;            /* EDIT, KEYS: the buffer */
 } slit_gui_event;
 
 enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, SLIT_GUI_TOUCH = 8,
@@ -55,6 +59,8 @@ enum { SLIT_GUI_UNICODE_GLYPHS = 1, SLIT_GUI_UNOWNED = 2, SLIT_GUI_COMPACT = 4, 
        SLIT_GUI_TIGHT = 128, SLIT_GUI_HIDDEN = 256, SLIT_GUI_INLINE_EDIT = 512,
        SLIT_GUI_DOCKED_EDIT = 1024 };
 typedef enum { SLIT_GUI_THEME_SYSTEM, SLIT_GUI_THEME_LIGHT, SLIT_GUI_THEME_DARK } slit_gui_theme;
+/* Built-in palettes, each with a light and a dark theme; new ones are appended. */
+typedef enum { SLIT_GUI_PALETTE_INANIS, SLIT_GUI_PALETTE_PLAIN, SLIT_GUI_PALETTE_DOCUMENT } slit_gui_palette;
 /* Key-code modifier masks for SLIT_GUI_B_CAPTURE / slit_gui_key_name (low 16 bits hold Win32 VK). */
 enum { SLIT_GUI_MOD_SHIFT = 0x00010000u, SLIT_GUI_MOD_CTRL = 0x00020000u,
        SLIT_GUI_MOD_ALT   = 0x00040000u, SLIT_GUI_MOD_WIN  = 0x00080000u };
@@ -72,6 +78,7 @@ typedef struct slit_gui_desc {
     int width_dip, height_dip;      /* client area; 0: 360x240 for PANEL, fit for POPUP/OVERLAY, parent-sized for CHILD */
     int max_boxes, text_units;      /* the arena; 0: 128 boxes, 4096 UTF-16 units of text */
     int edit_lines, multi_lines;    /* the edit area; 0, 0: 1/6 for PANEL, 0/0 (none) for CHILD/POPUP/OVERLAY */
+    slit_gui_palette palette;       /* 0: inanis */
 } slit_gui_desc;
 
 /* ---- windows ---- */
@@ -142,6 +149,7 @@ slit_gui_status slit_gui_close(slit_gui_win *w);       /* on_close runs; w is go
 slit_gui_status slit_gui_invalidate(slit_gui_win *w);  /* state changed elsewhere: describe again */
 slit_gui_status slit_gui_set_status(slit_gui_win *w, const wchar_t *text);   /* the idle edit line */
 slit_gui_status slit_gui_set_theme(slit_gui_win *w, slit_gui_theme theme);   /* system, light or dark */
+slit_gui_status slit_gui_set_palette(slit_gui_win *w, slit_gui_palette palette);   /* inanis, plain, document */
 slit_gui_status slit_gui_edit_open(slit_gui_win *w, int id, int index);      /* as a click on it */
 HWND slit_gui_hwnd(const slit_gui_win *w);
 int  slit_gui_px(const slit_gui_win *w, int dip);      /* the one DIP conversion (D11) */
@@ -189,5 +197,20 @@ static inline slit_gui_status slit_gui_meter(slit_gui_win *w, const wchar_t *tex
 /* ---- capture module (src/mod/capture.c; linked only when called) ---- */
 slit_gui_status slit_gui_capture(slit_gui_win *w, int id, unsigned vk_mods, unsigned flags);
 int             slit_gui_key_name(unsigned vk_mods, wchar_t *out, int cap);
+
+/* ---- keys module (src/mod/keys.c; linked only when called) ----
+ * A KEYS box in a window that never takes focus (a POPUP): the program feeds it from its own key
+ * sink. Feed goes to the window's first enabled KEYS box. feed_char appends an accepted character
+ * (UPPER folds a-z first) and consumes a refused one; feed_key takes Backspace, Enter and Esc.
+ * A key held with Ctrl, Alt or Win (SLIT_GUI_MOD_*), any other key, and a window with no KEYS box
+ * give SLIT_GUI_PASS. */
+enum { SLIT_GUI_PASS = 0, SLIT_GUI_CONSUMED = 1 };
+static inline slit_gui_status slit_gui_keys(slit_gui_win *w, int id, wchar_t *buf, int cap,
+                                            const wchar_t *accept, unsigned flags) {
+    slit_gui_box b = { .id = id, .behaviour = SLIT_GUI_B_KEYS, .buf = buf, .cap = cap, .accept = accept, .flags = flags };
+    return slit_gui_put(w, &b);
+}
+int slit_gui_feed_char(slit_gui_win *w, wchar_t ch);
+int slit_gui_feed_key(slit_gui_win *w, unsigned vk, unsigned mods);
 
 #endif

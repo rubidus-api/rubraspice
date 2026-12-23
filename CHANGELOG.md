@@ -6,6 +6,28 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-23
+
+### Added
+
+- `rubraspice-cli`: `connect ws://...` and `wss://...` reach a SPICE server behind a WebSocket (`websockify`, web consoles) without a local bridge. `wss` checks the certificate.
+- `rubraspice-cli`: `--password-file` and `--password-fd`, so the password need not be in the environment.
+- `rubraspice-cli`: `clip-set` and `clip-get` (any Unicode text, so also Korean input by pasting), `upload`, `status`, and `audio-stat` and `audio-wav` for the guest's sound.
+
+### Changed
+
+- `rubraspice-cli`: a session that went down can be left with `disconnect` or replaced with `connect`; before, both were refused. Direct connections use TCP keepalive, WebSocket ones pings.
+- `slit_gui_lib` re-vendored: `v0.0.14` (`5aa53bc`), from `v0.0.12`. In Connections and Settings, a click on another control while a text field is open now acts on that control at once.
+- Manual: the PDF covers show the icon.
+- Windows: sound waits 60 ms before it starts and keeps what a stalled network delivers late (up to 0.4 s) instead of dropping it, so an unsteady connection is heard as one gap instead of several. If that leaves sound needlessly late for 10 seconds, one short stretch is skipped.
+- Windows: relative mouse moves waiting to be sent are added together, and direct connections use TCP keepalive (after 60 s of silence).
+- Windows: the log says which video codecs the server names and whether it takes a codec preference and stream reports.
+
+### Fixed
+
+- A change of mouse mode during a session was ignored: `MAIN_MOUSE_MODE` is 4 bytes, not 8. When the server falls back to relative mode, the client now sees it and asks for absolute mode again, with the 2-byte request the protocol defines (Windows and `rubraspice-cli`).
+- A mouse pointer in constant use could disappear from the client's cache after 128 other pointers, and then failed to show ("cursor cache miss"). The cache now drops the least recently used pointer, like the server, and holds 512.
+
 ## [0.2.15] - 2026-12-23
 
 ### Added

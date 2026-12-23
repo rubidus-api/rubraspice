@@ -8,7 +8,6 @@
 #include "proven.h"
 #include "rs_audio.h"
 #include "rs_display.h"
-#include "rs_ffmpeg.h"
 #include "rs_inputs.h"
 #include "rs_spice_conn.h"
 #include "rs_vdagent.h"
@@ -25,7 +24,10 @@ typedef struct {
     proven_mem_view_t   ca_pem;      /* empty: the system trust store */
     proven_u8str_view_t password;    /* never logged; the caller wipes it after connect */
     uint32_t            timeout_ms;
-    rs_ffmpeg_t        *ffmpeg;      /* JPEG and video decoders; nullptr: none (those areas stay stale) */
+    /* JPEG and video decoders for the display; nullptr: none (those areas stay stale) */
+    void              (*dec_attach)(void *dec, rs_display_state_t *disp);
+    void               *dec;
+    uint32_t            video_mask;  /* RS_VIDEO_BIT of the stream codecs it decodes */
 } rs_cli_conn_opts_t;
 
 typedef struct rs_cli_chunk rs_cli_chunk_t;   /* an agent chunk waiting for a server token */

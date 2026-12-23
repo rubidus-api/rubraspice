@@ -150,6 +150,56 @@ static bool archive(const Target *t, const char *lib, File_Paths objs) {
     return cmd_run(&cmd);
 }
 
+/* rubraspice-cli (plan script-runner). On Windows it links the WIC/Media Foundation decoders of
+ * src/win, so those objects have to be built before. */
+static bool build_cli(const Target *t, const char *libcore, const char *libproven) {
+    File_Paths deps = { 0 }, objs = { 0 };
+    headers_of("src/core", &deps);
+    headers_of("src/codec", &deps);
+    headers_of("src/cli", &deps);
+    if (t->windows) headers_of("src/win", &deps);
+    const char *dirs[] = { "src/cli" };
+    if (!compile_dirs(t, dirs, 1, temp_sprintf("%s/cli", t->out), deps, &objs)) return false;
+    if (t->windows) {
+        da_append(&objs, temp_sprintf("%s/win/src_win_win_codec.c.o", t->out));
+        da_append(&objs, temp_sprintf("%s/win/src_win_win_d3d11.c.o", t->out));
+        const char *res_obj = temp_sprintf("%s/cli/rubraspice-cli_res.o", t->out);
+        const char *res_deps[] = {
+            "src/cli/rubraspice-cli.rc",
+            "src/cli/rubraspice-cli.manifest",
+            "src/win/rubraspice.ico",
+        };
+        int rebuild = nob_needs_rebuild(res_obj, res_deps, ARRAY_LEN(res_deps));
+        if (rebuild < 0) return false;
+        if (rebuild != 0) {
+            Cmd cmd = { 0 };
+            cmd_append(&cmd, t->windres, "-I", "src/cli", "-O", "coff", "src/cli/rubraspice-cli.rc", "-o", res_obj);
+            if (!cmd_run(&cmd)) return false;
+        }
+        da_append(&objs, res_obj);
+    }
+    const char *exe = temp_sprintf("%s/rubraspice-cli%s", t->out, t->windows ? ".exe" : "");
+    File_Paths link_deps = { 0 };
+    for (size_t i = 0; i < objs.count; ++i) da_append(&link_deps, objs.items[i]);
+    da_append(&link_deps, libcore);
+    da_append(&link_deps, libproven);
+    if (nob_needs_rebuild(exe, link_deps.items, link_deps.count) == 0) return true;
+    Cmd cmd = { 0 };
+    cmd_append(&cmd, t->cc, "-g");
+    if (t->sanitize) cmd_append(&cmd, "-fsanitize=address,undefined");
+    if (t->windows) cmd_append(&cmd, "-mconsole", "-static");
+    cmd_append(&cmd, "-o", exe);
+    for (size_t i = 0; i < objs.count; ++i) cmd_append(&cmd, objs.items[i]);
+    cmd_append(&cmd, libcore, libproven);
+    if (t->windows) {
+        cmd_append(&cmd, "-lole32", "-lwindowscodecs", "-luuid", "-lmfuuid",
+                   "-lwinpthread", "-lbcrypt", "-lws2_32", "-lcrypt32");
+    } else {
+        cmd_append(&cmd, "-pthread", "-ldl", "-lm");
+    }
+    return cmd_run(&cmd);
+}
+
 static bool build(const Target *t, const char **test_exe_out) {
     if (!mkdir_if_not_exists("build") || !mkdir_if_not_exists(t->out)) return false;
 
@@ -232,31 +282,7 @@ static bool build(const Target *t, const char **test_exe_out) {
     }
     if (test_exe_out) *test_exe_out = test_exe;
 
-    /* rubraspice-cli (plan script-runner): Linux for now; the Windows build is P3. */
-    if (!t->windows) {
-        File_Paths cli_deps = { 0 }, cli_objs = { 0 };
-        headers_of("src/core", &cli_deps);
-        headers_of("src/codec", &cli_deps);
-        headers_of("src/cli", &cli_deps);
-        const char *cli_dirs[] = { "src/cli" };
-        if (!compile_dirs(t, cli_dirs, 1, temp_sprintf("%s/cli", t->out), cli_deps, &cli_objs)) {
-            return false;
-        }
-        const char *cli_exe = temp_sprintf("%s/rubraspice-cli", t->out);
-        File_Paths cli_link_deps = { 0 };
-        for (size_t i = 0; i < cli_objs.count; ++i) da_append(&cli_link_deps, cli_objs.items[i]);
-        da_append(&cli_link_deps, libcore);
-        da_append(&cli_link_deps, libproven);
-        if (nob_needs_rebuild(cli_exe, cli_link_deps.items, cli_link_deps.count) != 0) {
-            Cmd cmd = { 0 };
-            cmd_append(&cmd, t->cc, "-g");
-            if (t->sanitize) cmd_append(&cmd, "-fsanitize=address,undefined");
-            cmd_append(&cmd, "-o", cli_exe);
-            for (size_t i = 0; i < cli_objs.count; ++i) cmd_append(&cmd, cli_objs.items[i]);
-            cmd_append(&cmd, libcore, libproven, "-pthread", "-ldl", "-lm");
-            if (!cmd_run(&cmd)) return false;
-        }
-    }
+    if (!t->windows && !build_cli(t, libcore, libproven)) return false;
 
     if (t->windows) {
         File_Paths slit_deps = { 0 }, slit_objs = { 0 };
@@ -313,6 +339,7 @@ static bool build(const Target *t, const char **test_exe_out) {
                        "-lwinpthread", "-lbcrypt", "-lws2_32", "-lcrypt32");
             if (!cmd_run(&cmd)) return false;
         }
+        if (!build_cli(t, libcore, libproven)) return false;
     }
 
     return true;

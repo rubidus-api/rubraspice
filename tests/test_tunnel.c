@@ -7,6 +7,7 @@
  * rs_spice_channel_connect() path with `tunnel` set. */
 #include "test_tunnel.h"
 
+#include "rs_dns.h"
 #include "rs_spice_conn.h"
 #include "rs_tunnel.h"
 #include "rs_wire.h"
@@ -449,7 +450,7 @@ static int test_errors_and_shutdown(void) {
     rs_spice_connect_options_t o = opts_for(r->tun, "10.0.0.1", SPORT + 1, &diag);
     TT_ASSERT(rs_spice_channel_connect(a, &o, &ch, &lerr) == PROVEN_ERR_REFUSED);
     TT_ASSERT(diag.stage == RS_SPICE_STAGE_TCP_CONNECT && !proven_transport_is_valid(ch.tunnel_conn));
-    /* a name is not resolved through the tunnel; a bad literal is refused before any packet */
+    /* a name that nobody looked up; a bad literal is refused before any packet */
     o = opts_for(r->tun, "spice.example", SPORT, &diag);
     TT_ASSERT(rs_spice_channel_connect(a, &o, &ch, &lerr) == PROVEN_ERR_UNSUPPORTED && diag.stage == RS_SPICE_STAGE_DNS_RESOLVE);
     o = opts_for(r->tun, "10.0.0.256", SPORT, &diag);
@@ -581,7 +582,144 @@ static int run_tls_session(void) {
 }
 #endif
 
+/* ---- names: rs_dns messages, and the question carried through the tunnel (R5.5) ---- */
+
+/* Answers to `name` A with id 0x1234: header flags/rcode, then the records given as raw bytes. */
+static size_t dns_msg(uint8_t *b, const char *name, uint8_t f2, uint8_t f3, uint8_t records, const uint8_t *rr, size_t rn) {
+    size_t n = rs_dns_query(proven_u8str_view_from_cstr(name), 0x1234u, b, 512u);
+    b[2] = f2; b[3] = f3; b[7] = records;
+    if (rn > 0u) memcpy(b + n, rr, rn);
+    return n + rn;
+}
+
+static int test_dns_messages(void) {
+    static const char *const good[] = { "a", "vm1.lan", "VM-1.home_net.", "10gbe.lan", "1.2.3.x" };
+    static const char *const bad[] = { "", ".", "a..b", ".a", "a b", "10.0.0.256", "1.2.3", "vm.1", "h\xc3\xa9.lan", "a/b", "a:1" };
+    for (size_t i = 0; i < sizeof good / sizeof good[0]; ++i) TT_ASSERT(rs_dns_name_ok(proven_u8str_view_from_cstr(good[i])));
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) TT_ASSERT(!rs_dns_name_ok(proven_u8str_view_from_cstr(bad[i])));
+    char l[300];
+    memset(l, 'a', sizeof l);
+    TT_ASSERT(rs_dns_name_ok((proven_u8str_view_t){ .ptr = (const uint8_t *)l, .size = 63 }));
+    TT_ASSERT(!rs_dns_name_ok((proven_u8str_view_t){ .ptr = (const uint8_t *)l, .size = 64 }));
+    for (size_t i = 63; i < sizeof l; i += 64) l[i] = '.';
+    TT_ASSERT(rs_dns_name_ok((proven_u8str_view_t){ .ptr = (const uint8_t *)l, .size = 253 }));
+    TT_ASSERT(!rs_dns_name_ok((proven_u8str_view_t){ .ptr = (const uint8_t *)l, .size = 254 }));
+
+    /* RFC 1035: the bytes of a question */
+    static const uint8_t q[] = { 0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 'v', 'm', '1', 3, 'l', 'a', 'n', 0, 0, 1, 0, 1 };
+    uint8_t b[512], junk[512];
+    TT_ASSERT(rs_dns_query(PROVEN_LIT("VM1.lan."), 0x1234u, b, sizeof b) == sizeof q && memcmp(b, q, sizeof q) == 0);
+    TT_ASSERT(rs_dns_query(PROVEN_LIT("vm1.lan"), 1u, b, sizeof q - 1u) == 0u);
+
+    uint32_t ips[2];
+    size_t n = 0;
+    const proven_u8str_view_t vm = PROVEN_LIT("vm1.lan");
+    /* CNAME vm1.lan -> h.lan (compressed), then two addresses of h.lan and one of another name; room for two.
+     * The records start at 25; "h.lan" is spelled out at 59. */
+    static const uint8_t rr[] = {
+        0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'H', 0xc0, 16,
+        1, 'x', 0xc0, 16, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 6, 6, 6, 6,
+        1, 'h', 0xc0, 16, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 7,
+        0xc0, 59, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 8,
+        0xc0, 59, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 9 };
+    size_t len = dns_msg(b, "vm1.lan", 0x81, 0x80, 5, rr, sizeof rr);
+    TT_ASSERT(rs_dns_answer(b, len, vm, 0x1234u, ips, 2, &n) == PROVEN_OK && n == 2 && ips[0] == 0x0A000007u && ips[1] == 0x0A000008u);
+    TT_ASSERT(rs_dns_answer(b, len, vm, 0x1235u, ips, 2, &n) == PROVEN_ERR_INVALID_FORMAT);
+    TT_ASSERT(rs_dns_answer(b, len, PROVEN_LIT("vm2.lan"), 0x1234u, ips, 2, &n) == PROVEN_ERR_INVALID_FORMAT);
+    for (size_t cut = 0; cut < len; ++cut) {                                          /* cut anywhere: refused, from an exact buffer */
+        uint8_t *c = malloc(cut + 1u);
+        TT_ASSERT(c != nullptr);
+        memcpy(c, b, cut);
+        proven_err_t e = rs_dns_answer(c, cut, vm, 0x1234u, ips, 2, &n);
+        free(c);
+        TT_ASSERT(e == PROVEN_ERR_INVALID_FORMAT);
+    }
+    len = dns_msg(b, "vm1.lan", 0x81, 0x83, 0, nullptr, 0);
+    TT_ASSERT(rs_dns_answer(b, len, vm, 0x1234u, ips, 2, &n) == PROVEN_ERR_NOT_FOUND);
+    len = dns_msg(b, "vm1.lan", 0x81, 0x80, 0, nullptr, 0);
+    TT_ASSERT(rs_dns_answer(b, len, vm, 0x1234u, ips, 2, &n) == PROVEN_ERR_NOT_FOUND);   /* the name has only other records */
+    len = dns_msg(b, "vm1.lan", 0x81, 0x85, 0, nullptr, 0);
+    TT_ASSERT(rs_dns_answer(b, len, vm, 0x1234u, ips, 2, &n) == PROVEN_ERR_IO);          /* refused */
+    static const uint8_t self[] = { 0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 2, 0xc0, 12 };  /* stands for itself */
+    len = dns_msg(b, "vm1.lan", 0x81, 0x80, 1, self, sizeof self);
+    TT_ASSERT(rs_dns_answer(b, len, vm, 0x1234u, ips, 2, &n) == PROVEN_ERR_NOT_FOUND);
+    static const uint8_t loop[] = { 0xc0, 25, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 1, 2, 3, 4 };   /* a pointer to itself */
+    len = dns_msg(b, "vm1.lan", 0x81, 0x80, 1, loop, sizeof loop);
+    TT_ASSERT(rs_dns_answer(b, len, vm, 0x1234u, ips, 2, &n) == PROVEN_ERR_INVALID_FORMAT);
+
+    uint32_t x = 0x2545F491u;
+    len = dns_msg(b, "vm1.lan", 0x81, 0x80, 5, rr, sizeof rr);
+    for (int i = 0; i < 200000; ++i) {
+        memcpy(junk, b, len);
+        for (int k = 0; k < 4; ++k) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; junk[12u + x % (len - 12u)] = (uint8_t)(x >> 24); }
+        (void)rs_dns_answer(junk, len, vm, 0x1234u, ips, 2, &n);
+        TT_ASSERT(n <= 2);
+    }
+    return 0;
+}
+
+typedef struct { tpeer_t *peer; const uint8_t *how; int conns; proven_thread_t th; } dns_srv_t;
+
+/* One connection per entry of `how`: 0 answers 10.0.0.1, 3 no such name, 9 closes without a word. */
+static void dns_thread(void *ctx) {
+    dns_srv_t *d = ctx;
+    for (int i = 0; i < d->conns; ++i) {
+        proven_transport_t t;
+        if (!peer_accept(d->peer, 10000, &t)) return;
+        proven_net_deadline_t until = proven_net_deadline_in(5000);
+        uint8_t b[600];
+        if (d->how[i] != 9u && proven_is_ok(rs_read_exact(t, b, 2, until)) && b[0] == 0u &&
+            proven_is_ok(rs_read_exact(t, b + 2, b[1], until))) {
+            static const uint8_t rr[] = { 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 10, 0, 0, 1 };
+            size_t n = 2u + b[1];
+            b[4] = 0x81; b[5] = (uint8_t)(0x80u | d->how[i]);
+            if (d->how[i] == 0u) { b[9] = 1; memcpy(b + n, rr, sizeof rr); n += sizeof rr; }
+            b[1] = (uint8_t)(n - 2u);
+            (void)rs_write_all(t, b, n, until);
+        }
+        (void)proven_transport_close(t);
+    }
+}
+
+static bool dns_never(void *ctx) { (void)ctx; return false; }
+static bool dns_at_once(void *ctx) { (void)ctx; return true; }
+
+static int test_dns_in_tunnel(void) {
+    rig_t *r = rig_up(0);
+    TT_ASSERT(r != nullptr);
+    static const uint8_t how[] = { 0, 9, 0, 3 };
+    dns_srv_t d = { .peer = &r->peer, .how = how, .conns = 4 };
+    TT_ASSERT(proven_is_ok(proven_thread_create(&d.th, nullptr, dns_thread, &d)));
+    const uint32_t srv[2] = { SERVER_IP, SERVER_IP };
+    const proven_u8str_view_t vm = PROVEN_LIT("vm1.lan");
+    uint32_t ips[4];
+    size_t n = 0;
+    TT_ASSERT(rs_tunnel_resolve(r->tun, srv, 2, SPORT, vm, dns_never, nullptr, ips, 4, &n) == PROVEN_OK && n == 1 && ips[0] == SERVER_IP);
+    TT_ASSERT(rs_tunnel_resolve(r->tun, srv, 2, SPORT, vm, nullptr, nullptr, ips, 4, &n) == PROVEN_OK && n == 1);   /* the second server */
+    TT_ASSERT(rs_tunnel_resolve(r->tun, srv, 2, SPORT, vm, nullptr, nullptr, ips, 4, &n) == PROVEN_ERR_NOT_FOUND);  /* its word is final */
+    TT_ASSERT(proven_is_ok(proven_thread_join(&d.th)));
+    TT_ASSERT(rs_tunnel_resolve(r->tun, srv, 1, SPORT + 1, vm, nullptr, nullptr, ips, 4, &n) == PROVEN_ERR_REFUSED);
+    TT_ASSERT(rs_tunnel_resolve(r->tun, srv, 1, SPORT, vm, dns_at_once, nullptr, ips, 4, &n) == PROVEN_ERR_CANCELLED);
+    TT_ASSERT(rs_tunnel_resolve(r->tun, srv, 1, SPORT, PROVEN_LIT("10.0.0.256"), nullptr, nullptr, ips, 4, &n) == PROVEN_ERR_INVALID_ARG);
+
+    /* the channel goes to the address found; `host` stays the name (what TLS checks) */
+    mock_t m = { .peer = &r->peer, .conns = 1 };
+    TT_ASSERT(proven_is_ok(proven_thread_create(&m.th, nullptr, mock_thread, &m)));
+    rs_spice_diag_t diag;
+    rs_spice_channel_t ch = { 0 };
+    rs_spice_link_err_t lerr;
+    rs_spice_connect_options_t o = opts_for(r->tun, "vm1.lan", SPORT, &diag);
+    o.tunnel_ip = SERVER_IP;
+    TT_ASSERT(rs_spice_channel_connect(proven_heap_allocator(), &o, &ch, &lerr) == PROVEN_OK);
+    rs_spice_channel_close(&ch);
+    TT_ASSERT(proven_is_ok(proven_thread_join(&m.th)));
+    rig_down(r);
+    return 0;
+}
+
 int test_tunnel_run_all(void) {
+    if (test_dns_messages()) return 1;
+    if (test_dns_in_tunnel()) return 1;
     if (run_session(0, nullptr)) return 1;
     if (run_session(5, nullptr)) return 1;
 #ifndef _WIN32
@@ -589,9 +727,9 @@ int test_tunnel_run_all(void) {
 #endif
     if (test_errors_and_shutdown()) return 1;
 #ifndef _WIN32
-    printf("rubraspice test_tunnel: SPICE over the tunnel (0 %% / 5 %% loss, TLS at 3 %%), errors, shutdown_io, stop passed\n");
+    printf("rubraspice test_tunnel: names (DNS messages, 200000 altered answers, lookup in the tunnel), SPICE over the tunnel (0 %% / 5 %% loss, TLS at 3 %%), errors, shutdown_io, stop passed\n");
 #else
-    printf("rubraspice test_tunnel: SPICE over the tunnel (0 %% / 5 %% loss; TLS case is POSIX-only), errors, shutdown_io, stop passed\n");
+    printf("rubraspice test_tunnel: names (DNS messages, 200000 altered answers, lookup in the tunnel), SPICE over the tunnel (0 %% / 5 %% loss; TLS case is POSIX-only), errors, shutdown_io, stop passed\n");
 #endif
     return 0;
 }

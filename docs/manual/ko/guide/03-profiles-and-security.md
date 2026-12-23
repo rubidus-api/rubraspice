@@ -35,7 +35,7 @@ ca_path=C:\certs\spice-ca.pem
 
 1. 공유기(또는 다른 WireGuard 서버)에서 클라이언트 설정을 받습니다. 흔히 쓰는 `wg-quick` 형식의 `.conf` 파일이며, `[Peer]`가 하나여야 합니다.
 2. **Connections**에서 프로필을 고르거나 새로 만들고, **Tunnel** 줄의 **Import .conf...**를 눌러 파일을 고릅니다. RubraSpice가 파일을 검사한 뒤 암호를 두 번 묻고, 설정을 그 암호로 암호화해 저장합니다. 그러면 그 줄에 피어, 터널 주소, 사전 공유 키 설정 여부가 표시됩니다. 키는 표시되지 않습니다. 나중에는 그 줄에 `password-protected`만 표시됩니다. 자세한 내용은 접속할 때까지 암호화된 채로 있습니다.
-3. **Host**에 터널 안쪽 SPICE 서버의 IPv4 주소를 넣고 **Save Profile**을 누릅니다. 이 주소는 `.conf`의 `AllowedIPs` 안에 있어야 합니다. 터널을 통한 이름 조회는 아직 지원하지 않습니다.
+3. **Host**에 터널 안쪽 SPICE 서버의 IPv4 주소나 이름을 넣고 **Save Profile**을 누릅니다. 주소는 `.conf`의 `AllowedIPs` 안에 있어야 합니다. 이름은 `.conf`의 `DNS =` 서버에만 터널 안에서 묻고(TCP, 포트 53), PC의 일반 DNS로는 묻지 않습니다. `DNS =`의 검색 도메인은 쓰지 않으므로 전체 이름(`vm1.example.lan`)을 넣으세요. **Verify TLS**는 **Host**에 입력한 그대로와 인증서를 비교합니다.
 4. **Connect**를 누르면 **SPICE Authentication** 창에서 **Tunnel password**도 묻습니다. RubraSpice는 그 암호로 설정을 열고, WireGuard 핸드셰이크를 마친 뒤(최대 15초) 그 위로 SPICE 채널을 엽니다. 터널 안에서도 **Verify TLS**는 그대로 적용됩니다.
 
 - **저장**: `.conf`는 내 암호로 암호화된 형태로만 `rubraspice.ini`에 저장됩니다(`wg_conf_sealed=`). 그래서 `.ini`를 다른 PC나 다른 Windows 사용자에게 복사해 같은 암호로 쓸 수 있습니다. 저장값에는 쓴 알고리즘 이름이 들어 있습니다. 예: `$rswg1$argon2id$v=19,m=65536,t=10,p=1$xchacha20-poly1305$...`. 키는 암호에서 Argon2id(64 MiB, 10회)로 만들고, 설정은 XChaCha20-Poly1305로 암호화합니다. 나중 버전은 알고리즘을 추가해도 이 형식을 계속 읽습니다. 더 새 버전이 이 버전이 모르는 알고리즘으로 쓴 값은 그 이름을 보여 주며 거부합니다.

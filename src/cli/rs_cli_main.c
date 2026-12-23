@@ -4,6 +4,7 @@
  * Exit: 0 all ok, 1 a command failed, 2 usage, 3 connect or authentication failed.
  * No password on the command line or in a script; no listener of any kind. */
 
+#include "rs_cli_os.h"
 #include "rs_cli_sess.h"
 
 #include "rs_core.h"
@@ -16,13 +17,9 @@
 #include "rs_wav.h"
 
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <termios.h>
 #include <unistd.h>
 
 enum {
@@ -57,9 +54,9 @@ typedef struct {
     rs_cli_sess_t      sess;
     bool               connected;
     int                exit_code;
-    rs_ffmpeg_t       *ffmpeg;          /* opened at the first connect */
-    bool               ffmpeg_tried;
-    char               ffmpeg_why[160];
+    rs_cli_dec_t      *dec;             /* JPEG and video decoders, opened at the first connect */
+    bool               dec_tried;
+    char               dec_why[160];
     char               fd_pw[RS_CLI_PW_CAP];   /* --password-fd can be read only once; wiped at the end */
     bool               fd_pw_read;
 } rs_cli_t;
@@ -156,14 +153,10 @@ static bool rs_cli_read_password(rs_cli_t *c, char *pw, size_t cap, char *why, s
     const rs_cli_args_t *a = &c->args;
     pw[0] = '\0';
     if (a->password_file != nullptr) {
-        int f = open(a->password_file, O_RDONLY | O_NOCTTY | O_CLOEXEC);
+        int f = rs_cli_os_open_secret(a->password_file);
         if (f < 0) {
             snprintf(why, why_cap, "cannot open the password file: %s", strerror(errno));
             return false;
-        }
-        struct stat st;
-        if (fstat(f, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & (S_IRGRP | S_IROTH)) != 0) {
-            fprintf(stderr, "rubraspice-cli: warning: other users can read the password file (chmod 600)\n");
         }
         bool ok = rs_cli_password_line(f, pw, cap, why, why_cap);
         close(f);
@@ -189,35 +182,7 @@ static bool rs_cli_read_password(rs_cli_t *c, char *pw, size_t cap, char *why, s
         memcpy(pw, v, n + 1u);
         return true;
     }
-    int fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0) {
-        snprintf(why, why_cap, "no terminal to ask for the password: use --password-env, --password-file or --password-fd");
-        return false;
-    }
-    struct termios old, quiet;
-    bool restore = tcgetattr(fd, &old) == 0;
-    if (restore) {
-        quiet = old;
-        quiet.c_lflag &= (tcflag_t)~(ECHO | ECHONL);
-        (void)tcsetattr(fd, TCSAFLUSH, &quiet);
-    }
-    static const char prompt[] = "SPICE password: ";
-    (void)!write(fd, prompt, sizeof(prompt) - 1u);
-    size_t n = 0u;
-    bool ok = true;
-    for (;;) {
-        char ch = 0;
-        ssize_t r = read(fd, &ch, 1u);
-        if (r <= 0 || ch == '\n' || ch == '\r') { ok = r > 0 || n > 0u; break; }
-        if (n + 1u >= cap) { ok = false; break; }
-        pw[n++] = ch;
-    }
-    pw[n] = '\0';
-    (void)!write(fd, "\n", 1u);
-    if (restore) (void)tcsetattr(fd, TCSAFLUSH, &old);
-    close(fd);
-    if (!ok) snprintf(why, why_cap, "no password was read");
-    return ok;
+    return rs_cli_os_ask_password(pw, cap, why, why_cap);
 }
 
 /* ---- files ---- */
@@ -371,9 +336,9 @@ static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t
         snprintf(why, cap, "cannot read the CA file %s", ca_path);
         return false;
     }
-    if (!c->ffmpeg_tried) {
-        c->ffmpeg_tried = true;
-        c->ffmpeg = rs_ffmpeg_open(c->ffmpeg_why, sizeof(c->ffmpeg_why));
+    if (!c->dec_tried) {
+        c->dec_tried = true;
+        c->dec = rs_cli_dec_open(c->dec_why, sizeof(c->dec_why));
     }
     char pw[RS_CLI_PW_CAP];
     if (!rs_cli_read_password(c, pw, sizeof(pw), why, cap)) {
@@ -389,7 +354,9 @@ static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t
         .ca_pem = (proven_mem_view_t){ .ptr = ca.ptr, .size = ca.size },
         .password = proven_u8str_view_from_cstr(pw),
         .timeout_ms = cmd->timeout_ms,
-        .ffmpeg = c->ffmpeg,
+        .dec_attach = c->dec != nullptr ? rs_cli_dec_attach : nullptr,
+        .dec = c->dec,
+        .video_mask = rs_cli_dec_video_mask(c->dec),
     };
     int rc = rs_cli_connect(&c->sess, c->alloc, &o);
     proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)pw, .size = sizeof(pw) });
@@ -404,12 +371,12 @@ static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t
     rs_json_bool(j, "tls", tls);
     if (cmd->ws) rs_json_bool(j, "websocket", true);
     rs_json_bool(j, "agent", c->sess.agent_connected);
-    if (c->ffmpeg != nullptr) {
+    if (c->dec != nullptr) {
         char mt[96];
-        rs_json_str(j, "decoder", rs_ffmpeg_version_text(c->ffmpeg));
-        rs_json_str(j, "streams", rs_video_mask_text(rs_ffmpeg_video_mask(c->ffmpeg), mt, sizeof(mt)));
+        rs_json_str(j, "decoder", rs_cli_dec_text(c->dec));
+        rs_json_str(j, "streams", rs_video_mask_text(rs_cli_dec_video_mask(c->dec), mt, sizeof(mt)));
     } else {
-        rs_json_str(j, "decoder", c->ffmpeg_why);   /* JPEG and video areas stay stale */
+        rs_json_str(j, "decoder", c->dec_why);   /* JPEG and video areas stay stale */
     }
     return true;
 }
@@ -669,20 +636,20 @@ static bool rs_cli_do_upload(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t 
         return false;
     }
     char name[256];
-    struct stat st;
+    uint64_t size = 0u;
     FILE *f = fopen(cmd->text, "rb");
-    if (f == nullptr || fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (f == nullptr || !rs_cli_os_file_size(f, &size)) {
         snprintf(why, cap, "cannot read %s: %s", cmd->text, f == nullptr ? strerror(errno) : "not a regular file");
         if (f != nullptr) fclose(f);
         return false;
     }
     bool ok = proven_is_ok(rs_vdagent_sanitize_filename(proven_u8str_view_from_cstr(cmd->text), name, sizeof(name)));
     if (!ok) snprintf(why, cap, "Windows does not allow that file name");
-    ok = ok && rs_cli_upload_body(c, f, (uint64_t)st.st_size, name, cmd->timeout_ms, why, cap);
+    ok = ok && rs_cli_upload_body(c, f, size, name, cmd->timeout_ms, why, cap);
     fclose(f);
     if (ok) {
         rs_json_str(j, "name", name);   /* where it lands is the agent's choice */
-        rs_json_num(j, "bytes", (uint64_t)st.st_size);
+        rs_json_num(j, "bytes", size);
     }
     return ok;
 }
@@ -1003,13 +970,9 @@ static void rs_cli_run_stdin(rs_cli_t *c) {
                 c->exit_code = RS_CLI_EXIT_USAGE;
                 return;
             }
-            struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
-            int pr = poll(&pfd, 1, (c->connected && c->sess.up) ? 5 : 200);
-            if (pr > 0) {
-                ssize_t r = read(STDIN_FILENO, buf + have, sizeof(buf) - have);
-                if (r > 0) have += (size_t)r;
-                else if (r == 0 || errno != EINTR) eof = true;
-            }
+            int r = rs_cli_os_stdin(buf + have, sizeof(buf) - have, (c->connected && c->sess.up) ? 5u : 200u);
+            if (r > 0) have += (size_t)r;
+            else if (r < 0) eof = true;
             if (c->connected && c->sess.up) (void)rs_cli_pump(&c->sess, 0u);
             continue;
         }
@@ -1062,7 +1025,7 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "--password-fd") == 0 && i + 1 < argc) {
             char *end = nullptr;
             long fd = strtol(argv[++i], &end, 10);
-            if (end == argv[i] || *end != '\0' || fd < 0 || fd > 1048576 || fcntl((int)fd, F_GETFD) < 0) {
+            if (end == argv[i] || *end != '\0' || fd < 0 || fd > 1048576 || !rs_cli_os_fd_ok((int)fd)) {
                 fprintf(stderr, "rubraspice-cli: --password-fd needs the number of an open descriptor\n");
                 free(c);
                 return RS_CLI_EXIT_USAGE;
@@ -1096,10 +1059,12 @@ int main(int argc, char **argv) {
         free(c);
         return RS_CLI_EXIT_USAGE;
     }
+    rs_cli_os_begin();
     if (c->args.use_stdin) rs_cli_run_stdin(c);
     else rs_cli_run_file(c);
     if (c->connected) rs_cli_close(&c->sess);
-    rs_ffmpeg_close(c->ffmpeg);
+    rs_cli_dec_close(c->dec);
+    rs_cli_os_end();
     int rc = c->exit_code;
     proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)c->fd_pw, .size = sizeof(c->fd_pw) });
     free(c);

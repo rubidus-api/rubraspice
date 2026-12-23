@@ -45,7 +45,14 @@ void rs_tunnel_stop(rs_tunnel_t *t);
 [[nodiscard]] proven_err_t rs_tunnel_dial(rs_tunnel_t *t, uint32_t ip, uint16_t port, proven_net_deadline_t until,
                                           proven_transport_t *out);
 
-/* A dotted-quad IPv4 literal to host order. Names are not resolved through the tunnel yet. */
+/* The IPv4 addresses (host order) of `name`, asked of `servers` in turn over TCP inside the tunnel, never
+ * of the PC's own resolver. Each server gets a few seconds. PROVEN_ERR_NOT_FOUND as rs_dns_answer (the
+ * first server that knows decides); otherwise the last server's error. `cancelled` may be null. */
+[[nodiscard]] proven_err_t rs_tunnel_resolve(rs_tunnel_t *t, const uint32_t *servers, size_t server_count, uint16_t port,
+                                             proven_u8str_view_t name, bool (*cancelled)(void *ctx), void *ctx,
+                                             uint32_t *ips, size_t cap, size_t *count);
+
+/* A dotted-quad IPv4 literal to host order; PROVEN_ERR_UNSUPPORTED or _INVALID_FORMAT for anything else. */
 [[nodiscard]] proven_err_t rs_tunnel_parse_ipv4(proven_u8str_view_t host, uint32_t *out);
 
 /* A copy of the TCP counters. */

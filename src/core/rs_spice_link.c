@@ -530,8 +530,8 @@ proven_err_t rs_spice_channel_connect(
     proven_net_deadline_t until = proven_net_deadline_in(timeout_ms);
     proven_err_t err = PROVEN_OK;
     if (opts->tunnel != nullptr) {
-        uint32_t ip = 0;
-        err = rs_tunnel_parse_ipv4(opts->host, &ip);
+        uint32_t ip = opts->tunnel_ip;
+        if (ip == 0u) err = rs_tunnel_parse_ipv4(opts->host, &ip);
         if (!proven_is_ok(err)) {
             rs_diag_fail(diag, RS_SPICE_STAGE_DNS_RESOLVE, err, RS_SPICE_LINK_ERR_ERROR);
             return err;

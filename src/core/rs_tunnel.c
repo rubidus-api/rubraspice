@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "rs_tunnel.h"
 
+#include "rs_dns.h"
+#include "rs_spice_conn.h"
+
 #include <stdatomic.h>
 #include <string.h>
 
@@ -238,6 +241,55 @@ proven_err_t rs_tunnel_dial(rs_tunnel_t *t, uint32_t ip, uint16_t port, proven_n
     return PROVEN_OK;
 }
 
+static proven_err_t ask(rs_tunnel_t *t, uint32_t server, uint16_t port, proven_u8str_view_t name,
+                        uint32_t *ips, size_t cap, size_t *count) {
+    enum { REPLY_MAX = 8192 };
+    uint8_t q[2 + RS_DNS_QUERY_CAP], two[2];
+    uint16_t id = 0;
+    if (!proven_random_bytes(&id, sizeof id)) return PROVEN_ERR_IO;
+    size_t n = rs_dns_query(name, id, q + 2, sizeof q - 2);
+    if (n == 0) return PROVEN_ERR_INVALID_ARG;
+    q[0] = (uint8_t)(n >> 8);
+    q[1] = (uint8_t)n;
+    proven_net_deadline_t until = proven_net_deadline_in(4000u);
+    proven_transport_t tr;
+    proven_err_t err = rs_tunnel_dial(t, server, port, until, &tr);
+    if (!proven_is_ok(err)) return err;
+    proven_result_mem_mut_t m = { 0 };
+    err = rs_write_all(tr, q, n + 2, until);
+    if (proven_is_ok(err)) err = rs_read_exact(tr, two, 2, until);
+    if (proven_is_ok(err)) {
+        n = (size_t)two[0] << 8 | two[1];
+        if (n > REPLY_MAX) err = PROVEN_ERR_LIMIT;
+        else if (n < 12) err = PROVEN_ERR_INVALID_FORMAT;
+    }
+    if (proven_is_ok(err)) {
+        m = t->alloc.alloc_fn(t->alloc.ctx, n, 1);
+        err = m.err;
+    }
+    if (proven_is_ok(err)) {
+        err = rs_read_exact(tr, m.value.ptr, n, until);
+        if (proven_is_ok(err)) err = rs_dns_answer(m.value.ptr, n, name, id, ips, cap, count);
+        t->alloc.free_fn(t->alloc.ctx, m.value.ptr);
+    }
+    (void)proven_transport_close(tr);
+    return err;
+}
+
+proven_err_t rs_tunnel_resolve(rs_tunnel_t *t, const uint32_t *servers, size_t server_count, uint16_t port,
+                               proven_u8str_view_t name, bool (*cancelled)(void *ctx), void *ctx,
+                               uint32_t *ips, size_t cap, size_t *count) {
+    if (!t || !servers || server_count == 0 || !ips || cap == 0 || !count || !rs_dns_name_ok(name)) return PROVEN_ERR_INVALID_ARG;
+    proven_err_t err = PROVEN_ERR_NOT_FOUND;
+    for (size_t i = 0; i < server_count; ++i) {
+        if (cancelled && cancelled(ctx)) return PROVEN_ERR_CANCELLED;
+        *count = 0;
+        err = ask(t, servers[i], port, name, ips, cap, count);
+        if (proven_is_ok(err) || err == PROVEN_ERR_NOT_FOUND) break;
+    }
+    return err;
+}
+
 proven_err_t rs_tunnel_parse_ipv4(proven_u8str_view_t host, uint32_t *out) {
     if (!out || !host.ptr) return PROVEN_ERR_INVALID_ARG;
     uint32_t ip = 0, part = 0;
@@ -254,7 +306,7 @@ proven_err_t rs_tunnel_parse_ipv4(proven_u8str_view_t host, uint32_t *out) {
             ip = ip << 8 | part;
             parts++; part = 0; digits = 0;
         } else {
-            return PROVEN_ERR_UNSUPPORTED;               /* a name: not resolved through the tunnel yet */
+            return PROVEN_ERR_UNSUPPORTED;               /* perhaps a name: rs_tunnel_resolve */
         }
     }
     if (parts != 4) return PROVEN_ERR_INVALID_FORMAT;

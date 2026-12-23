@@ -476,6 +476,7 @@ static bool rs_sess_start_tunnel(rs_win_session_t *s) {
     rs_wg_conf_diag_t d;
     const char *why = nullptr;
     uint32_t hip = 0u;
+    proven_u8str_view_t host = proven_u8str_view_from_cstr(s->profile.host);
     rs_sess_set_status(s, RS_SESS_CONNECTING, L"Unlocking the tunnel settings...");
     proven_err_t ue = rs_wg_conf_unseal_pw(
         s->alloc, s->profile.wg_conf_sealed,
@@ -488,8 +489,10 @@ static bool rs_sess_start_tunnel(rs_win_session_t *s) {
             : ue == PROVEN_ERR_UNSUPPORTED ? "[Tunnel] These WireGuard settings were saved by a newer RubraSpice: update it"
             : ue == PROVEN_ERR_NOMEM ? "[Tunnel] Not enough memory to open the WireGuard settings"
             : "[Tunnel] The WireGuard settings cannot be read: import the .conf again";
-    } else if (!proven_is_ok(rs_tunnel_parse_ipv4(proven_u8str_view_from_cstr(s->profile.host), &hip))) {
-        why = "[Tunnel] With WireGuard, Host must be an IPv4 address inside the tunnel";
+    } else if (!proven_is_ok(rs_tunnel_parse_ipv4(host, &hip))) {
+        hip = 0u;
+        if (!rs_dns_name_ok(host)) why = "[Tunnel] Host must be an IPv4 address or a host name inside the tunnel";
+        else if (c.dns_count == 0u) why = "[Tunnel] Host is a name, but the .conf has no DNS = server to ask: use the IPv4 address";
     } else if (!rs_wg_conf_allows(&c, hip)) {
         why = "[Tunnel] Host is outside the tunnel's AllowedIPs";
     }
@@ -521,6 +524,20 @@ static bool rs_sess_start_tunnel(rs_win_session_t *s) {
             why = "[Tunnel] Could not start the tunnel";
         }
     }
+    if (why == nullptr && !cancelled && hip == 0u) {
+        /* Asked inside the tunnel only: the PC's resolver would tell the name to the outside. */
+        rs_sess_set_status(s, RS_SESS_CONNECTING, L"Looking up the host name in the tunnel...");
+        uint32_t ips[8];
+        size_t n = 0u, i = 0u;
+        proven_err_t e = rs_tunnel_resolve(s->tunnel, c.dns, c.dns_count, 53u, host, rs_tunnel_cancelled, s, ips, 8u, &n);
+        while (proven_is_ok(e) && i < n && !rs_wg_conf_allows(&c, ips[i])) ++i;
+        if (e == PROVEN_ERR_CANCELLED) cancelled = true;
+        else if (e == PROVEN_ERR_NOT_FOUND) why = "[Tunnel] The tunnel's DNS server does not know Host (or it has no IPv4 address)";
+        else if (!proven_is_ok(e)) why = "[Tunnel] No answer from the tunnel's DNS servers (TCP port 53): use the IPv4 address as Host";
+        else if (i == n) why = "[Tunnel] Host's address is outside the tunnel's AllowedIPs";
+        else hip = ips[i];
+    }
+    s->host_ip = hip;
     rs_wg_conf_wipe(&c);
     if (why != nullptr) {
         rs_win_log_append_utf8("ERROR", why);
@@ -582,6 +599,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         .allow_insecure_sasl_plain = false,
         .sasl_provider = rs_win_sasl_provider(),
         .tunnel = s->tunnel,                            /* null: direct; set: every channel goes through it */
+        .tunnel_ip = s->tunnel != nullptr ? s->host_ip : 0u,
     };
 
     rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;

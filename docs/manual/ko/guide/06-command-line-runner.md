@@ -4,7 +4,7 @@
 
 필요한 것은 뷰어와 같습니다. SPICE 포트와 비밀번호만 있으면 됩니다. 호스트 관리자 권한, `virsh`, QMP는 필요 없습니다.
 
-**현재 상태:** Linux용은 릴리스 페이지에서 `rubraspice-cli-<버전>-linux-x86_64` 실행 파일 하나로 따로 내려받습니다. 설치본이나 압축 파일에 들어 있지 않으며, 내려받은 뒤 `chmod +x`로 실행 권한을 주세요. 소스에서는 `./nob build`가 `build/linux/rubraspice-cli`를 만듭니다. Windows용 `rubraspice-cli.exe`는 이후 릴리스에서 역시 따로 내려받는 파일로 나옵니다. Linux용 파일에는 glibc 2.34 이상(Debian 12, Ubuntu 22.04 이후)만 있으면 됩니다.
+**내려받기:** 릴리스 페이지마다 실행기가 실행 파일 하나로 따로 있습니다. 설치본이나 압축 파일에 들어 있지 않습니다. Windows 10(1903 이후)과 11용은 `rubraspice-cli-<버전>-win-x64.exe`이고, Linux용은 `rubraspice-cli-<버전>-linux-x86_64`입니다. Linux에서는 내려받은 뒤 `chmod +x`로 실행 권한을 주세요. glibc 2.34 이상(Debian 12, Ubuntu 22.04 이후)만 있으면 됩니다. 소스에서는 `./nob build -target windows`와 `./nob build`가 `build/` 아래에 만듭니다. 명령은 양쪽이 같습니다.
 
 ## 실행
 
@@ -86,5 +86,6 @@ shot notepad.png
 - **소리**에는 VM의 SPICE 사운드 장치가 필요합니다. 장치가 없으면 `audio-stat`과 `audio-wav`가 실패하고 그 이유를 알려 줍니다. 나머지 기능은 그대로 동작합니다.
 - **유휴 세션**은 유지됩니다. 다음 명령을 기다리는 동안에도 실행기가 서버에 응답하고 연결을 살려 둡니다.
 - **`type`**은 게스트 자판 배열이 미국식이라고 가정합니다. 다른 배열에서는 일부 글자가 다르게 입력됩니다.
+- **Windows:** JPEG 이미지와 동영상 스트림은 Windows에 들어 있는 해독기로 풀므로 따로 설치할 것이 없습니다. 파일 이름과 스크립트의 글자는 UTF-8입니다. PowerShell이나 다른 프로그램에서 `--stdin`으로 명령을 보낼 때도 UTF-8로 보내세요. 비밀번호 파일의 접근 권한은 확인하지 않습니다.
 - **Linux 해독:** JPEG 이미지와 동영상 스트림(MJPEG, H.264, VP8, VP9, HEVC)은 시스템에 설치된 FFmpeg 7(`libavcodec.so.61`, `libavutil.so.59`, `libswscale.so.8`)로 해독합니다. Debian과 Ubuntu에서는 `libavcodec61`, `libswscale8` 패키지입니다. 실행기는 접속할 때 이 라이브러리를 불러옵니다. FFmpeg는 실행기에 링크되지도, 함께 배포되지도 않습니다. `connect`가 찾은 결과를 `"decoder"`와 `"streams"`로 알려 줍니다. FFmpeg 7이 없으면 그 영역은 마지막 그림으로 남고, `shot`이 `"stream":"not decoded"`나 `"images_not_decoded":N`으로 알려 줍니다. 어느 경우든 실행기는 서버에 무손실 LZ 이미지를 요청하므로, 멈춰 있는 화면은 정확합니다.
 - **모니터:** 실행기는 첫 번째 모니터만 보고 사용합니다.

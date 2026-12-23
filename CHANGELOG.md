@@ -6,6 +6,13 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-23
+
+### Added
+
+- `rubraspice-cli` for Windows: the same commands as on Linux, as its own download (`rubraspice-cli-<version>-win-x64.exe`). JPEG and video are decoded with what Windows has.
+- WireGuard profiles: **Host** can be a name. It is asked only of the `.conf`'s DNS servers, inside the tunnel.
+
 ## [0.2.16] - 2026-12-23
 
 ### Added

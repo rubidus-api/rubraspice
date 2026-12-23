@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+#include <winsock2.h>
+#include <mstcpip.h>
+#endif
+
 #include "rs_cli_sess.h"
 
 #include "rs_spice_proto.h"
@@ -377,7 +382,11 @@ static void rs_cli_keepalive(const rs_spice_channel_t *ch) {
     (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &every, sizeof(every));
 #endif
 #else
-    (void)ch;
+    proven_net_handle_t h = proven_net_conn_handle(&ch->tcp);
+    if (!h.valid) return;
+    struct tcp_keepalive ka = { .onoff = 1u, .keepalivetime = 60000u, .keepaliveinterval = 10000u };
+    DWORD got = 0u;
+    (void)WSAIoctl((SOCKET)h.raw, SIO_KEEPALIVE_VALS, &ka, sizeof(ka), nullptr, 0u, &got, nullptr, nullptr);
 #endif
 }
 
@@ -406,7 +415,7 @@ int rs_cli_connect(rs_cli_sess_t *s, proven_allocator_t alloc, const rs_cli_conn
     memset(s, 0, sizeof(*s));
     s->alloc = alloc;
     rs_display_init(&s->disp, alloc, RS_CLI_DISPLAY_MAX_BYTES);
-    if (o->ffmpeg != nullptr) rs_ffmpeg_attach(o->ffmpeg, &s->disp);
+    if (o->dec_attach != nullptr) o->dec_attach(o->dec, &s->disp);
     rs_inputs_state_init(&s->inputs);
     rs_input_tracker_init(&s->trk);
     rs_vdagent_rx_init(&s->agent_rx, alloc, 1024u * 1024u);
@@ -487,8 +496,7 @@ int rs_cli_connect(rs_cli_sess_t *s, proven_allocator_t alloc, const rs_cli_conn
     od.connection_id = minit.session_id;
     od.channel_type = RS_SPICE_CH_DISPLAY;
     od.channel_caps = (1u << RS_SPICE_DISPLAY_CAP_LZ4_COMPRESSION) | (1u << RS_SPICE_DISPLAY_CAP_PREF_COMPRESSION);
-    uint32_t vmask = rs_ffmpeg_video_mask(o->ffmpeg);
-    if (vmask != 0u) od.channel_caps |= rs_video_display_caps(vmask);   /* every stream codec FFmpeg decodes */
+    if (o->video_mask != 0u) od.channel_caps |= rs_video_display_caps(o->video_mask);
     if (!proven_is_ok(err = rs_spice_channel_connect(alloc, &od, &s->disp_ch, &lerr))) {
         rs_cli_set_err(s, "display channel", err);
         return 3;
@@ -506,9 +514,9 @@ int rs_cli_connect(rs_cli_sess_t *s, proven_allocator_t alloc, const rs_cli_conn
         /* LZ: lossless, so a shot shows the guest's exact pixels */
         (void)rs_spice_display_send_preferred_compression(&s->disp_ch, RS_SPICE_IMAGE_COMPRESSION_LZ, dl);
     }
-    if (vmask != 0u && (s->disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_VIDEO_CODEC_TYPE)) != 0u) {
+    if (o->video_mask != 0u && (s->disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_VIDEO_CODEC_TYPE)) != 0u) {
         uint8_t pref[RS_VIDEO_PREF_MAX];
-        size_t n = rs_video_preference(vmask, 0u, pref, RS_VIDEO_PREF_MAX);
+        size_t n = rs_video_preference(o->video_mask, 0u, pref, RS_VIDEO_PREF_MAX);
         if (n > 0u) (void)rs_spice_display_send_preferred_video_codecs(&s->disp_ch, pref, n, dl);
     }
     if (!proven_is_ok(err = rs_spice_display_send_init(&s->disp_ch, 0u, RS_DISPLAY_PIXMAP_CACHE_PIXELS, 0u,

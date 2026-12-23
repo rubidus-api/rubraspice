@@ -4,7 +4,7 @@
 
 It needs only what a viewer needs: the SPICE port and its password. It needs no host admin rights, `virsh` or QMP.
 
-**Status:** the Linux build is a separate download on the release page, `rubraspice-cli-<version>-linux-x86_64`, a bare executable not inside an installer or an archive (`chmod +x` it after downloading). `./nob build` also writes `build/linux/rubraspice-cli` from source. The Windows `rubraspice-cli.exe` comes in a later release, also as its own file. The Linux file needs only glibc 2.34 or newer (Debian 12, Ubuntu 22.04 and later).
+**Download:** each release page has the runner as its own file, a bare executable not inside an installer or an archive: `rubraspice-cli-<version>-win-x64.exe` for Windows 10 (1903 or newer) and 11, and `rubraspice-cli-<version>-linux-x86_64` for Linux (`chmod +x` it after downloading; it needs only glibc 2.34 or newer: Debian 12, Ubuntu 22.04 and later). From source, `./nob build -target windows` and `./nob build` write them under `build/`. The commands are the same on both.
 
 ## Running
 
@@ -86,5 +86,6 @@ shot notepad.png
 - **Sound** needs a SPICE sound device in the VM. Without one, `audio-stat` and `audio-wav` fail and say so; everything else works.
 - **Idle sessions** stay open: the runner answers the server and keeps the connection alive while it waits for the next command.
 - **`type`** assumes a US keyboard layout in the guest. On another layout, some characters come out differently.
+- **Windows:** JPEG images and video streams are decoded with what Windows has, so there is nothing to install. File names and script text are UTF-8; send UTF-8 also when PowerShell or another program writes commands to `--stdin`. Who can read the password file is not checked.
 - **Linux decoding:** JPEG images and video streams (MJPEG, H.264, VP8, VP9, HEVC) are decoded with the system's FFmpeg 7 (`libavcodec.so.61`, `libavutil.so.59`, `libswscale.so.8`; on Debian and Ubuntu the `libavcodec61` and `libswscale8` packages). The runner loads them when it connects. Nothing of FFmpeg is linked into it or shipped with it. `connect` reports what it found in `"decoder"` and `"streams"`. Without FFmpeg 7, those areas keep their last picture, and `shot` says so with `"stream":"not decoded"` or `"images_not_decoded":N`. Either way, the runner asks the server for lossless LZ images, so a still screen is exact.
 - **Monitors:** the runner shows and uses the first monitor only.

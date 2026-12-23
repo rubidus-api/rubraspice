@@ -8,6 +8,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 ver=${1:-$(tr -d ' \t\r\n' < "$root/VERSION")}
 exe_name="rubraspice-$ver-win-x64.exe"
 cli_linux_name="rubraspice-cli-$ver-linux-x86_64"
+cli_win_name="rubraspice-cli-$ver-win-x64.exe"
 dist="$root/dist"
 
 cd "$root"
@@ -33,7 +34,7 @@ fi
 }
 
 mkdir -p "$dist"
-rm -f "$dist"/rubraspice-*-win-x64.* "$dist"/rubraspice-cli-*-linux-x86_64 "$dist"/rubraspice-manual-*.pdf "$dist/SHA256SUMS"
+rm -f "$dist"/rubraspice-*-win-x64.* "$dist"/rubraspice-cli-*-linux-x86_64 "$dist"/rubraspice-cli-*-win-x64.exe "$dist"/rubraspice-manual-*.pdf "$dist/SHA256SUMS"
 cp "$root/build/windows/rubraspice.exe" "$dist/$exe_name"
 if command -v x86_64-w64-mingw32-strip >/dev/null 2>&1; then
   x86_64-w64-mingw32-strip --strip-unneeded "$dist/$exe_name"
@@ -47,6 +48,15 @@ cp "$root/build/linux/rubraspice-cli" "$dist/$cli_linux_name"
 strip --strip-unneeded "$dist/$cli_linux_name"
 chmod 0755 "$dist/$cli_linux_name"
 
+[ -f "$root/build/windows/rubraspice-cli.exe" ] || {
+  echo "dist: missing build/windows/rubraspice-cli.exe" >&2
+  exit 1
+}
+cp "$root/build/windows/rubraspice-cli.exe" "$dist/$cli_win_name"
+if command -v x86_64-w64-mingw32-strip >/dev/null 2>&1; then
+  x86_64-w64-mingw32-strip --strip-unneeded "$dist/$cli_win_name"
+fi
+
 for lang in en ko; do
   pdf_src="$root/build/pages/download/rubraspice-manual-$ver-$lang.pdf"
   if [ -s "$pdf_src" ]; then
@@ -56,7 +66,7 @@ done
 
 (
   cd "$dist"
-  files="$exe_name $cli_linux_name"
+  files="$exe_name $cli_win_name $cli_linux_name"
   for lang in en ko; do
     pdf="rubraspice-manual-$ver-$lang.pdf"
     if [ -s "$pdf" ]; then

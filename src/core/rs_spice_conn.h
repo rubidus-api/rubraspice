@@ -89,7 +89,8 @@ typedef struct {
     rs_spice_auth_mode_t       auth_mode;
     bool                       allow_insecure_sasl_plain;
     const rs_sasl_provider_t  *sasl_provider;
-    rs_tunnel_t               *tunnel;                  /* non-null: connect through it; host must be an IPv4 literal */
+    rs_tunnel_t               *tunnel;                  /* non-null: connect through it, to tunnel_ip, or to host when that is an IPv4 literal */
+    uint32_t                   tunnel_ip;               /* what host resolved to inside the tunnel (host order); 0: not a name */
     /* Non-null: makes the connection instead of TCP to host:port (rs_ws_dial). `use_tls` is then TLS inside it. */
     proven_err_t             (*dial)(void *ctx, proven_net_deadline_t until, proven_transport_t *out);
     void                      *dial_ctx;

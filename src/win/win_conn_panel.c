@@ -3,6 +3,7 @@
 
 #include "win_ui_internal.h"
 
+#include "rs_dns.h"
 #include "rs_tunnel.h"
 #include "rs_wg_conf.h"
 #include "rs_wg_seal.h"
@@ -594,8 +595,9 @@ bool rs_conn_on_event(slit_gui_win *w, const slit_gui_event *e, void *user) {
             wchar_t buf[200];
             uint32_t hip = 0u;
             const wchar_t *why = rs_wg_stored_problem(p.wg_conf_sealed, buf, 200u);
-            if (why == nullptr && !proven_is_ok(rs_tunnel_parse_ipv4(proven_u8str_view_from_cstr(p.host), &hip))) {
-                why = L"With WireGuard, Host must be an IPv4 address inside the tunnel";
+            proven_u8str_view_t host = proven_u8str_view_from_cstr(p.host);
+            if (why == nullptr && !proven_is_ok(rs_tunnel_parse_ipv4(host, &hip)) && !rs_dns_name_ok(host)) {
+                why = L"Host must be an IPv4 address or a host name inside the tunnel";
             }
             if (why != nullptr) {
                 (void)slit_gui_set_status(w, why);

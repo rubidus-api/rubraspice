@@ -16,6 +16,7 @@
 #include "rs_cursor.h"
 #include "rs_display.h"
 #include "rs_spice_conn.h"
+#include "rs_dns.h"
 #include "rs_tunnel.h"
 #include "rs_usbredir.h"
 #include "rs_vdagent.h"
@@ -167,6 +168,7 @@ struct rs_win_session {
     rs_wg_link_t          *wg_link;     /* WireGuard profile: freed in rs_win_session_stop after the channels */
     rs_tunnel_t           *tunnel;
     uint32_t               wg_addr;     /* tunnel address, host order */
+    uint32_t               host_ip;     /* the profile's host inside the tunnel, host order */
     rs_spice_channel_t     main_ch;
     rs_spice_channel_t     disp_ch;
     rs_win_extra_disp_t    extra_disp[RS_WIN_MAX_MONITORS - 1u];

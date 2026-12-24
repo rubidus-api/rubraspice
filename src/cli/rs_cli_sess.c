@@ -297,6 +297,12 @@ static proven_err_t rs_cli_main_cb(void *vctx, uint16_t type, proven_mem_view_t 
 
 static proven_err_t rs_cli_disp_cb(void *vctx, uint16_t type, proven_mem_view_t body) {
     rs_cli_sess_t *s = (rs_cli_sess_t *)vctx;
+    if (s->video_pref_due != 0u && rs_video_may_send_preference(type)) {
+        uint8_t pref[RS_VIDEO_PREF_MAX];
+        size_t n = rs_video_preference(s->video_pref_due, 0u, pref, RS_VIDEO_PREF_MAX);
+        s->video_pref_due = 0u;
+        if (n > 0u) (void)rs_spice_display_send_preferred_video_codecs(&s->disp_ch, pref, n, proven_net_deadline_in(2000u));
+    }
     proven_err_t err = rs_display_handle_msg(&s->disp, type, body);
     if (err == PROVEN_ERR_UNSUPPORTED) {   /* a JPEG image without a decoder: that area stays stale */
         ++s->images_skipped;
@@ -514,10 +520,8 @@ int rs_cli_connect(rs_cli_sess_t *s, proven_allocator_t alloc, const rs_cli_conn
         /* LZ: lossless, so a shot shows the guest's exact pixels */
         (void)rs_spice_display_send_preferred_compression(&s->disp_ch, RS_SPICE_IMAGE_COMPRESSION_LZ, dl);
     }
-    if (o->video_mask != 0u && (s->disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_VIDEO_CODEC_TYPE)) != 0u) {
-        uint8_t pref[RS_VIDEO_PREF_MAX];
-        size_t n = rs_video_preference(o->video_mask, 0u, pref, RS_VIDEO_PREF_MAX);
-        if (n > 0u) (void)rs_spice_display_send_preferred_video_codecs(&s->disp_ch, pref, n, dl);
+    if ((s->disp_ch.channel_caps & (1u << RS_SPICE_DISPLAY_CAP_PREF_VIDEO_CODEC_TYPE)) != 0u) {
+        s->video_pref_due = o->video_mask;   /* sent by rs_cli_disp_cb */
     }
     if (!proven_is_ok(err = rs_spice_display_send_init(&s->disp_ch, 0u, RS_DISPLAY_PIXMAP_CACHE_PIXELS, 0u,
                                                        RS_DISPLAY_GLZ_WINDOW_PIXELS, dl))) {

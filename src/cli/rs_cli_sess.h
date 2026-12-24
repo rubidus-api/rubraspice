@@ -84,6 +84,7 @@ typedef struct {
     void              *sound_ctx;
 
     uint64_t images_skipped;     /* images the Linux runner cannot decode yet (JPEG) */
+    uint32_t            video_pref_due;  /* codec mask to ask for once the display channel is set up, 0 = nothing to send */
     char     err[256];           /* why the session went down (no secret in it) */
 } rs_cli_sess_t;
 

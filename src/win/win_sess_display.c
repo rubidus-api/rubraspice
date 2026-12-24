@@ -184,6 +184,8 @@ typedef struct {
     uint32_t logged;
     uint32_t sent_dropped;     /* dropped mask the last preference was built from */
     bool     pref_sent;
+    bool     asked;            /* the first preference went out (rs_video_may_send_preference) */
+    uint64_t asked_ms;
 } rs_video_track_t;
 
 /* Ask this channel's server for the codecs in preference order. Servers
@@ -225,7 +227,13 @@ static void rs_video_send_pref(
  * and drops a codec that keeps failing to decode. */
 static void rs_video_track(
     rs_win_session_t *s, rs_spice_channel_t *ch, CRITICAL_SECTION *lock,
-    rs_display_state_t *disp, rs_video_track_t *vt, uint8_t chan_id) {
+    rs_display_state_t *disp, rs_video_track_t *vt, uint8_t chan_id, uint16_t msg_type) {
+    if (!vt->asked) {
+        if (!rs_video_may_send_preference(msg_type)) return;
+        vt->asked = true;
+        vt->asked_ms = GetTickCount64();
+        rs_video_send_pref(s, ch, vt, chan_id == 0u);
+    }
     EnterCriticalSection(lock);
     uint64_t created = disp->stats.streams_created;
     uint8_t codec = disp->stats.last_stream_codec;
@@ -259,6 +267,8 @@ static void rs_video_track(
         }
         uint8_t first = (uint8_t)InterlockedCompareExchange(&s->video_pref_first, 0, 0);
         rs_video_verdict_t v = rs_video_judge_stream(codec, first);
+        /* a stream that was already on when we connected: chosen before the server read the preference */
+        if (v != RS_VIDEO_VERDICT_SERVER_GST && GetTickCount64() - vt->asked_ms < 1000u) v = RS_VIDEO_VERDICT_NONE;
         if (v != RS_VIDEO_VERDICT_NONE &&
             InterlockedCompareExchange(&s->video_verdict, (LONG)v, RS_VIDEO_VERDICT_NONE) == RS_VIDEO_VERDICT_NONE) {
             if (v == RS_VIDEO_VERDICT_SERVER_GST) {
@@ -325,7 +335,6 @@ DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
         (void)rs_spice_display_send_preferred_compression(&s->disp_ch, (uint8_t)pref_comp, dl);
     }
     rs_video_track_t vtrack = { 0 };
-    rs_video_send_pref(s, &s->disp_ch, &vtrack, true);
     proven_err_t init_werr = rs_spice_display_send_init(
         &s->disp_ch, 1u, RS_DISPLAY_PIXMAP_CACHE_PIXELS, 1u, RS_DISPLAY_GLZ_WINDOW_PIXELS, dl);
 
@@ -356,7 +365,7 @@ DWORD WINAPI rs_disp_thread_fn(LPVOID param) {
             proven_net_deadline_in(3000u), rs_disp_sub_cb, &dctx);
         if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
         if (proven_is_ok(err)) rs_disp_send_reports(&s->disp_ch, &s->disp, &s->display_lock);
-        if (proven_is_ok(err)) rs_video_track(s, &s->disp_ch, &s->display_lock, &s->disp, &vtrack, 0u);
+        if (proven_is_ok(err)) rs_video_track(s, &s->disp_ch, &s->display_lock, &s->disp, &vtrack, 0u, hdr.type);
         if (!proven_is_ok(err)) {
             disp_err = err;
             if (dctx.err_msg_type == 0u) {
@@ -523,7 +532,6 @@ DWORD WINAPI rs_extra_disp_thread_fn(LPVOID param) {
         (void)rs_spice_display_send_preferred_compression(&ed->ch, (uint8_t)pref_comp, dl);
     }
     rs_video_track_t vtrack = { 0 };
-    rs_video_send_pref(s, &ed->ch, &vtrack, false);
     /* H-30: Unique pixmap_cache_id and glz_dict_id per Display channel */
     uint8_t cache_id = (uint8_t)(2u + ed->slot_index);
     proven_err_t init_werr = rs_spice_display_send_init(
@@ -547,7 +555,7 @@ DWORD WINAPI rs_extra_disp_thread_fn(LPVOID param) {
             proven_net_deadline_in(3000u), rs_extra_disp_sub_cb, &ectx);
         if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
         if (proven_is_ok(err)) rs_disp_send_reports(&ed->ch, &ed->disp, &ed->lock);
-        if (proven_is_ok(err)) rs_video_track(s, &ed->ch, &ed->lock, &ed->disp, &vtrack, ed->channel_id);
+        if (proven_is_ok(err)) rs_video_track(s, &ed->ch, &ed->lock, &ed->disp, &vtrack, ed->channel_id, hdr.type);
         if (!proven_is_ok(err)) {
             disp_err = err;
             break;

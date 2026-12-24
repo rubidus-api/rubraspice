@@ -37,6 +37,12 @@ typedef enum {
     uint8_t *out,
     size_t cap);
 
+/* When PREFERRED_VIDEO_CODEC_TYPE may go out: not before the first message of the Display channel's own
+ * (`msg_type` above the common ones) has come. spice-server (0.15.1, 0.16.0) handles what follows INIT
+ * while it still sets the client up; with a video playing, the preference then stops a stream this client
+ * has no part in yet, and the server crashes on a null pointer, the whole VM with it. */
+[[nodiscard]] bool rs_video_may_send_preference(uint16_t msg_type);
+
 /* What a new stream's codec says about the server, given the codec the
  * client put first. */
 [[nodiscard]] rs_video_verdict_t rs_video_judge_stream(uint8_t stream_codec, uint8_t preferred_first);

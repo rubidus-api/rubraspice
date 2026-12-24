@@ -112,3 +112,5 @@ const char *rs_video_server_caps_text(uint32_t channel_caps, char *out, size_t c
                    (channel_caps & (1u << RS_SPICE_DISPLAY_CAP_STREAM_REPORT)) != 0u ? "yes" : "no");
     return out;
 }
+
+bool rs_video_may_send_preference(uint16_t msg_type) { return msg_type >= RS_SPICE_MSG_DISPLAY_MODE; }

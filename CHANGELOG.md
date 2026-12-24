@@ -6,6 +6,12 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-24
+
+### Fixed
+
+- Connecting while a video was playing in the guest could crash the SPICE server, and the VM with it. The video codec preference is now sent only after the server has set the display up (Windows and `rubraspice-cli`).
+
 ## [0.2.17] - 2026-12-23
 
 ### Added

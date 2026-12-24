@@ -3,6 +3,7 @@
  * a mock SPICE server whose guest agent grants one token at a time; URL rules; the WAV timeline. */
 #include "test_ws.h"
 
+#include "rs_video.h"
 #include "rs_wav.h"
 #include "rs_wire.h"
 #include "rs_ws.h"
@@ -87,6 +88,8 @@ typedef struct {
     char                  file_name[64];
     int                   over_tokens;
     int                   bad_offer;
+    int                   pref_early;   /* codec preference before the first display message */
+    int                   pref_seen;
 } wt_srv_t;
 
 typedef struct {
@@ -220,7 +223,8 @@ static void *wt_conn_thread(void *arg) {
     if (!proven_is_ok(rs_read_exact(ws, lh, 16u, wt_dl())) || rs_get_u32_le(lh + 12) > sizeof(lm) ||
         !proven_is_ok(rs_read_exact(ws, lm, rs_get_u32_le(lh + 12), wt_dl()))) goto close;
     uint8_t type = lm[4];
-    size_t rn = build_link_reply(rep, sizeof(rep), 0u, 0x0bu, 0u);
+    size_t rn = build_link_reply(rep, sizeof(rep), 0u, 0x0bu,
+                                 type == RS_SPICE_CH_DISPLAY ? 1u << RS_SPICE_DISPLAY_CAP_PREF_VIDEO_CODEC_TYPE : 0u);
     if (!proven_is_ok(rs_write_all(ws, rep, rn, wt_dl())) || !proven_is_ok(rs_read_exact(ws, mech, 4u, wt_dl())) ||
         !proven_is_ok(rs_read_exact(ws, cipher, 128u, wt_dl())) || !proven_is_ok(rs_write_all(ws, res, 4u, wt_dl()))) goto close;
 
@@ -242,10 +246,25 @@ static void *wt_conn_thread(void *arg) {
         wt_send(&a, RS_SPICE_MSG_PLAYBACK_START, st, sizeof(st));
         wt_send(&a, RS_SPICE_MSG_PLAYBACK_DATA, pcm, sizeof(pcm));
     }
+    bool init = false, ready = false;
     for (;;) {
         rs_spice_msg_hdr_t h;
         proven_mem_t body = { 0 };
-        if (!proven_is_ok(rs_spice_channel_read_msg(&a.ch, al, proven_net_deadline_in(20000u), &h, &body))) break;
+        if (type == RS_SPICE_CH_DISPLAY && init && !ready) {
+            /* spice-server reads on while it sets the client up: a preference that comes now crashes it */
+            proven_err_t e = rs_spice_channel_poll_msg(&a.ch, al, 200u, 5000u, &h, &body);
+            if (e == PROVEN_ERR_AGAIN) {
+                ready = true;
+                wt_send(&a, RS_SPICE_MSG_DISPLAY_MARK, nullptr, 0u);
+                continue;
+            }
+            if (!proven_is_ok(e)) break;
+        } else if (!proven_is_ok(rs_spice_channel_read_msg(&a.ch, al, proven_net_deadline_in(20000u), &h, &body))) break;
+        if (type == RS_SPICE_CH_DISPLAY && h.type == RS_SPICE_MSGC_DISPLAY_INIT) init = true;
+        if (type == RS_SPICE_CH_DISPLAY && h.type == RS_SPICE_MSGC_DISPLAY_PREFERRED_VIDEO_CODEC_TYPE) {
+            ++s->pref_seen;
+            if (!ready) ++s->pref_early;
+        }
         if (type == RS_SPICE_CH_MAIN && h.type == RS_SPICE_MSGC_MAIN_AGENT_DATA) {
             if (--a.tokens < 0) s->over_tokens = 1;
             (void)rs_vdagent_rx_feed(&a.rx, proven_mem_view_from_owned(body), wt_agent_msg, &a);
@@ -319,7 +338,8 @@ static int wt_session(proven_tls_config_t *tls, proven_mem_view_t ca) {
     char url[80];
     WT_ASSERT(srv.file != nullptr && src != nullptr && wt_start(&srv, &port));
     snprintf(url, sizeof(url), "%s:%u/websockify", tls != nullptr ? "wss://localhost" : "ws://127.0.0.1", (unsigned)port);
-    rs_cli_conn_opts_t o = { .ws_url = proven_u8str_view_from_cstr(url), .password = PROVEN_LIT("pw"), .ca_pem = ca, .timeout_ms = 5000u };
+    rs_cli_conn_opts_t o = { .ws_url = proven_u8str_view_from_cstr(url), .password = PROVEN_LIT("pw"), .ca_pem = ca, .timeout_ms = 5000u,
+                             .video_mask = RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_MJPEG) };
     int rc = rs_cli_connect(&s, proven_heap_allocator(), &o);
     if (rc != 0) fprintf(stderr, "connect: %s\n", s.err);
     WT_ASSERT(rc == 0);
@@ -353,6 +373,7 @@ static int wt_session(proven_tls_config_t *tls, proven_mem_view_t ca) {
     WT_ASSERT(rs_cli_clip_set(&s, PROVEN_LIT("left in the queue")));
     rs_cli_close(&s);
     wt_stop(&srv);
+    WT_ASSERT(srv.pref_early == 0 && srv.pref_seen == 1);
     WT_ASSERT(srv.nconn == WT_CHANNELS && !srv.bad_offer && !srv.over_tokens);
     WT_ASSERT(strncmp(srv.pasted, "한글\r\nabc", sizeof(srv.pasted)) == 0 || strcmp(srv.pasted, "left in the queue") == 0);
     WT_ASSERT(srv.file_have == WT_FILE && memcmp(srv.file, src, WT_FILE) == 0);

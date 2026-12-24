@@ -23,6 +23,7 @@
 #include "test_tunnel.h"
 #include "test_utcp.h"
 #include "test_ws.h"
+#include "test_rec.h"
 #include "test_wg.h"
 #include "test_wg_live.h"
 #include "test_wg_conf.h"
@@ -331,6 +332,7 @@ int main(int argc, char **argv) {
     if (test_script_run_all() != 0) return 1;
     if (test_ffmpeg_run_all() != 0) return 1;
     if (test_ws_run_all() != 0) return 1;
+    if (test_rec_run_all() != 0) return 1;
     printf("rubraspice test_core: all test groups passed\n");
     return 0;
 }

@@ -187,6 +187,13 @@ static int test_script_vm_commands(void) {
     SCR_ASSERT(scr_ok("status", RS_CMD_STATUS) && scr_ok("audio-stat", RS_CMD_AUDIO_STAT) && scr_bad("status now"));
     SCR_ASSERT(scr_ok("audio-wav o.wav 3s", RS_CMD_AUDIO_WAV) && g_cmd.ms == 3000u && strcmp(g_cmd.text, "o.wav") == 0);
     SCR_ASSERT(scr_bad("audio-wav o.wav") && scr_bad("audio-wav o.wav 0") && scr_bad("audio-wav o.wav 2h"));
+    SCR_ASSERT(scr_ok("record-start o.mp4", RS_CMD_RECORD_START) && g_cmd.fps == 15u && !g_cmd.has_rect && strcmp(g_cmd.text, "o.mp4") == 0);
+    SCR_ASSERT(scr_ok("record-start \"a b.mp4\" 1 2 30 40 fps=30", RS_CMD_RECORD_START) && g_cmd.fps == 30u && g_cmd.has_rect &&
+               g_cmd.x == 1 && g_cmd.y == 2 && g_cmd.w == 30 && g_cmd.h == 40);
+    SCR_ASSERT(scr_bad("record-start") && scr_bad("record-start fps=5 x y") && scr_bad("record-start o.mp4 fps=0") &&
+               scr_bad("record-start o.mp4 fps=31") && scr_bad("record-start o.mp4 1 2 0 4") && scr_bad("record-start o.mp4 1 2 3"));
+    SCR_ASSERT(scr_ok("record-stop", RS_CMD_RECORD_STOP) && g_cmd.timeout_ms == 60000u);
+    SCR_ASSERT(scr_ok("record-stop timeout=5s", RS_CMD_RECORD_STOP) && g_cmd.timeout_ms == 5000u && scr_bad("record-stop x"));
     return 0;
 }
 

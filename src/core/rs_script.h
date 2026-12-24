@@ -14,6 +14,7 @@ enum {
     RS_SCRIPT_KEYS_MAX = 8u,      /* keys in one chord: ctrl+alt+shift+del */
     RS_SCRIPT_ERR_CAP  = 160u,
     RS_SCRIPT_TIMEOUT_DEFAULT_MS = 10000u,
+    RS_SCRIPT_RECORD_STOP_MS = 60000u,   /* record-stop: what is still queued has to be encoded */
     RS_SCRIPT_MS_MAX = 3600u * 1000u,   /* no wait longer than an hour */
 };
 
@@ -43,6 +44,8 @@ typedef enum {
     RS_CMD_STATUS,
     RS_CMD_AUDIO_STAT,
     RS_CMD_AUDIO_WAV,      /* audio-wav <file.wav> <duration> */
+    RS_CMD_RECORD_START,   /* record-start <file.mp4> [X Y W H] [fps=N] */
+    RS_CMD_RECORD_STOP,    /* record-stop [timeout] */
     RS_CMD_PRINT,          /* print "<text>": a mark in the output */
     RS_CMD_COUNT_
 } rs_cmd_kind_t;
@@ -68,6 +71,7 @@ typedef struct {
     bool               has_pos;                    /* wheel: X Y given (move there first) */
     uint32_t           ms;                         /* sleep, wait-still */
     uint32_t           timeout_ms;
+    uint32_t           fps;                        /* record-start */
     uint32_t           rgb;                        /* wait-pixel: 0xRRGGBB */
     uint32_t           tolerance;                  /* wait-pixel: per channel, 0..255 */
 } rs_script_cmd_t;

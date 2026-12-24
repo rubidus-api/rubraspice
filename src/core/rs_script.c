@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "rs_script.h"
+
+#include "rs_rec.h"
 #include "rs_ws.h"
 
 #include <stdio.h>
@@ -333,6 +335,7 @@ static const rs_cmd_name_t k_rs_cmds[] = {
     { "wait-pixel", RS_CMD_WAIT_PIXEL }, { "resolution", RS_CMD_RESOLUTION }, { "print", RS_CMD_PRINT },
     { "clip-set", RS_CMD_CLIP_SET }, { "clip-get", RS_CMD_CLIP_GET }, { "upload", RS_CMD_UPLOAD },
     { "status", RS_CMD_STATUS }, { "audio-stat", RS_CMD_AUDIO_STAT }, { "audio-wav", RS_CMD_AUDIO_WAV },
+    { "record-start", RS_CMD_RECORD_START }, { "record-stop", RS_CMD_RECORD_STOP },
 };
 
 const char *rs_script_cmd_name(rs_cmd_kind_t kind) {
@@ -400,6 +403,26 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
             *why = "audio-wav <file.wav> <duration>";
             return false;
         }
+        return true;
+    case RS_CMD_RECORD_START: {
+        proven_u8str_view_t v = { 0 };
+        int64_t fps = RS_REC_FPS_DEFAULT;
+        if (na > 1u && rs_tok_named(&a[na - 1u], "fps", &v)) {
+            if (!rs_parse_int(v, 1, RS_REC_FPS_MAX, &fps)) { *why = "fps must be 1 to 30"; return false; }
+            --na;
+        }
+        c->fps = (uint32_t)fps;
+        if ((na != 1u && na != 5u) || !rs_tok_text(&a[0], c->text, sizeof(c->text)) || c->text[0] == '\0') {
+            *why = "record-start <file.mp4> [X Y W H] [fps=N]";
+            return false;
+        }
+        if (na == 5u && !rs_rect(a + 1, c)) { *why = "a bad region: X Y W H, W and H above 0"; return false; }
+        return true;
+    }
+    case RS_CMD_RECORD_STOP:
+        c->timeout_ms = RS_SCRIPT_RECORD_STOP_MS;
+        if (!rs_named_tail(a, &na, c, false, false, why)) return false;
+        if (na != 0u) { *why = "record-stop [timeout=<duration>]"; return false; }
         return true;
     case RS_CMD_WAIT_DISPLAY:
         if (!rs_named_tail(a, &na, c, false, false, why)) return false;

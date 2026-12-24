@@ -54,6 +54,8 @@ Write one command per line. A `#` starts a comment, and quoted text takes `\"` a
 | `move X Y`, `click [left\|right\|middle] X Y`, `double-click …`, `drag [button] X1 Y1 X2 Y2` | Mouse actions at guest pixels. These need the guest agent. |
 | `wheel N [X Y]` | Turns the mouse wheel N steps. A negative N scrolls up. |
 | `shot <file.png> [X Y W H]` | Saves the screen, or the given region, as a PNG file. |
+| `record-start <file.mp4> [X Y W H] [fps=N]` | Starts recording the screen, or the given region, with the guest's sound. `fps` is 1 to 30, 15 by default. Reports `codec` and whether there is `sound`. Other commands go on working meanwhile. |
+| `record-stop [timeout=60s]` | Ends the recording and waits until the file is complete. Reports `frames`, `duration_ms`, and `late`: pictures repeated because the encoder or the runner was behind. `disconnect` and the end of the script also end a recording. |
 | `wait-change [X Y W H] [timeout=10s]` | Waits until the region differs from what it was when the command started. |
 | `wait-still [X Y W H] <duration> [timeout=10s]` | Waits until the region has stayed the same for the given duration. |
 | `wait-pixel X Y #rrggbb [tol=N] [timeout=10s]` | Waits until a pixel has the colour, within `N` on each channel. |
@@ -84,6 +86,9 @@ shot notepad.png
 - **Mouse positions** need the guest agent (spice-vdagent): with it, SPICE uses client mouse mode and positions are exact. Without it, the runner reports an error rather than guessing.
 - **Clipboard and files** need the guest agent and a signed-in guest desktop. The guest fetches the text at the moment of the paste, so keep the session open for a moment after `key ctrl+v`, for example with `wait-still`.
 - **Sound** needs a SPICE sound device in the VM. Without one, `audio-stat` and `audio-wav` fail and say so; everything else works.
+- **Recording** makes an MP4 file with H.264 video and AAC sound. On Linux it needs the `ffmpeg` program (Debian, Ubuntu: `apt install ffmpeg`). If that program has no H.264 encoder, the video is MPEG-4 Part 2, which some players refuse. Windows needs nothing more, except the Media Feature Pack on N editions.
+- **A recording's size** is fixed when it starts: odd widths and heights lose one pixel, and when the guest changes its resolution, the recording ends there and `record-stop` reports it as an error. The file up to that point is good. A runner that is killed while recording leaves a file that does not play.
+- **A VM without a sound device** is recorded without sound. The guest's volume setting is not applied.
 - **Idle sessions** stay open: the runner answers the server and keeps the connection alive while it waits for the next command.
 - **`type`** assumes a US keyboard layout in the guest. On another layout, some characters come out differently.
 - **Windows:** JPEG images and video streams are decoded with what Windows has, so there is nothing to install. File names and script text are UTF-8; send UTF-8 also when PowerShell or another program writes commands to `--stdin`. Who can read the password file is not checked.

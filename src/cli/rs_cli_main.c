@@ -5,11 +5,13 @@
  * No password on the command line or in a script; no listener of any kind. */
 
 #include "rs_cli_os.h"
+#include "rs_cli_rec.h"
 #include "rs_cli_sess.h"
 
 #include "rs_core.h"
 #include "rs_png.h"
 #include "rs_profiles.h"
+#include "rs_rec.h"
 #include "rs_script.h"
 #include "rs_settings.h"
 #include "rs_vdagent.h"
@@ -59,6 +61,12 @@ typedef struct {
     char               dec_why[160];
     char               fd_pw[RS_CLI_PW_CAP];   /* --password-fd can be read only once; wiped at the end */
     bool               fd_pw_read;
+    rs_cli_rec_t      *rec;             /* a recording that runs beside the script */
+    uint64_t           rec_t0;
+    uint32_t           rec_rect[2];     /* x, y; the size is the recording's */
+    uint32_t           rec_scr[2];      /* the screen it began on */
+    char               rec_file[RS_SCRIPT_TEXT_CAP];
+    char               rec_ended[96];   /* why it ended before record-stop */
 } rs_cli_t;
 
 /* ---- time ---- */
@@ -290,6 +298,10 @@ static bool rs_cli_screen_drawn(const rs_cli_t *c) {
 
 static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
     if (c->connected && c->sess.up) { snprintf(why, cap, "already connected: disconnect first"); return false; }
+    if (c->rec != nullptr) {
+        snprintf(why, cap, "the recording of the last session is still open: record-stop first");
+        return false;
+    }
     if (c->connected) {   /* what is left of a session that went down */
         rs_cli_close(&c->sess);
         c->connected = false;
@@ -707,9 +719,9 @@ typedef struct {
     uint64_t      heard;            /* frames that came from the guest */
     uint32_t      peak;
     bool          changed, failed;
-} rs_cli_rec_t;
+} rs_cli_wav_t;
 
-static void rs_cli_rec_silence(rs_cli_rec_t *r, uint64_t frames) {
+static void rs_cli_wav_silence(rs_cli_wav_t *r, uint64_t frames) {
     static const uint8_t zero[4096];
     uint64_t left = frames * r->channels * 2u;
     while (left > 0u && !r->failed) {
@@ -719,22 +731,22 @@ static void rs_cli_rec_silence(rs_cli_rec_t *r, uint64_t frames) {
     }
 }
 
-static void rs_cli_rec_format(rs_cli_rec_t *r, uint32_t rate, uint32_t channels) {
+static void rs_cli_wav_format(rs_cli_wav_t *r, uint32_t rate, uint32_t channels) {
     r->rate = rate;
     r->channels = channels;
     r->line.total = (uint64_t)r->ms * rate / 1000u;
 }
 
-static void rs_cli_rec_sound(void *ctx, proven_mem_view_t pcm) {
-    rs_cli_rec_t *r = ctx;
+static void rs_cli_wav_sound(void *ctx, proven_mem_view_t pcm) {
+    rs_cli_wav_t *r = ctx;
     const rs_audio_playback_state_t *pb = &r->s->pb;
-    if (r->rate == 0u) rs_cli_rec_format(r, pb->frequency, pb->channels);
+    if (r->rate == 0u) rs_cli_wav_format(r, pb->frequency, pb->channels);
     if (pb->frequency != r->rate || pb->channels != r->channels) r->changed = true;
     if (r->changed || r->failed) return;
     size_t align = (size_t)r->channels * 2u;
     uint64_t silence = 0u, take = 0u;
     rs_wav_place(&r->line, (rs_cli_now_ms() - r->t0) * r->rate / 1000u, pcm.size / align, &silence, &take);
-    rs_cli_rec_silence(r, silence);
+    rs_cli_wav_silence(r, silence);
     size_t n = (size_t)take * align;
     uint32_t p = rs_wav_peak(pcm.ptr, n);
     if (p > r->peak) r->peak = p;
@@ -746,7 +758,7 @@ static bool rs_cli_do_audio_wav(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json
     if (!rs_cli_need_sound(c, why, cap)) return false;
     rs_cli_sess_t *s = &c->sess;
     uint8_t hdr[RS_WAV_HEADER_SIZE] = { 0 };
-    rs_cli_rec_t r = { .s = s, .ms = cmd->ms, .f = fopen(cmd->text, "wb") };
+    rs_cli_wav_t r = { .s = s, .ms = cmd->ms, .f = fopen(cmd->text, "wb") };
     if (r.f == nullptr || fwrite(hdr, 1u, sizeof(hdr), r.f) != sizeof(hdr)) {
         snprintf(why, cap, "cannot write %s: %s", cmd->text, strerror(errno));
         if (r.f != nullptr) fclose(r.f);
@@ -755,7 +767,7 @@ static bool rs_cli_do_audio_wav(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json
     /* What already came belongs to the time before; then the clock starts. */
     bool up = rs_cli_pump(s, 0u);
     r.t0 = rs_cli_now_ms();
-    s->sound_fn = rs_cli_rec_sound;
+    s->sound_fn = rs_cli_wav_sound;
     s->sound_ctx = &r;
     while (up && s->pb_up && !r.changed && !r.failed && rs_cli_now_ms() - r.t0 < cmd->ms) {
         up = rs_cli_pump(s, 5u);
@@ -763,8 +775,8 @@ static bool rs_cli_do_audio_wav(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json
     }
     s->sound_fn = nullptr;
     s->sound_ctx = nullptr;
-    if (r.rate == 0u) rs_cli_rec_format(&r, 48000u, 2u);   /* nothing played: silence */
-    if (up && s->pb_up && !r.changed) rs_cli_rec_silence(&r, r.line.total - r.line.written);
+    if (r.rate == 0u) rs_cli_wav_format(&r, 48000u, 2u);   /* nothing played: silence */
+    if (up && s->pb_up && !r.changed) rs_cli_wav_silence(&r, r.line.total - r.line.written);
     else r.line.total = r.line.written;
     bool wrote = rs_wav_header(r.rate, r.channels, r.line.total, hdr) && !r.failed && fseek(r.f, 0, SEEK_SET) == 0 &&
                  fwrite(hdr, 1u, sizeof(hdr), r.f) == sizeof(hdr);
@@ -782,6 +794,107 @@ static bool rs_cli_do_audio_wav(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json
     return true;
 }
 
+/* ---- recording: runs beside the other commands until record-stop, disconnect or the end ---- */
+
+static void rs_cli_rec_tick(void *ctx) {
+    rs_cli_t *c = ctx;
+    if (c->rec_ended[0] != '\0') return;
+    uint64_t ms = rs_cli_now_ms() - c->rec_t0;
+    const rs_surface_t *scr = rs_cli_screen(&c->sess);
+    if (scr != nullptr && (scr->width != c->rec_scr[0] || scr->height != c->rec_scr[1])) {
+        snprintf(c->rec_ended, sizeof(c->rec_ended), "the guest changed its screen size; the recording ends there");
+        rs_cli_rec_finish(c->rec);
+        return;
+    }
+    if (!c->sess.pb.started) rs_cli_rec_sound_stopped(c->rec);
+    rs_cli_rec_picture(c->rec, ms, scr != nullptr ? scr->pixels : nullptr, scr != nullptr ? (size_t)scr->width * 4u : 0u,
+                       c->rec_rect[0], c->rec_rect[1]);
+}
+
+static void rs_cli_rec_hear(void *ctx, proven_mem_view_t pcm) {
+    rs_cli_t *c = ctx;
+    if (c->rec_ended[0] != '\0') return;
+    rs_cli_rec_sound(c->rec, rs_cli_now_ms() - c->rec_t0, pcm.ptr, pcm.size, c->sess.pb.channels, c->sess.pb.frequency);
+}
+
+static bool rs_cli_do_record_start(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
+    if (c->rec != nullptr) { snprintf(why, cap, "already recording %s: record-stop first", c->rec_file); return false; }
+    uint32_t r[4];
+    if (!rs_cli_region_now(c, cmd, r, nullptr, why, cap)) return false;
+    r[2] &= ~1u;   /* 4:2:0 pictures have even sides */
+    r[3] &= ~1u;
+    FILE *f = fopen(cmd->text, "wb");   /* a bad path is told now, not at the end */
+    if (f == nullptr || fclose(f) != 0) { snprintf(why, cap, "cannot write %s: %s", cmd->text, strerror(errno)); return false; }
+    rs_cli_sess_t *s = &c->sess;
+    uint32_t rate = !s->pb_up ? 0u : s->pb.frequency == 44100u ? 44100u : 48000u;
+    rs_cli_enc_opts_t o = { .path = cmd->text, .w = r[2], .h = r[3], .fps = cmd->fps, .rate = rate, .hide_env = c->args.password_env };
+    snprintf(c->rec_file, sizeof(c->rec_file), "%s", cmd->text);
+    o.path = c->rec_file;   /* outlives the command */
+    c->rec = rs_cli_rec_start(&o, why, cap);
+    if (c->rec == nullptr) { (void)remove(cmd->text); return false; }
+    /* What waited while the encoder started belongs to the time before; then the clock starts. */
+    bool up = true;
+    for (uint64_t end = rs_cli_now_ms() + 100u; up && rs_cli_now_ms() < end;) up = rs_cli_pump(s, 2u);
+    const rs_surface_t *scr = rs_cli_screen(s);
+    c->rec_rect[0] = r[0];
+    c->rec_rect[1] = r[1];
+    c->rec_scr[0] = scr != nullptr ? scr->width : 0u;
+    c->rec_scr[1] = scr != nullptr ? scr->height : 0u;
+    c->rec_ended[0] = '\0';
+    if (!up || scr == nullptr || r[0] + r[2] > scr->width || r[1] + r[3] > scr->height) {
+        char ignore[256];
+        (void)rs_cli_rec_free(c->rec, true, ignore, sizeof(ignore));
+        c->rec = nullptr;
+        (void)remove(cmd->text);
+        if (up) snprintf(why, cap, "the guest screen changed size");
+        else snprintf(why, cap, "the session went down: %s", s->err);
+        return false;
+    }
+    c->rec_t0 = rs_cli_now_ms();
+    s->rec_ctx = c;
+    s->rec_sound_fn = rs_cli_rec_hear;
+    s->rec_tick_fn = rs_cli_rec_tick;
+    rs_cli_rec_tick(c);   /* the first picture is the screen now */
+    rs_cli_rec_info_t in;
+    rs_cli_rec_info(c->rec, &in);
+    rs_json_str(j, "file", cmd->text);
+    rs_json_num(j, "x", r[0]);
+    rs_json_num(j, "y", r[1]);
+    rs_json_num(j, "w", in.w);
+    rs_json_num(j, "h", in.h);
+    rs_json_num(j, "fps", in.fps);
+    rs_json_str(j, "codec", in.codec);
+    rs_json_bool(j, "sound", in.rate != 0u);
+    return true;
+}
+
+/* Ends the recording and waits until the file is whole, keeping the session alive meanwhile. `j` may
+ * be nullptr. False: the file is not good, or it ended early. */
+static bool rs_cli_rec_end(rs_cli_t *c, uint32_t timeout_ms, rs_json_t *j, char *why, size_t cap) {
+    rs_cli_sess_t *s = &c->sess;
+    if (c->rec_ended[0] == '\0' && c->connected && s->up) rs_cli_rec_tick(c);
+    s->rec_tick_fn = nullptr;
+    s->rec_sound_fn = nullptr;
+    rs_cli_rec_finish(c->rec);
+    uint64_t end = rs_cli_now_ms() + timeout_ms;
+    while (!rs_cli_rec_done(c->rec) && rs_cli_now_ms() < end) {
+        if (c->connected && s->up) (void)rs_cli_pump(s, 5u);
+        else proven_time_sleep(5u);
+    }
+    rs_cli_rec_info_t in;
+    rs_cli_rec_info(c->rec, &in);
+    bool ok = rs_cli_rec_free(c->rec, !rs_cli_rec_done(c->rec), why, cap);
+    c->rec = nullptr;
+    if (j != nullptr) {
+        rs_json_str(j, "file", c->rec_file);
+        rs_json_num(j, "frames", ok ? in.frames : 0u);
+        rs_json_num(j, "duration_ms", ok ? in.frames * 1000u / in.fps : 0u);
+        rs_json_num(j, "late", in.late);
+    }
+    if (ok && c->rec_ended[0] != '\0') { snprintf(why, cap, "%s", c->rec_ended); return false; }
+    return ok;
+}
+
 static bool rs_cli_exec(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, char *why, size_t cap) {
     switch (cmd->kind) {
     case RS_CMD_CONNECT:
@@ -791,11 +904,16 @@ static bool rs_cli_exec(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, c
         return true;
     case RS_CMD_STATUS:
         return rs_cli_do_status(c, j);
-    case RS_CMD_DISCONNECT:
+    case RS_CMD_RECORD_STOP:   /* also after the session went down: the file ends there */
+        if (c->rec == nullptr) { snprintf(why, cap, "no recording runs: record-start first"); return false; }
+        return rs_cli_rec_end(c, cmd->timeout_ms, j, why, cap);
+    case RS_CMD_DISCONNECT: {
         if (!c->connected) break;   /* "not connected" below */
+        bool good = c->rec == nullptr || rs_cli_rec_end(c, RS_SCRIPT_RECORD_STOP_MS, j, why, cap);
         rs_cli_close(&c->sess);     /* also one that went down */
         c->connected = false;
-        return true;
+        return good;
+    }
     default:
         break;
     }
@@ -869,6 +987,8 @@ static bool rs_cli_exec(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t *j, c
         return rs_cli_do_audio_stat(c, j, why, cap);
     case RS_CMD_AUDIO_WAV:
         return rs_cli_do_audio_wav(c, cmd, j, why, cap);
+    case RS_CMD_RECORD_START:
+        return rs_cli_do_record_start(c, cmd, j, why, cap);
     case RS_CMD_SHOT:
         return rs_cli_do_shot(c, cmd, j, why, cap);
     case RS_CMD_WAIT_CHANGE:
@@ -993,7 +1113,7 @@ static void rs_cli_usage(FILE *f) {
         "usage: rubraspice-cli [options] <script>\n"
         "       rubraspice-cli [options] --stdin\n"
         "\n"
-        "Runs SPICE commands (connect, key, type, click, shot, wait-...) with no window and prints\n"
+        "Runs SPICE commands (connect, key, type, click, shot, record-start, wait-...) with no window and prints\n"
         "one JSON line per command. The password is never an argument or a script line.\n"
         "\n"
         "  --stdin              read commands one at a time from standard input\n"
@@ -1062,6 +1182,13 @@ int main(int argc, char **argv) {
     rs_cli_os_begin();
     if (c->args.use_stdin) rs_cli_run_stdin(c);
     else rs_cli_run_file(c);
+    if (c->rec != nullptr) {   /* the script ended without record-stop */
+        char why[512] = "";
+        if (!rs_cli_rec_end(c, RS_SCRIPT_RECORD_STOP_MS, nullptr, why, sizeof(why))) {
+            fprintf(stderr, "rubraspice-cli: recording %s: %s\n", c->rec_file, why);
+            if (c->exit_code == RS_CLI_EXIT_OK) c->exit_code = RS_CLI_EXIT_FAILED;
+        }
+    }
     if (c->connected) rs_cli_close(&c->sess);
     rs_cli_dec_close(c->dec);
     rs_cli_os_end();

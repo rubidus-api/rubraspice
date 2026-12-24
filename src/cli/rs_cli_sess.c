@@ -319,7 +319,9 @@ static proven_err_t rs_cli_inp_cb(void *vctx, uint16_t type, proven_mem_view_t b
 static void rs_cli_sound_data(void *vctx, uint32_t time_ms, uint16_t mode, proven_mem_view_t payload) {
     rs_cli_sess_t *s = (rs_cli_sess_t *)vctx;
     (void)time_ms;
-    if (mode == RS_SPICE_AUDIO_DATA_MODE_RAW && s->pb.started && s->sound_fn != nullptr) s->sound_fn(s->sound_ctx, payload);
+    if (mode != RS_SPICE_AUDIO_DATA_MODE_RAW || !s->pb.started) return;
+    if (s->sound_fn != nullptr) s->sound_fn(s->sound_ctx, payload);
+    if (s->rec_sound_fn != nullptr) s->rec_sound_fn(s->rec_ctx, payload);
 }
 
 static proven_err_t rs_cli_sound_cb(void *vctx, uint16_t type, proven_mem_view_t body) {
@@ -374,6 +376,7 @@ bool rs_cli_pump(rs_cli_sess_t *s, uint32_t wait_ms) {
         }
     }
     if (!ok) s->up = false;
+    if (ok && s->rec_tick_fn != nullptr) s->rec_tick_fn(s->rec_ctx);
     return ok;
 }
 

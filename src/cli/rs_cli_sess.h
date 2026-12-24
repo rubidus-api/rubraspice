@@ -82,6 +82,10 @@ typedef struct {
     rs_audio_playback_state_t pb;
     rs_cli_sound_fn    sound_fn;
     void              *sound_ctx;
+    /* a recording: its own ear for the sound, and a look at the screen after every pump */
+    rs_cli_sound_fn    rec_sound_fn;
+    void             (*rec_tick_fn)(void *ctx);
+    void              *rec_ctx;
 
     uint64_t images_skipped;     /* images the Linux runner cannot decode yet (JPEG) */
     uint32_t            video_pref_due;  /* codec mask to ask for once the display channel is set up, 0 = nothing to send */

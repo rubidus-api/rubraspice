@@ -232,10 +232,13 @@ static bool build(const Target *t, const char **test_exe_out) {
                       temp_sprintf("%s/tests", t->out), test_deps, &test_objs)) {
         return false;
     }
-    if (!t->windows) {   /* the runner's session, against a mock server (test_ws.c) */
-        const char *sess_obj = temp_sprintf("%s/tests/rs_cli_sess.c.o", t->out);
-        if (!compile_one(t, "src/cli/rs_cli_sess.c", sess_obj, test_deps)) return false;
-        da_append(&test_objs, sess_obj);
+    if (!t->windows) {   /* the runner's session, against a mock server (test_ws.c), and its recording (test_rec.c) */
+        const char *names[] = { "rs_cli_sess", "rs_cli_rec", "rs_cli_enc_posix" };
+        for (size_t i = 0; i < ARRAY_LEN(names); ++i) {
+            const char *obj = temp_sprintf("%s/tests/%s.c.o", t->out, names[i]);
+            if (!compile_one(t, temp_sprintf("src/cli/%s.c", names[i]), obj, test_deps)) return false;
+            da_append(&test_objs, obj);
+        }
     }
     if (t->windows) {
         da_append(&test_deps, "src/win/win_codec.h");

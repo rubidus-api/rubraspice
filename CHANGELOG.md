@@ -6,6 +6,8 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-25
+
 ### Added
 
 - `rubraspice-cli`: `record-start` and `record-stop` record the guest's screen, or a region of it, with its sound as an MP4 file while other commands run. Linux needs the `ffmpeg` program; Windows needs nothing more.

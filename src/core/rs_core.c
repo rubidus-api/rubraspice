@@ -4,7 +4,7 @@
 #include <limits.h>
 
 proven_u8str_view_t rs_version_string(void) {
-    return PROVEN_LIT("0.2.18");
+    return PROVEN_LIT("0.2.19");
 }
 
 proven_err_t rs_surface_validate(

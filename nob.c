@@ -291,8 +291,8 @@ static bool build(const Target *t, const char **test_exe_out) {
         File_Paths slit_deps = { 0 }, slit_objs = { 0 };
         da_append(&slit_deps, "vendor/slit/src/slit_gui.h");
         headers_of("vendor/slit/src/core", &slit_deps);
-        const char *slit_dirs[] = { "vendor/slit/src/core" };
-        if (!compile_dirs(t, slit_dirs, 1,
+        const char *slit_dirs[] = { "vendor/slit/src/core", "vendor/slit/src/mod" };
+        if (!compile_dirs(t, slit_dirs, 2,
                           temp_sprintf("%s/slit", t->out), slit_deps, &slit_objs)) {
             return false;
         }

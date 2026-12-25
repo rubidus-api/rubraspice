@@ -186,6 +186,12 @@ static inline slit_gui_status slit_gui_range(slit_gui_win *w, int id, int value,
     slit_gui_box b = { .id = id, .behaviour = SLIT_GUI_B_RANGE, .value = value, .min = lo, .max = hi, .step = step };
     return slit_gui_put(w, &b);
 }
+static inline slit_gui_status slit_gui_slider(slit_gui_win *w, int id, const wchar_t *text,
+                                              int value, int lo, int hi, int step, int width_dip) {
+    slit_gui_box b = { .id = id, .text = text, .len = -1, .behaviour = SLIT_GUI_B_RANGE,
+                       .value = value, .min = lo, .max = hi, .step = step, .width = width_dip };
+    return slit_gui_put(w, &b);
+}
 static inline slit_gui_status slit_gui_edit(slit_gui_win *w, int id, wchar_t *buf, int cap, unsigned flags) {
     slit_gui_box b = { .id = id, .behaviour = SLIT_GUI_B_EDIT, .buf = buf, .cap = cap, .flags = flags }; return slit_gui_put(w, &b);
 }
@@ -212,5 +218,51 @@ static inline slit_gui_status slit_gui_keys(slit_gui_win *w, int id, wchar_t *bu
 }
 int slit_gui_feed_char(slit_gui_win *w, wchar_t ch);
 int slit_gui_feed_key(slit_gui_win *w, unsigned vk, unsigned mods);
+
+/* ---- uia module (src/mod/uia.c; linked only when called) ----
+ * Optional UI Automation provider (RFC-0001 D12): answers WM_GETOBJECT(UiaRootObjectId) with
+ * one IRawElementProviderSimple describing the focused box, loading UIAutomationCore.dll and
+ * oleaut32.dll on demand on the first client query. Idempotent on a window. */
+slit_gui_status slit_gui_uia_enable(slit_gui_win *w);
+
+/* ---- hook module (src/mod/hook.c; linked only when called) ----
+ * Optional low-level navigation hook (RFC-0001 D7, WH_KEYBOARD_LL, off by default): while w is
+ * visible, intercepts the selected disjoint navigation key groups so they do not reach the app
+ * behind a non-activating popup, and posts them to w's key router. Ignores injected keys and
+ * keys held with Ctrl/Alt/Win; consumes a key-up iff its key-down was consumed. key_mask 0
+ * disables and unhooks; hiding, closing or detaching w unhooks automatically. */
+enum {
+    SLIT_GUI_HOOK_ARROWS    = 1,   /* Left, Up, Right, Down */
+    SLIT_GUI_HOOK_PAGE      = 2,   /* PgUp, PgDn, Home, End */
+    SLIT_GUI_HOOK_ENTER_ESC = 4,   /* Enter, Esc */
+    SLIT_GUI_HOOK_TAB       = 8,   /* Tab */
+    SLIT_GUI_HOOK_DIGITS    = 16,  /* '0'..'9' and Numpad 0..9 */
+};
+slit_gui_status slit_gui_hook_nav(slit_gui_win *w, unsigned key_mask);
+
+/* ---- native module (src/mod/native.c; linked only when called) ----
+ * Dark mode for a window of ordinary Win32 controls, in SlitGUI's colours. Call it once the
+ * window has its controls; it subclasses hwnd until hwnd is destroyed. Light and high contrast
+ * leave the controls as Windows draws them. Calling again changes the settings and covers
+ * controls made since. A top-level window follows a system change by itself; a child window
+ * does not hear of one. Buttons, check boxes and combo boxes turn dark only in a program whose
+ * manifest asks for common controls version 6 (examples/native.manifest). Popup menus and message boxes stay as Windows draws them. */
+typedef struct slit_gui_native_look {
+    bool dark;                              /* false also in high contrast (the colours are then the system's) */
+    COLORREF back, field, raised;           /* the window, an input field, a pressed or open part */
+    COLORREF text, muted, line;
+} slit_gui_native_look;
+enum { SLIT_GUI_NATIVE_TITLE = 1 };         /* flags: only the title bar; the program paints the rest */
+typedef struct slit_gui_native_desc {
+    slit_gui_theme theme;
+    slit_gui_palette palette;
+    unsigned flags;
+    /* 0, or: runs during attach and after each change, for what a control does not ask its parent
+     * about (Rich Edit) and for the program's own painting. */
+    void (*changed)(HWND hwnd, const slit_gui_native_look *look, void *user);
+    void *user;
+} slit_gui_native_desc;
+slit_gui_status slit_gui_native_attach(HWND hwnd, const slit_gui_native_desc *d);   /* d 0: all defaults */
+slit_gui_status slit_gui_native_look_now(slit_gui_theme theme, slit_gui_palette palette, slit_gui_native_look *out);
 
 #endif

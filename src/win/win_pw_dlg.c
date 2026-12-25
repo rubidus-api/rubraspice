@@ -235,6 +235,7 @@ static bool rs_pw_run(HINSTANCE hinst, HWND owner, rs_pw_modal_t *m, int focus) 
     m->cancel_btn = CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                                     0, 0, 0, 0, dlg, (HMENU)IDCANCEL, hinst, nullptr);
     rs_pw_apply_layout(m, dpi);
+    (void)slit_gui_native_attach(dlg, nullptr);   /* light or dark (R3.22) */
     if (focus >= 0 && focus < m->nf) SetFocus(m->f[focus].edit);
     rs_win_modal_run(dlg, owner, &m->done);
 

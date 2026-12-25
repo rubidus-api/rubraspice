@@ -4,6 +4,7 @@
 #include "win_res_dlg.h"
 #include "win_modal.h"
 #include "win_resources.h"
+#include "slit_gui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -518,6 +519,7 @@ bool rs_win_res_dialog(
         0, 0, 0, 0, dlg, (HMENU)(INT_PTR)IDCANCEL, hinst, nullptr);
 
     rs_res_apply_layout(&ui, dpi);
+    (void)slit_gui_native_attach(dlg, nullptr);   /* light or dark (R3.22) */
     SetFocus(ui.cmb_scale);
     rs_win_modal_run(dlg, owner, &ui.done);
     if (ui.font != nullptr) {

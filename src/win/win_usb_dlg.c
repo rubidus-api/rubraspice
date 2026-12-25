@@ -4,6 +4,7 @@
 #include "win_usb_dlg.h"
 #include "win_modal.h"
 #include "win_resources.h"
+#include "slit_gui.h"
 
 #include <shellapi.h>
 #include <stdio.h>
@@ -307,6 +308,7 @@ void rs_win_usb_dialog(
 
     rs_usb_apply_layout(&ui, dpi);
     rs_usb_refresh_list(&ui);
+    (void)slit_gui_native_attach(dlg, nullptr);   /* light or dark (R3.22) */
     rs_win_modal_run(dlg, owner, &ui.done);
     if (ui.font != nullptr) {
         DeleteObject(ui.font);

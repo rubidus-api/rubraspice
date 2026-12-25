@@ -5,6 +5,7 @@
 #include "rs_video.h"
 #include "win_modal.h"
 #include "win_resources.h"
+#include "slit_gui.h"
 #include "rs_audio.h"
 #include "rs_spice_conn.h"
 #include "rs_vdagent.h"
@@ -505,6 +506,7 @@ void rs_win_info_show(
     SendMessageW(g_info_edit, WM_SETFONT, (WPARAM)(g_info_font != nullptr ? g_info_font : stock_gui), FALSE);
 
     rs_info_layout(g_info_hwnd);
+    (void)slit_gui_native_attach(g_info_hwnd, nullptr);   /* light or dark (R3.22) */
     rs_info_refresh_text();
     SetTimer(g_info_hwnd, RS_INFO_TIMER_ID, 1000u, nullptr);
 }

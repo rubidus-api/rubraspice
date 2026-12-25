@@ -45,13 +45,13 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.19")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.20")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.19")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.20")) == 1);
     proven_u8str_destroy(alloc, &s);
 
     /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */

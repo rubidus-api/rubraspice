@@ -344,6 +344,7 @@ void rs_sub_viewers_sync(rs_viewer_win_t *vw) {
                     sv->last_w = mi.width;
                     sv->last_h = mi.height;
                     rs_win_apply_window_icon(sh, hinst);
+                    (void)slit_gui_native_attach(sh, &(slit_gui_native_desc){ .flags = SLIT_GUI_NATIVE_TITLE });
                     rs_sub_update_title(sv, mi.width, mi.height);
                     ShowWindow(sh, SW_SHOWNOACTIVATE);
                 }

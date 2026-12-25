@@ -45,15 +45,17 @@ typedef struct {
 
 /* The glyph table (D10): equal-width geometric shapes by default, alternate Unicode set with UNICODE_GLYPHS. */
 enum { SLIT__G_ON, SLIT__G_OFF, SLIT__G_RADIO_ON, SLIT__G_RADIO_OFF, SLIT__G_PREV, SLIT__G_NEXT,
-       SLIT__G_FULL, SLIT__G_EMPTY, SLIT__G_UP, SLIT__G_DOWN, SLIT__G_COUNT };
+       SLIT__G_UP, SLIT__G_DOWN, SLIT__G_COUNT };
 const wchar_t *slit__glyph(int unicode, int g);
 
-/* The text a box shows: "\x25A0 Mute", "< 2-set >", "\x25A0...\x25A1 60". Returns its length, or -1
- * if out (cap units, a 0 added) is too small. */
+/* The text a box shows: "\x25A0 Mute", "< 2-set >", or caller text for RANGE/METER. Returns its
+ * length, or -1 if out (cap units, a 0 added) is too small. */
 int slit__box_label(const slit__box *b, int unicode, wchar_t *out, int cap);
-/* Overflow-safe 0..10 gauge cells for a RANGE value within lo..hi (no 64-bit divide). */
-int slit__range_full(int val, int lo, int hi);
-/* Overflow-safe horizontal fill span [l, r) in pixels for a METER box; 0 if empty. */
+/* Overflow-safe horizontal fill span [l, r) in pixels for a bar (indet != 0 allows hi <= 0
+ * indeterminate segment for METER); 0 if empty. */
+int slit__bar_fill_px(int val, int lo, int hi, int width, int indet, int *l_out, int *r_out);
+/* Overflow-safe pixel x -> snapped value in lo..hi for a RANGE slider bar (no 64-bit divide). */
+int slit__bar_value_at(int x, int width, int lo, int hi, int step);
 int slit__meter_fill_px(int val, int lo, int hi, int width, int *l_out, int *r_out);
 
 /* Focus, pressed, hover: the state's look. has_fill 0 means the panel's background shows. */

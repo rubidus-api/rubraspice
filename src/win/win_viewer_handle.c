@@ -28,9 +28,11 @@ static void rs_th_paint(rs_viewer_win_t *vw, HWND hwnd) {
     HDC dc = BeginPaint(hwnd, &ps);
     RECT r;
     GetClientRect(hwnd, &r);
-    HBRUSH face = CreateSolidBrush(vw->tb_floating_vis && vw->tb_by_handle ? RGB(224, 216, 236) : RGB(248, 246, 251));
-    HBRUSH edge = CreateSolidBrush(RGB(147, 127, 176));
-    HBRUSH ink = CreateSolidBrush(RGB(72, 31, 44));
+    slit_gui_native_look look = { 0 };       /* the toolbar's colours */
+    (void)slit_gui_native_look_now(SLIT_GUI_THEME_SYSTEM, SLIT_GUI_PALETTE_INANIS, &look);
+    HBRUSH face = CreateSolidBrush(vw->tb_floating_vis && vw->tb_by_handle ? look.raised : look.back);
+    HBRUSH edge = CreateSolidBrush(look.line);
+    HBRUSH ink = CreateSolidBrush(look.text);
     FillRect(dc, &r, edge);
     int b = rs_th_px(vw, 1);
     RECT in = { r.left + b, r.top + b, r.right - b, r.bottom - b };

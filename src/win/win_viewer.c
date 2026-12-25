@@ -1051,6 +1051,12 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 }
                 vw->last_head = (int)head;
             }
+            if (ph != RS_SESS_CONNECTED) vw->last_head = -1;     /* a new connection starts over */
+            if (!has_frame && ph == RS_SESS_CONNECTED && vw->last_head >= 0) {
+                /* A guest whose display sleeps may destroy its screen and make it again later. */
+                wcscpy(s_msg, L"The guest has no screen now (its display may be asleep).\r\n"
+                              L"Press Shift in this window to wake it.");
+            }
             if (has_frame && head == RS_HEAD_OFF) {
                 wcscpy(s_msg, L"The guest turned its display off (power saving).\r\n"
                               L"Press Shift in this window to wake it.");
@@ -1584,6 +1590,15 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static void rs_viewer_theme_changed(HWND hwnd, const slit_gui_native_look *look, void *user) {
+    (void)hwnd;
+    (void)look;
+    const rs_viewer_win_t *vw = user;
+    /* Windows tells only top-level windows of the change; the toolbar is a child. */
+    if (vw->tb_slit != nullptr) (void)slit_gui_set_theme(vw->tb_slit, SLIT_GUI_THEME_SYSTEM);
+    if (vw->tb_handle != nullptr) InvalidateRect(vw->tb_handle, nullptr, FALSE);
+}
+
 bool rs_win_viewer_open(
     rs_win_app_t *app,
     const rs_profile_t *prof,
@@ -1727,6 +1742,11 @@ bool rs_win_viewer_open(
         };
         (void)slit_gui_attach(vw->tb_hwnd, &tbd, &vw->tb_slit);
         rs_viewer_handle_create(vw);
+        /* light or dark (R3.22): the title bar here, the toolbar by itself, the handle in its paint */
+        const slit_gui_native_desc theme = {
+            .flags = SLIT_GUI_NATIVE_TITLE, .changed = rs_viewer_theme_changed, .user = vw,
+        };
+        (void)slit_gui_native_attach(vw->hwnd, &theme);
 
         vw->tb_tooltip = CreateWindowExW(
             WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,

@@ -6,6 +6,18 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-25
+
+### Added
+
+- Dark mode for the rest of the app: the password, Res., USB, log, info and Guest Setup Help windows, the title bar of the session window and the toolbar handle follow the Windows setting, also while open. Menus and message boxes stay light.
+
+### Changed
+
+- `slit_gui_lib` re-vendored: `v0.0.15` (`f38aa2f`), from `v0.0.14`.
+- When the guest removes its screen during a session (often its display went to sleep), the window says so and how to wake it, instead of only "Connected".
+- Guest Setup Help: why H.264 or VP9 frames may not decode on Windows (the server encodes 4:4:4 color) and the host setting that fixes it.
+
 ## [0.2.19] - 2026-12-25
 
 ### Added

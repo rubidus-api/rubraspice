@@ -4,6 +4,7 @@
 #include "win_guest_help.h"
 #include "win_modal.h"
 #include "win_resources.h"
+#include "slit_gui.h"
 #include "rs_spice_conn.h"
 #include "rs_video.h"
 #include "rs_webdav.h"
@@ -37,6 +38,7 @@ static HWND                         g_gh_guide = nullptr;
 static HWND                         g_gh_topics = nullptr;
 static HMODULE                      g_gh_msftedit = nullptr;
 static bool                         g_gh_guide_rich = false;
+static COLORREF                     g_gh_text = 0;           /* the guide's text colour */
 static HWND                         g_gh_btns[RS_GH_BTN_COUNT] = { nullptr };
 static HWND                         g_gh_close = nullptr;
 static HFONT                        g_gh_ui_font = nullptr;
@@ -247,6 +249,17 @@ static void rs_gh_open_url(HWND hwnd, const wchar_t *url) {
     (void)ShellExecuteW(hwnd, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+/* Rich Edit asks its parent for no colours. */
+static void rs_gh_theme_changed(HWND hwnd, const slit_gui_native_look *look, void *user) {
+    (void)hwnd;
+    (void)user;
+    g_gh_text = look->dark ? look->text : GetSysColor(COLOR_WINDOWTEXT);
+    if (g_gh_guide == nullptr || !g_gh_guide_rich) return;
+    SendMessageW(g_gh_guide, EM_SETBKGNDCOLOR, 0, (LPARAM)(look->dark ? look->field : GetSysColor(COLOR_WINDOW)));
+    CHARFORMAT2W cf = { .cbSize = sizeof(cf), .dwMask = CFM_COLOR, .crTextColor = g_gh_text };
+    SendMessageW(g_gh_guide, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
+}
+
 static void rs_gh_show_topic(int idx) {
     if (g_gh_guide == nullptr || idx < 0 || (size_t)idx >= k_rs_gh_topic_count) return;
     SetWindowTextW(g_gh_guide, k_rs_gh_topics[idx].body);
@@ -261,7 +274,8 @@ static void rs_gh_show_topic(int idx) {
             HDC dc = GetDC(g_gh_guide);
             int ppi = (dc != nullptr) ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
             if (dc != nullptr) ReleaseDC(g_gh_guide, dc);
-            cf.dwMask = CFM_FACE | CFM_SIZE;
+            cf.dwMask = CFM_FACE | CFM_SIZE | CFM_COLOR;
+            cf.crTextColor = g_gh_text;
             int h = lf.lfHeight < 0 ? -lf.lfHeight : lf.lfHeight;
             cf.yHeight = (ppi > 0) ? (LONG)((h * 1440) / ppi) : 200;
             wcsncpy(cf.szFaceName, lf.lfFaceName, LF_FACESIZE - 1);
@@ -465,12 +479,13 @@ void rs_win_guest_help_show(
     if (rich && g_gh_guide != nullptr) {
         SendMessageW(g_gh_guide, EM_AUTOURLDETECT, AURL_ENABLEURL, 0);
         SendMessageW(g_gh_guide, EM_SETEVENTMASK, 0, ENM_LINK);
-        SendMessageW(g_gh_guide, EM_SETBKGNDCOLOR, 0, (LPARAM)GetSysColor(COLOR_WINDOW));
     }
     g_gh_guide_rich = rich;
 
     rs_gh_apply_fonts(rs_win_get_dpi(g_gh_hwnd), false);
     rs_gh_layout(g_gh_hwnd);
+    const slit_gui_native_desc theme = { .changed = rs_gh_theme_changed };   /* light or dark (R3.22) */
+    (void)slit_gui_native_attach(g_gh_hwnd, &theme);
     SendMessageW(g_gh_topics, LB_SETCURSEL, 0, 0);
     rs_gh_show_topic(0);
     rs_gh_refresh_status();

@@ -4,6 +4,7 @@
 #include "win_log.h"
 #include "win_modal.h"
 #include "win_resources.h"
+#include "slit_gui.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -446,6 +447,7 @@ void rs_win_log_show(HINSTANCE hinst, HWND owner) {
         if (g_log_btn_clear != nullptr) SendMessageW(g_log_btn_clear, WM_SETFONT, (WPARAM)ui_font, FALSE);
 
         rs_log_layout_children(g_log_hwnd);
+        (void)slit_gui_native_attach(g_log_hwnd, nullptr);   /* light or dark (R3.22) */
     }
 
     rs_log_sync_edit_text();

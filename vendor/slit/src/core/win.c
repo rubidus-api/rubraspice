@@ -25,6 +25,10 @@ struct slit_gui_win {
     const wchar_t *const *dd_choices;
     int max_boxes, text_cap, text_used;
     wchar_t *text, status[128];
+    const slit__uia_ops *uia_ops;
+    void *uia_ctx;
+    const slit__hook_ops *hook_ops;
+    void *hook_ctx;
 };
 
 static const struct { DWORD style, ex; } kinds[4] = {
@@ -87,9 +91,31 @@ static void g_timer(void *ctx, int id, unsigned ms) {
     if (ms) SetTimer(w->hwnd, (UINT_PTR)id, ms, NULL); else KillTimer(w->hwnd, (UINT_PTR)id);
 }
 
+static void uia_notify(slit__win *w) {
+    if (w->uia_ops && w->uia_ops->notify && slit__life_alive(&w->life)) w->uia_ops->notify(w->uia_ctx);
+}
+static void uia_destroy(slit__win *w, HWND h) {
+    if (!w->uia_ops) return;
+    void (*fn)(void *, void *) = w->uia_ops->destroy;
+    void *ctx = w->uia_ctx;
+    w->uia_ops = NULL; w->uia_ctx = NULL;
+    if (fn) fn(ctx, h);
+}
+static void hook_show(slit__win *w, int vis) {
+    if (w->hook_ops && w->hook_ops->show && slit__life_alive(&w->life)) w->hook_ops->show(w->hook_ctx, vis);
+}
+static void hook_destroy(slit__win *w) {
+    if (!w->hook_ops) return;
+    void (*fn)(void *) = w->hook_ops->destroy;
+    void *ctx = w->hook_ctx;
+    w->hook_ops = NULL; w->hook_ctx = NULL;
+    if (fn) fn(ctx);
+}
 static void back_buffer(slit__win *w, int cw, int ch);
 static void win_release(slit__win *w) {
     if (!w || !slit__life_release(&w->life)) return;
+    hook_destroy(w);
+    uia_destroy(w, w->hwnd);
     back_buffer(w, 0, 0);
     if (w->mdc) SelectObject(w->mdc, GetStockObject(SYSTEM_FONT));
     for (int k = 0; k < SLIT__FONT_COUNT; k++)
@@ -220,7 +246,8 @@ static void g_edit_close(void *ctx) {
 
 /* ---- look, fonts, metrics ---- */
 static void *resolve_proc(void *volatile *slot, const wchar_t *dll, const char *name, int load);
-static void apply_dwm_dark(HWND h, int dark) {
+void slit__dwm_dark(void *hwnd, int dark) {
+    HWND h = hwnd;
     if (!h || (GetWindowLongW(h, GWL_STYLE) & WS_CHILD)) return;
     typedef HRESULT (WINAPI *fn_t)(HWND, DWORD, const void *, DWORD);
     static void *volatile slot;
@@ -229,29 +256,31 @@ static void apply_dwm_dark(HWND h, int dark) {
     BOOL on = dark ? TRUE : FALSE;
     if (fn(h, 20, &on, sizeof on) != 0) fn(h, 19, &on, sizeof on);
 }
-static void read_look(slit__win *w) {
+int slit__system_look(slit__look *out, int theme, int palette) {
     HIGHCONTRASTW hc = { sizeof hc, 0, 0 };
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) {
-        unsigned *c = w->look.c;                 /* D10: the system's colours */
+        unsigned *c = out->c;                    /* D10: the system's colours */
         c[SLIT__C_BG] = c[SLIT__C_BG2] = c[SLIT__C_BG3] = c[SLIT__C_EDIT_BG] = rgbof(GetSysColor(COLOR_WINDOW));
         c[SLIT__C_FG] = c[SLIT__C_MUTED] = c[SLIT__C_LINE] = c[SLIT__C_DANGER] =
             c[SLIT__C_SUCCESS] = c[SLIT__C_WARN] = rgbof(GetSysColor(COLOR_WINDOWTEXT));
         c[SLIT__C_ACCENT] = c[SLIT__C_SELECT] = c[SLIT__C_RING] = rgbof(GetSysColor(COLOR_HIGHLIGHT));
         c[SLIT__C_ON_ACCENT] = rgbof(GetSysColor(COLOR_HIGHLIGHTTEXT));
-        apply_dwm_dark(w->hwnd, 0);
-        return;
+        return 0;
     }
     int light = 1;
-    if (w->theme == SLIT_GUI_THEME_LIGHT) light = 1;
-    else if (w->theme == SLIT_GUI_THEME_DARK) light = 0;
+    if (theme == SLIT_GUI_THEME_LIGHT) light = 1;
+    else if (theme == SLIT_GUI_THEME_DARK) light = 0;
     else {
         DWORD v = 1, sz = sizeof v;              /* a missing value means light */
         RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                      L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &v, &sz);
         light = v != 0;
     }
-    w->look = slit__looks[(unsigned)w->d.palette < SLIT__P_COUNT ? w->d.palette : 0][!light];
-    apply_dwm_dark(w->hwnd, !light);
+    *out = slit__looks[(unsigned)palette < SLIT__P_COUNT ? palette : 0][!light];
+    return !light;
+}
+static void read_look(slit__win *w) {
+    slit__dwm_dark(w->hwnd, slit__system_look(&w->look, w->theme, (int)w->d.palette));
 }
 static void *resolve_proc(void *volatile *slot, const wchar_t *dll, const char *name, int load) {
     void *p = InterlockedCompareExchangePointer(slot, NULL, NULL);
@@ -332,6 +361,27 @@ slit__panel *slit__win_panel(slit__win *w) {
 slit__panel *slit__win_idle_panel(slit__win *w) {
     return check_win(w) == SLIT_GUI_OK && !w->describing ? &w->panel : NULL;
 }
+int slit__win_check(const slit_gui_win *w) { return (int)check_win(w); }
+void *slit__win_hwnd(const slit_gui_win *w) { return slit_gui_hwnd(w); }
+void *slit__win_uia_ctx(const slit_gui_win *w) { return w ? w->uia_ctx : NULL; }
+void slit__win_set_uia(slit_gui_win *w, const slit__uia_ops *ops, void *ctx) {
+    if (!w) return;
+    w->uia_ops = ops; w->uia_ctx = ctx;
+}
+void *slit__win_hook_ctx(const slit_gui_win *w) { return w ? w->hook_ctx : NULL; }
+void slit__win_set_hook(slit_gui_win *w, const slit__hook_ops *ops, void *ctx) {
+    if (!w) return;
+    w->hook_ops = ops; w->hook_ctx = ctx;
+}
+static void after(slit__win *w, int consumed, const slit__event *e);
+void slit__win_route_key(slit__win *w, unsigned vk, unsigned m) {
+    if (check_win(w) != SLIT_GUI_OK || w->describing) return;
+    slit__life_retain(&w->life);
+    slit__event e = { 0 };
+    if (slit__panel_key(&w->panel, &w->port, vk, m, &e)) after(w, 1, &e);
+    else if (vk == VK_ESCAPE && w->owned_hwnd && w->d.kind == SLIT_GUI_POPUP) slit_gui_hide(w);
+    win_release(w);
+}
 static slit_gui_status put(slit__win *w, const slit__box *b) {
     slit_gui_status st = check_win(w);
     if (st != SLIT_GUI_OK) return st;
@@ -404,6 +454,7 @@ static void rebuild(slit__win *w) {
         InvalidateRect(w->hwnd, NULL, FALSE);
         if (!e.kind || !deliver(w, &e) || !slit__life_alive(&w->life)) break;
     }
+    uia_notify(w);
 }
 slit_gui_status slit_gui_invalidate(slit__win *w) {
     slit_gui_status st = check_win(w);
@@ -486,7 +537,7 @@ static unsigned mods(void) {
 static void after(slit__win *w, int consumed, const slit__event *e) {
     if (!slit__life_alive(&w->life)) return;
     if (e->kind && deliver(w, e)) { if (slit__life_alive(&w->life)) rebuild(w); }
-    else if (consumed && slit__life_alive(&w->life) && w->hwnd) InvalidateRect(w->hwnd, NULL, FALSE);
+    else if (consumed && slit__life_alive(&w->life) && w->hwnd) { InvalidateRect(w->hwnd, NULL, FALSE); uia_notify(w); }
 }
 
 void slit__win_after(slit__win *w, const slit__event *e) {   /* modules: deliver, then repaint */
@@ -729,7 +780,7 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
         read_look(w); InvalidateRect(h, NULL, FALSE);
         if (w->edit) InvalidateRect(w->edit, NULL, TRUE);
         break;
-    case WM_SHOWWINDOW: if (wp) read_look(w); break;
+    case WM_SHOWWINDOW: if (wp) read_look(w); hook_show(w, wp != 0); break;
     case WM_MOUSEACTIVATE:
         if (!is_interactive_host(w)) { res = MA_NOACTIVATE; handled = true; }
         break;
@@ -763,6 +814,14 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
             }
         }
         break;
+    case WM_GETOBJECT:
+        if (w->uia_ops && w->uia_ops->getobject) {
+            intptr_t r = 0;
+            if (w->uia_ops->getobject(w->uia_ctx, h, (uintptr_t)wp, (intptr_t)lp, &r)) {
+                res = (LRESULT)r; handled = true;
+            }
+        }
+        break;
     case WM_SETFOCUS:
         if (w->edit && !w->committing) { SetFocus(w->edit); handled = true; }
         else if (!w->focus_seen && !w->describing && !w->committing &&
@@ -770,6 +829,7 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
             InvalidateRect(h, NULL, FALSE); handled = true;
         } else handled = w->owned_hwnd != 0;
         w->focus_seen = 1;
+        if (!w->edit) uia_notify(w);
         break;
     case WM_COMMAND:
         if ((HWND)lp == w->edit && HIWORD(wp) == EN_CHANGE) {
@@ -951,6 +1011,8 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
             slit__win *old = w->dd; w->dd = NULL;
             if (slit__life_alive(&old->life) && old->hwnd) DestroyWindow(old->hwnd);
         }
+        hook_destroy(w);
+        uia_destroy(w, h);
         g_edit_close(w);
         if (w->d.on_close && !w->closing) { w->closing = 1; w->d.on_close(w, w->d.user); }
         if (w->d.flags & SLIT_GUI_QUIT_ON_CLOSE) PostQuitMessage(0);
@@ -960,6 +1022,10 @@ bool slit_gui_handle_msg(slit__win *w, HWND h, UINT m, WPARAM wp, LPARAM lp, LRE
         if (w->owned_hwnd) SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         w->hwnd = NULL;
         slit__life_detach(&w->life);             /* drop attached ref; win_release drops this message's ref */
+        break;
+    default:
+        if (w->hook_ops && w->hook_ops->msg && w->hook_ops->msg(w->hook_ctx, m, (uintptr_t)wp, (intptr_t)lp))
+            handled = true;
         break;
     }
     if (handled && out) *out = res;
@@ -1061,6 +1127,7 @@ slit_gui_status slit_gui_show_at(slit__win *w, RECT anchor) {
     UINT swp = zf | SWP_SHOWWINDOW | (activate ? 0u : SWP_NOACTIVATE);
     SetWindowPos(w->hwnd, z, pos.l, pos.t, pos.r - pos.l, pos.b - pos.t, swp);
     if (slit__life_alive(&w->life) && w->hwnd) {
+        hook_show(w, 1);
         sync_surface(w, 0);
         if (activate) {
             if (!is_child) SetForegroundWindow(w->hwnd);
@@ -1081,8 +1148,10 @@ slit_gui_status slit_gui_show(slit__win *w) {
     if (dpi != w->dpi) { w->dpi = dpi; make_fonts(w); }
     read_look(w);
     sync_surface(w, 1);
-    if (slit__life_alive(&w->life) && w->hwnd)
+    if (slit__life_alive(&w->life) && w->hwnd) {
         ShowWindow(w->hwnd, is_interactive_host(w) ? SW_SHOW : SW_SHOWNOACTIVATE);
+        hook_show(w, 1);
+    }
     slit_gui_status out_st = slit__life_alive(&w->life) ? SLIT_GUI_OK : SLIT_GUI_E_STATE;
     win_release(w);
     return out_st;
@@ -1099,6 +1168,7 @@ slit_gui_status slit_gui_hide(slit__win *w) {
         if (cur == w->hwnd || foc == w->hwnd) SetForegroundWindow(w->d.owner);
     }
     ShowWindow(w->hwnd, SW_HIDE);
+    hook_show(w, 0);
     return SLIT_GUI_OK;
 }
 
@@ -1172,6 +1242,8 @@ slit_gui_status slit_gui_detach(slit__win *w) {
     if (st != SLIT_GUI_OK) return st;
     if (w->describing || w->owned_hwnd) return SLIT_GUI_E_STATE;
     slit__life_retain(&w->life);
+    hook_destroy(w);
+    uia_destroy(w, w->hwnd);
     g_edit_close(w);
     w->hwnd = NULL;
     slit__life_detach(&w->life);

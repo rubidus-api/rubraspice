@@ -9,8 +9,8 @@ const slit__look slit__looks[SLIT__P_COUNT][2] = {
 };
 
 static const wchar_t *const glyphs[2][SLIT__G_COUNT] = {
-    { L"\x25A0", L"\x25A1", L"\x25CF", L"\x25CB", L"< ", L" >", L"\x25A0", L"\x25A1", L"^", L"v" },
-    { L"\x2611", L"\x2610", L"\x25C9", L"\x25CB", L"\x25C0 ", L" \x25B6", L"\x25A0", L"\x25A1", L"\x25B2", L"\x25BC" },
+    { L"\x25A0", L"\x25A1", L"\x25CF", L"\x25CB", L"< ", L" >", L"^", L"v" },
+    { L"\x2611", L"\x2610", L"\x25C9", L"\x25CB", L"\x25C0 ", L" \x25B6", L"\x25B2", L"\x25BC" },
 };
 const wchar_t *slit__glyph(int unicode, int g) {
     if (g < 0 || g >= SLIT__G_COUNT) return L"";
@@ -23,22 +23,13 @@ static void add(out *w, const wchar_t *s, int n) {
     if (n < 0) { n = 0; while (s[n]) n++; }
     for (int k = 0; k < n; k++) { if (w->n < w->cap) w->o[w->n] = s[k]; w->n++; }
 }
-int slit__range_full(int val, int lo, int hi) {
-    if (hi <= lo || val <= lo) return 0;
-    if (val >= hi) return 10;
-    unsigned span = (unsigned)hi - (unsigned)lo;
-    unsigned pos = (unsigned)val - (unsigned)lo;
-    while (span >= 0x10000000u) { span >>= 1; pos >>= 1; }
-    unsigned full = (pos * 10u + span / 2u) / span;
-    return full > 10u ? 10 : (int)full;
-}
-int slit__meter_fill_px(int val, int lo, int hi, int width, int *l_out, int *r_out) {
+int slit__bar_fill_px(int val, int lo, int hi, int width, int indet, int *l_out, int *r_out) {
     if (!l_out || !r_out || width <= 0) {
         if (l_out) *l_out = 0;
         if (r_out) *r_out = 0;
         return 0;
     }
-    if (hi <= 0) {
+    if (indet && hi <= 0) {
         int seg_w = width / 4;
         if (seg_w < 8) seg_w = width < 8 ? width : 8;
         int t = (int)(((unsigned)val + 33u) % 100u);
@@ -47,6 +38,7 @@ int slit__meter_fill_px(int val, int lo, int hi, int width, int *l_out, int *r_o
         *l_out = l; *r_out = l + seg_w;
         return *r_out > *l_out;
     }
+    if (!indet && hi <= lo) { *l_out = 0; *r_out = 0; return 0; }
     int base = (lo < hi) ? lo : 0;
     if (val <= base) { *l_out = 0; *r_out = 0; return 0; }
     if (val >= hi) { *l_out = 0; *r_out = width; return 1; }
@@ -60,11 +52,26 @@ int slit__meter_fill_px(int val, int lo, int hi, int width, int *l_out, int *r_o
     *l_out = 0; *r_out = fw;
     return fw > 0;
 }
-static void add_int(out *w, int v) {
-    wchar_t d[12]; int k = 12; unsigned u = v < 0 ? 0u - (unsigned)v : (unsigned)v;
-    do d[--k] = (wchar_t)(L'0' + u % 10); while (u /= 10);
-    if (v < 0) d[--k] = L'-';
-    add(w, d + k, 12 - k);
+int slit__meter_fill_px(int val, int lo, int hi, int width, int *l_out, int *r_out) {
+    return slit__bar_fill_px(val, lo, hi, width, 1, l_out, r_out);
+}
+int slit__bar_value_at(int x, int width, int lo, int hi, int step) {
+    if (hi <= lo || x <= 0 || width <= 0) return lo;
+    if (width == 1 || x >= width) return hi;
+    unsigned span = (unsigned)hi - (unsigned)lo;
+    unsigned uw = (unsigned)width, ux = (unsigned)x;
+    unsigned q = span / uw, r = span % uw;
+    unsigned rx = ux, rw = uw;
+    while (rx > 0u && rw > 1u && r > 0x7FFFFFFFu / rx) { rx >>= 1; rw >>= 1; }
+    unsigned off = ux * q + (rw > 0u ? (rx * r + rw / 2u) / rw : 0u);
+    if (off > span) off = span;
+    unsigned s = step > 0 ? (unsigned)step : 1u;
+    if (s > 1u && off > 0u && off < span) {
+        unsigned sq = off / s, rem = off % s;
+        if (rem >= s - s / 2u) off = (sq >= span / s) ? span : (sq + 1u) * s;
+        else off = sq * s;
+    }
+    return (int)((unsigned)lo + off);
 }
 
 int slit__box_label(const slit__box *b, int unicode, wchar_t *o, int cap) {
@@ -88,12 +95,6 @@ int slit__box_label(const slit__box *b, int unicode, wchar_t *o, int cap) {
             goto done;
         }
         break;
-    case SLIT__B_RANGE: {
-        int full = slit__range_full(b->value, b->min, b->max);
-        for (int k = 0; k < 10; k++) add(&w, slit__glyph(unicode, k < full ? SLIT__G_FULL : SLIT__G_EMPTY), 1);
-        add(&w, L" ", 1); add_int(&w, b->value);
-        goto done;
-    }
     case SLIT__B_EDIT: case SLIT__B_KEYS: {     /* the buffer's first line, or placeholder text when empty */
         if (b->buf && b->cap > 0 && b->buf[0]) {
             int n = 0;
@@ -141,7 +142,7 @@ slit__paint slit__box_paint(const slit__box *b, unsigned state, const slit__look
     if (b->behaviour == SLIT__B_CAPTURE) {
         p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; p.font = SLIT__FONT_KEY;
     }
-    if (b->behaviour == SLIT__B_METER) { p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; }
+    if (b->behaviour == SLIT__B_METER || b->behaviour == SLIT__B_RANGE) { p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; }
     if (b->behaviour == SLIT__B_PICK && b->form == SLIT__PICK_CHOICE) { p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; }
     if (b->behaviour == SLIT__B_PICK && b->form == SLIT__PICK_TAB && b->value) {
         p.has_fill = 1; p.fill = k->c[SLIT__C_SELECT]; p.font = SLIT__FONT_BOLD;
@@ -149,6 +150,7 @@ slit__paint slit__box_paint(const slit__box *b, unsigned state, const slit__look
     if ((state & SLIT__ST_HOVER) && !(state & SLIT__ST_PRESSED) && !(b->flags & (SLIT__BF_DISABLED | SLIT__BF_RGB))) {
         if (!p.has_fill) { p.has_fill = 1; p.fill = k->c[SLIT__C_BG2]; }
         else if (b->behaviour == SLIT__B_EDIT || b->behaviour == SLIT__B_CAPTURE ||
+                 b->behaviour == SLIT__B_RANGE ||
                  (b->behaviour == SLIT__B_PICK && b->form == SLIT__PICK_CHOICE))
             p.fill = k->c[SLIT__C_BG3];
         else if (b->behaviour == SLIT__B_PRESS && !(b->flags & SLIT__BF_DEFAULT)) p.fill = k->c[SLIT__C_SELECT];

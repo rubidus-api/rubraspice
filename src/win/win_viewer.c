@@ -516,18 +516,17 @@ bool rs_viewer_do_share(rs_viewer_win_t *vw) {
 
     if (state == RS_SHARE_OFF) {
         rs_viewer_modal_enter(vw);
-        int ans = MessageBoxW(
-            vw->hwnd,
+        bool yes = rs_win_ask_yes_no(
+            vw->hwnd, L"Shared Folder",
             L"The shared folder is off.\r\n\r\n"
             L"It lets you exchange files with the guest through a host folder: "
             L"the guest sees it as a network drive (Windows) or \"Spice client folder\" (Linux). "
             L"The VM needs a SPICE webdav port device and spice-webdavd running in the guest.\r\n\r\n"
             L"Open Settings to check \"Enable WebDAV folder sharing\" and pick a Shared folder? "
             L"The change takes effect on the next connection.",
-            L"Shared Folder",
-            MB_YESNO | MB_ICONINFORMATION);
+            false);
         if (!rs_viewer_modal_leave(vw)) return false;
-        if (ans == IDYES) {
+        if (yes) {
             PostMessageW(vw->hwnd, WM_SYSCOMMAND, (WPARAM)ID_SYS_SETTINGS, 0);
         }
         return true;
@@ -1250,6 +1249,10 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
+    case WM_APP_VIDEO_STUCK:
+        rs_viewer_note_video(vw, (uint8_t)wp);
+        return 0;
+
     case WM_APP_MOUSE_MODE:
         rs_viewer_sync_mouse_capture(vw);
         return 0;
@@ -1295,6 +1298,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             vw->error_log_opened = true;
             rs_win_log_show(vw->app->hinst, nullptr);
         }
+        if ((rs_win_session_phase_t)wp != RS_SESS_CONNECTED) rs_viewer_note_close(vw);
         if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
         rs_tb_sync_tooltips(vw);
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -1322,13 +1326,11 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 wname, (unsigned long long)pr.bytes_total);
             text[511] = L'\0';
             rs_viewer_modal_enter(vw);
-            int ans = MessageBoxW(
-                hwnd, text, L"RubraSpice - Incoming Guest File",
-                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+            bool yes = rs_win_ask_yes_no(hwnd, L"RubraSpice - Incoming Guest File", text, true);
             bool still_alive = rs_viewer_modal_leave(vw);
             if (!still_alive) return 0;
             if (vw->sess != nullptr) {
-                rs_win_session_respond_download_prompt(vw->sess, pr.id, ans == IDYES);
+                rs_win_session_respond_download_prompt(vw->sess, pr.id, yes);
             }
         }
         return 0;
@@ -1597,6 +1599,7 @@ static void rs_viewer_theme_changed(HWND hwnd, const slit_gui_native_look *look,
     /* Windows tells only top-level windows of the change; the toolbar is a child. */
     if (vw->tb_slit != nullptr) (void)slit_gui_set_theme(vw->tb_slit, SLIT_GUI_THEME_SYSTEM);
     if (vw->tb_handle != nullptr) InvalidateRect(vw->tb_handle, nullptr, FALSE);
+    if (vw->note_hwnd != nullptr) InvalidateRect(vw->note_hwnd, nullptr, FALSE);
 }
 
 bool rs_win_viewer_open(

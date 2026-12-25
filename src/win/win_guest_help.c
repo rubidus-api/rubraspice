@@ -127,7 +127,12 @@ static void rs_gh_refresh_status(void) {
         }
 
         char vid_txt[200];
-        if (info.disp_stats.streams_created > 0u) {
+        const uint8_t vid_codec = info.disp_stats.last_stream_codec;
+        const bool vid_bad = vid_codec < RS_VIDEO_CODEC_SLOTS && (info.video_dropped & RS_VIDEO_BIT(vid_codec)) != 0u;
+        if (vid_bad) {
+            snprintf(vid_txt, sizeof(vid_txt), "%s from this server cannot be decoded on this PC, usually because of "
+                     "4:4:4 color (see Messages & Log)", rs_video_codec_name(vid_codec));
+        } else if (info.disp_stats.streams_created > 0u) {
             snprintf(vid_txt, sizeof(vid_txt), "%s; server %s (see Video streaming)",
                      rs_video_codec_name(info.disp_stats.last_stream_codec),
                      rs_video_verdict_text((rs_video_verdict_t)info.video_verdict));
@@ -147,7 +152,7 @@ static void rs_gh_refresh_status(void) {
             rs_gh_mark(wd_ok), wd_txt,
             rs_gh_mark(info.pb_connected), pb_txt,
             rs_gh_mark(info.rec_connected), rec_txt,
-            rs_gh_mark(info.disp_stats.streams_created > 0u), vid_txt);
+            rs_gh_mark(info.disp_stats.streams_created > 0u && !vid_bad), vid_txt);
     }
     if (n < 0) return;
     /* The version heads the box, so "Copy" carries it into a bug report. */

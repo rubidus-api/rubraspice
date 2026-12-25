@@ -29,6 +29,7 @@ enum {
     WM_APP_XFER_ASK         = (WM_APP + 6),
     WM_APP_MONITORS_CHANGED = (WM_APP + 7),
     WM_APP_MOUSE_MODE       = (WM_APP + 8),
+    WM_APP_VIDEO_STUCK      = (WM_APP + 9),   /* wparam: a codec this PC cannot decode and the server keeps sending */
 };
 
 #define RS_WIN_MAX_MONITORS  4u

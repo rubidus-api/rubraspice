@@ -567,6 +567,18 @@ typedef struct {
     uint32_t flags;
 } proven_sys_fs_statfs_t;
 
+/**
+ * @brief Make the link `name` of `from` again as `new_name` in `to`, never following it.
+ *
+ * `target` is the link's text (proven_sys_fs_readlink_at). POSIX: a symbolic link with that text.
+ * Windows: a junction as a junction with the same data, which needs no privilege; a symbolic link of
+ * the same kind (file or directory) at `new_path`, the full path of `new_name`, which needs Developer
+ * Mode or the privilege. DENIED or UNSUPPORTED: the system or the file system makes none here.
+ */
+[[nodiscard]]
+proven_sys_fs_open_result_t proven_sys_fs_copy_link_at(proven_sys_dirh_t from, const char *name, const char *target,
+                                                       proven_sys_dirh_t to, const char *new_name, const char *new_path);
+
 [[nodiscard]]
 size_t proven_sys_fs_readlink_at(proven_sys_dirh_t dir, const char *name, char *out, size_t cap,
                                  proven_sys_fs_open_result_t *reason);
@@ -732,13 +744,30 @@ proven_sys_fs_open_result_t proven_sys_fs_replace_keeping(const char *target, co
 proven_sys_fs_open_result_t proven_sys_fs_trash_supported(const char *path, bool *out);
 
 /** Windows: send `path` to the Recycle Bin with no UI (IFileOperation, loaded at run time); UNSUPPORTED, the item
- *  left in place, where it would be deleted for good instead. UNSUPPORTED elsewhere. */
+ *  left in place, where it would be deleted for good instead. A path the shell cannot take as it is goes by its
+ *  8.3 form or, with `allow_rename`, after one rename on its volume (else UNSUPPORTED); when the bin then refuses
+ *  and the rename back fails, the result is ERROR and `left_at` (may be NULL) holds where the item is now.
+ *  UNSUPPORTED elsewhere. */
 [[nodiscard]]
-proven_sys_fs_open_result_t proven_sys_fs_trash_path(const char *path);
+proven_sys_fs_open_result_t proven_sys_fs_trash_path(const char *path, bool allow_rename, char *left_at, size_t left_cap);
+
+/** Windows: proven_sys_fs_trash_path for `n` paths, the ones the shell takes as they are in as few shell runs as
+ *  it takes; `res[i]` is each one's result. One that needs a rename is not tried: `literal[i]` is set, and the
+ *  caller sends it alone. Elsewhere every `res[i]` is UNSUPPORTED. */
+void proven_sys_fs_trash_paths(const char *const *paths, size_t n, proven_sys_fs_open_result_t *res, bool *literal);
 
 /** The local time now as "YYYY-MM-DDThh:mm:ss" (19 bytes and a NUL) - a trash entry's DeletionDate. */
 [[nodiscard]]
 bool proven_sys_fs_local_time_text(char out[20]);
+
+/** POSIX: the effective user id, the `$uid` of a freedesktop.org trash at a mount point. false on Windows. */
+[[nodiscard]]
+bool proven_sys_fs_user_id(unsigned long long *out);
+
+/** POSIX: whether the caller may create and remove names in the open directory `dir`
+ *  (faccessat W_OK|X_OK with the effective ids; false on a read-only mount). false on Windows. */
+[[nodiscard]]
+bool proven_sys_fs_dirh_writable(proven_sys_dirh_t dir);
 
 /**
  * A second name `to_name` in `to` for the entry `from_name` in `from`, neither followed (POSIX

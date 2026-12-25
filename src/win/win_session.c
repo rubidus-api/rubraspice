@@ -778,6 +778,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
      * it a server assumes MJPEG only. Extra displays copy these options. */
     s->video_dec_mask = rs_win_codec_probe_video_decoders();
     InterlockedExchange(&s->video_dropped, 0);
+    InterlockedExchange(&s->video_stuck, 0);
     InterlockedExchange(&s->video_verdict, RS_VIDEO_VERDICT_NONE);
     InterlockedExchange(&s->video_pref_first, 0);
     {

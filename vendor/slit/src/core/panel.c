@@ -452,7 +452,7 @@ static void draw_arrow(const slit__port *port, slit__rect r, int dir, unsigned r
 static void paint_edit_btn(const slit__port *port, slit__rect r, const wchar_t *txt, int active, int hovered, int danger, const slit__look *k) {
     if (r.r <= r.l || r.b <= r.t) return;
     unsigned bg = active ? k->c[danger ? SLIT__C_DANGER : SLIT__C_ACCENT] : k->c[hovered ? SLIT__C_SELECT : SLIT__C_BG3];
-    unsigned fg = k->c[active ? SLIT__C_ON_ACCENT : SLIT__C_FG];
+    unsigned fg = k->c[active || bg == k->c[SLIT__C_ACCENT] ? SLIT__C_ON_ACCENT : SLIT__C_FG];
     port->fill(port->ctx, r, bg);
     ring(port, r, 1, k->c[SLIT__C_LINE]);
     port->text(port->ctx, r, txt, wlen(txt), SLIT__FONT_NORMAL, fg, SLIT__TEXT_CENTER);
@@ -483,8 +483,9 @@ static void paint_edit_chrome(const slit__panel *p, const slit__port *port, cons
     }
 }
 static void paint_arrow_btn(const slit__port *port, slit__rect r, int dir, int active, int hovered, const slit__look *k) {
-    port->fill(port->ctx, r, k->c[active ? SLIT__C_ACCENT : hovered ? SLIT__C_SELECT : SLIT__C_BG3]);
-    draw_arrow(port, r, dir, k->c[active ? SLIT__C_ON_ACCENT : SLIT__C_FG]);
+    unsigned bg = k->c[active ? SLIT__C_ACCENT : hovered ? SLIT__C_SELECT : SLIT__C_BG3];
+    port->fill(port->ctx, r, bg);
+    draw_arrow(port, r, dir, k->c[bg == k->c[SLIT__C_ACCENT] ? SLIT__C_ON_ACCENT : SLIT__C_FG]);
 }
 static void paint_scrollbar(const slit__port *port, slit__rect bar, slit__rect track, slit__rect thumb,
                             slit__rect a0, slit__rect a1, int h, int bar_w, int drag, int idle,

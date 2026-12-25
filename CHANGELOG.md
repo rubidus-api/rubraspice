@@ -6,6 +6,19 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-25
+
+### Added
+
+- When the server keeps sending a video that Windows cannot decode (H.264 or VP9 in 4:4:4 color, with no other codec allowed), a note over the picture says why it stands still and which host setting helps. It comes once per connection; a click hides it.
+- TLS connections use the hybrid key exchange X25519MLKEM768 where the server has it (OpenSSL 3.5 or newer), so that traffic recorded now stays closed to a later quantum computer. Other servers connect as before.
+
+### Changed
+
+- Questions, warnings and the UsbDk guide have the app's own look and follow the Windows light or dark setting. A failed save while RubraSpice is in the background still shows a Windows message box, to be on top of everything.
+- `slit_gui_lib` re-vendored: `v0.0.16` (`19e3ca9`), from `v0.0.15`. The chosen tab and hovered buttons are readable in high contrast.
+- `proven_c_lib` re-vendored: `v0.150.0` (`4e12f79a`), from `v0.141.0`.
+
 ## [0.2.20] - 2026-12-25
 
 ### Added

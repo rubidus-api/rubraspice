@@ -4,9 +4,9 @@
 
 /**
  * @file proven_crypto.h
- * @brief Entry point for the cryptography library, proven_crypto (RFC-0045): SHA-2, HMAC and the
- *        legacy hashes, AES and AEAD ciphers, key exchange, signing keys, DER and X.509
- *        certificates. It stands on the base library's public headers alone and is built from
+ * @brief Entry point for the cryptography library, proven_crypto (RFC-0045): SHA-2, SHA-3, HMAC and
+ *        the legacy hashes, AES and AEAD ciphers, key exchange, ML-KEM, OPAQUE, signing keys, DER and
+ *        X.509 certificates. It stands on the base library's public headers alone and is built from
  *        the same tree, under one version.
  *
  * Its headers keep the names they always had (proven/sign.h, proven/cert.h, ...) and live in
@@ -18,12 +18,17 @@
 
 #include "proven.h"
 #include "proven/sha2.h"
+#include "proven/sha3.h"
+#include "proven/mlkem.h"
 #include "proven/hash_legacy.h"
 #include "proven/blake2.h"
 #include "proven/argon2.h"
 #include "proven/hmac.h"
+#include "proven/opaque.h"
 #include "proven/aes.h"
+#include "proven/pkcs12.h"
 #include "proven/aead.h"
+#include "proven/aead_stream.h"
 #include "proven/kex.h"
 #include "proven/der.h"
 #include "proven/cert.h"

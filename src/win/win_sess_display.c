@@ -186,6 +186,7 @@ typedef struct {
     bool     pref_sent;
     bool     asked;            /* the first preference went out (rs_video_may_send_preference) */
     uint64_t asked_ms;
+    rs_video_stuck_t stuck;
 } rs_video_track_t;
 
 /* Ask this channel's server for the codecs in preference order. Servers
@@ -307,6 +308,13 @@ static void rs_video_track(
     }
     if ((uint32_t)InterlockedCompareExchange(&s->video_dropped, 0, 0) != vt->sent_dropped) {
         rs_video_send_pref(s, ch, vt, false);
+    }
+    uint8_t stuck = rs_video_stuck(&vt->stuck, vt->sent_dropped, errors, GetTickCount64());
+    if (stuck != 0u && InterlockedCompareExchange(&s->video_stuck, 1, 0) == 0) {
+        rs_win_log_appendf_utf8("WARN", "[Video] The server keeps sending %s, which cannot be decoded here: that part of "
+                                "the screen stands still. On the host, set SPICE_CONVERTER_PREFERRED_FORMAT=I420 for QEMU, "
+                                "or allow VP8 or MJPEG", rs_video_codec_name(stuck));
+        (void)rs_sess_post_ui(s, WM_APP_VIDEO_STUCK, (WPARAM)stuck, 0);
     }
 }
 

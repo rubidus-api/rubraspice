@@ -167,6 +167,7 @@ struct rs_viewer_win {
     bool                 topmost;           /* Always on Top (M menu), for this session */
     bool                 tb_floating_vis;
     /* The toolbar handle (R3.9, win_viewer_handle.c): a box on an edge that opens the bar there. */
+    HWND                 note_hwnd;         /* win_viewer_note.c; null = no note */
     HWND                 tb_handle;
     bool                 tb_by_handle;      /* the visible floating bar was opened by the handle */
     bool                 tb_vertical;       /* the bar is one column (handle on the left or right) */
@@ -282,6 +283,11 @@ void rs_viewer_snap_to_aspect(rs_viewer_win_t *vw);
 void rs_viewer_set_scale_mode(rs_viewer_win_t *vw, rs_scale_mode_t mode);
 /* Always on Top from vw->topmost (also after leaving Fullscreen). */
 void rs_viewer_apply_topmost(rs_viewer_win_t *vw);
+
+/* win_viewer_note.c: a strip over the bottom of the picture that says why a video stands still. */
+void rs_viewer_note_video(rs_viewer_win_t *vw, uint8_t codec);
+void rs_viewer_note_close(rs_viewer_win_t *vw);
+void rs_viewer_layout_note(rs_viewer_win_t *vw);
 
 /* win_viewer_handle.c */
 bool rs_viewer_handle_register(HINSTANCE hinst);

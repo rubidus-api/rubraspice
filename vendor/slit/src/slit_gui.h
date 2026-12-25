@@ -265,4 +265,33 @@ typedef struct slit_gui_native_desc {
 slit_gui_status slit_gui_native_attach(HWND hwnd, const slit_gui_native_desc *d);   /* d 0: all defaults */
 slit_gui_status slit_gui_native_look_now(slit_gui_theme theme, slit_gui_palette palette, slit_gui_native_look *out);
 
+/* ---- dialogs module (src/mod/dialogs.c; linked only when called) ----
+ * A modal question in SlitGUI's look, in place of MessageBoxW: the owner is disabled while it is
+ * open. Call it from on_event or your own code, never from describe. Left, Right and Tab move, Enter
+ * and Space press, a button's & letter presses it (with or without Alt), Ctrl+C copies the text. */
+typedef struct slit_gui_dialog {
+    const wchar_t *title, *text;    /* text: '\n' ends a line, long lines wrap; cut at 16,384 units */
+    int style;                      /* the first line's: NORMAL, HEADING, SUCCESS; ERROR and WARN also sound */
+    const wchar_t *const *buttons;  /* 1 to 4 labels, copied; 0: one "OK" */
+    int count;
+    int def, cancel;                /* indexes. def has the focus. cancel: Esc and the close button; -1 or
+                                       def: they do nothing (a single button is always its own cancel) */
+    slit_gui_theme theme;
+    slit_gui_palette palette;
+    int width_dip;                  /* 0: 360 */
+} slit_gui_dialog;
+int  slit_gui_ask(HWND owner, const slit_gui_dialog *d);   /* the button's index; -1: not shown, or its owner is gone */
+/* One text box above the buttons, holding buf. true: def was chosen (Enter in the box too) and buf has
+ * the text; else buf is unchanged. edit_flags: 0 or SLIT_GUI_EDIT_MASKED. */
+bool slit_gui_ask_text(HWND owner, const slit_gui_dialog *d, wchar_t *buf, int cap, unsigned edit_flags);
+static inline int slit_gui_message(HWND owner, const wchar_t *title, const wchar_t *text, int style) {
+    slit_gui_dialog d = { .title = title, .text = text, .style = style }; return slit_gui_ask(owner, &d);
+}
+static inline bool slit_gui_confirm(HWND owner, const wchar_t *title, const wchar_t *text,
+                                    const wchar_t *yes, const wchar_t *no) {
+    const wchar_t *b[] = { yes, no };
+    slit_gui_dialog d = { .title = title, .text = text, .buttons = b, .count = 2, .cancel = 1 };
+    return slit_gui_ask(owner, &d) == 0;
+}
+
 #endif

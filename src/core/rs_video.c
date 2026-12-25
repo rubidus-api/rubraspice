@@ -62,6 +62,19 @@ bool rs_video_should_drop(uint8_t codec, uint64_t errors, uint64_t frames, uint6
     return frames == 0u && min_errors > 0u && errors >= min_errors;
 }
 
+uint8_t rs_video_stuck(
+    rs_video_stuck_t *st, uint32_t dropped_mask, const uint64_t errors[RS_VIDEO_CODEC_SLOTS], uint64_t now_ms) {
+    if (st == nullptr || errors == nullptr) return 0u;
+    for (uint8_t c = 1u; c < RS_VIDEO_CODEC_SLOTS; ++c) {
+        if ((dropped_mask & RS_VIDEO_BIT(c)) == 0u) continue;
+        if (st->since_ms[c] == 0u) st->since_ms[c] = now_ms != 0u ? now_ms : 1u;
+        if (now_ms - st->since_ms[c] < RS_VIDEO_STUCK_WAIT_MS || errors[c] == 0u) continue;
+        if (st->base[c] == 0u) st->base[c] = errors[c];
+        if (errors[c] - st->base[c] >= RS_VIDEO_STUCK_ERRORS) return c;
+    }
+    return 0u;
+}
+
 const char *rs_video_codec_name(uint8_t codec) {
     switch (codec) {
     case RS_SPICE_VIDEO_CODEC_MJPEG: return "MJPEG";

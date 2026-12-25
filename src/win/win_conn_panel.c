@@ -273,7 +273,7 @@ static bool rs_conn_delete_kept(rs_win_app_t *app, slit_gui_win *w, int k) {
                L"Remove \"%ls\" from rubraspice.ini?\n\nThis RubraSpice cannot read it (it was saved by a "
                L"newer version, or it is damaged). A newer RubraSpice may still use it.", wname);
     ask[299] = L'\0';
-    if (MessageBoxW(slit_gui_hwnd(w), ask, L"RubraSpice", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+    if (!rs_win_ask_yes_no(slit_gui_hwnd(w), L"RubraSpice", ask, true)) {
         return false;
     }
     rs_config_keep_drop_section(&app->cfg_keep, app->alloc, (size_t)k);
@@ -290,7 +290,7 @@ static bool rs_conn_delete_profile(rs_win_app_t *app, slit_gui_win *w, int idx) 
     wname[95] = L'\0';
     _snwprintf(ask, 160u, L"Delete the profile \"%ls\"?", wname);
     ask[159] = L'\0';
-    if (MessageBoxW(slit_gui_hwnd(w), ask, L"RubraSpice", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+    if (!rs_win_ask_yes_no(slit_gui_hwnd(w), L"RubraSpice", ask, true)) {
         return false;
     }
     proven_u8str_view_t nm = proven_u8str_view_from_cstr(app->profiles.items[idx].name);

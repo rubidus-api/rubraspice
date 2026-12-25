@@ -48,7 +48,11 @@ typedef enum {
 typedef enum {
     PROVEN_FS_LINKS_REFUSE = 0, /**< stop with PROVEN_ERR_IS_LINK */
     PROVEN_FS_LINKS_SKIP,       /**< leave it out, count it in `items_skipped` */
-    PROVEN_FS_LINKS_COPY        /**< make a link with the same target text (never its target's contents) */
+    PROVEN_FS_LINKS_COPY,       /**< make a link with the same target text (never its target's contents); a
+                                     junction becomes a junction. Where the system makes no link the copy fails */
+    PROVEN_FS_LINKS_COPY_OR_SKIP /**< the same, but a link the system refuses to make (Windows without
+                                     Developer Mode or the privilege, a file system without links) is left
+                                     out and counted in `links_left_out` (since v0.149.0) */
 } proven_fs_link_policy_t;
 
 /** @brief Behavior flags for proven_fs_op_opts_t.flags. */
@@ -71,6 +75,12 @@ typedef enum {
  * proven_fs_measure_usage when a total is wanted.
  */
 typedef bool (*proven_fs_progress_fn)(void *ctx, proven_u64 done_bytes, proven_u64 total_bytes);
+
+/**
+ * @brief Called by proven_fs_copy_each and proven_fs_move_each before item `index` of `count`, with
+ *        `progress_ctx`. Return false to cancel: that item and the rest are PROVEN_ERR_CANCELLED.
+ */
+typedef bool (*proven_fs_item_fn)(void *ctx, proven_size_t index, proven_size_t count);
 
 /** @brief The kind of operation a receipt records. */
 typedef enum {
@@ -120,6 +130,8 @@ typedef struct {
     proven_size_t       items_affected;
     proven_size_t       items_skipped;
     void               *storage;                /**< owns the path bytes; NULL when there are none */
+    proven_size_t       links_left_out;         /**< links PROVEN_FS_LINKS_COPY_OR_SKIP could not make; not in
+                                                     `items_skipped` (since v0.149.0) */
 } proven_fs_op_record_t;
 
 /** @brief Options for every call in this header. A zeroed struct (or NULL) is the safe default. */
@@ -131,6 +143,7 @@ typedef struct {
     void                   *progress_ctx;
     proven_fs_op_record_t  *out_rec;        /**< may be NULL; filled on success and on failure */
     proven_allocator_t      rec_alloc;      /**< for out_rec's paths; required when out_rec is set */
+    proven_fs_item_fn       item;           /**< may be NULL; only the `_each` copy and move call it (since v0.149.0) */
 } proven_fs_op_opts_t;
 
 /**
@@ -175,7 +188,8 @@ proven_err_t proven_fs_copy_file(proven_allocator_t alloc, proven_u8str_view_t s
  * of `dst`) with PROVEN_ERR_INVALID_ARG. Files are copied as proven_fs_copy_file copies them;
  * directories get their source's permission bits and times when they are complete.
  *
- * Clash: CLASH_FAIL needs `dst` free; CLASH_RENAME_FREE copies to a free name; CLASH_SKIP and
+ * Clash: CLASH_FAIL needs `dst` free; CLASH_RENAME_FREE copies to a free name, beside itself when
+ * `dst` is `src` (PROVEN_ERR_INVALID_ARG until v0.149.0, as under the others); CLASH_SKIP and
  * CLASH_OVERWRITE merge into an existing `dst` directory, skipping or replacing each file
  * that is already there. Entries other than files, directories and links are skipped.
  * When this call created `dst` and fails, it removes `dst` again unless PROVEN_FS_OP_KEEP_PARTIAL;
@@ -242,7 +256,8 @@ proven_err_t proven_fs_remove_tree(proven_allocator_t alloc, proven_u8str_view_t
  *
  * Windows: a path on a fixed drive (not a share, a removable or a network drive). Elsewhere: the
  * freedesktop.org home trash (`$XDG_DATA_HOME/Trash`, default `~/.local/share/Trash`) when it is on
- * the same file system as `path`; trash directories at other mount points are not used.
+ * the same file system as `path`; else the trash at the mount point of `path` (see proven_fs_trash)
+ * when it is usable or the caller could make it. Nothing is made. No home at all: no trash.
  */
 [[nodiscard]]
 proven_err_t proven_fs_has_trash(proven_allocator_t scratch, proven_u8str_view_t path, bool *out);
@@ -251,13 +266,26 @@ proven_err_t proven_fs_has_trash(proven_allocator_t scratch, proven_u8str_view_t
  * @brief Move `path` to the OS trash, never showing UI and never deleting for good in its place.
  *
  * Windows: IFileOperation (ole32 and shell32 loaded at run time, on a thread of its own) on a
- * fixed drive, for paths shorter than MAX_PATH, with no window. Where the shell would delete the
- * item for good instead - a file too large for the Recycle Bin, a drive whose bin is turned off -
- * the call is PROVEN_ERR_UNSUPPORTED and the item stays where it was. Elsewhere: the freedesktop.org Trash Specification
- * 1.0 home trash - the `.trashinfo` is created first with CREATE_NEW to reserve the name, then
- * the file is renamed into `files/`; the receipt's `backup_or_trash_path` is that path.
- * @return PROVEN_ERR_UNSUPPORTED, with `path` untouched, when proven_fs_has_trash says no, and on
- *         Windows when the shell would delete it for good.
+ * fixed drive, with no window. Where the shell would delete the item for good instead - a file too
+ * large for the Recycle Bin, a drive whose bin is turned off - the call is PROVEN_ERR_UNSUPPORTED
+ * and the item stays where it was. A path the shell cannot take as it is (MAX_PATH or longer, a
+ * name ending in a dot or a space, a device's name; since v0.142.0) goes by its 8.3 form when
+ * Windows keeps one, else after one rename on its own volume to the nearest folder above it the
+ * shell takes (the bin then names that folder as where it came from); when the bin refuses it is
+ * renamed back, and when that fails the call is PROVEN_ERR_IO with the receipt's
+ * `backup_or_trash_path` naming where it is. An alternate data stream is UNSUPPORTED.
+ *
+ * Elsewhere: the freedesktop.org Trash Specification 1.0 - the `.trashinfo` is created first with
+ * CREATE_NEW to reserve the name, then the item is renamed into `files/`, never copied; the
+ * receipt's `backup_or_trash_path` is that path. The home trash takes an item on its own file
+ * system. Since v0.142.0 an item elsewhere goes to the trash at its mount point (`$topdir`):
+ * `$topdir/.Trash/$uid` when `$topdir/.Trash` is a directory, not a link, with the sticky bit,
+ * else `$topdir/.Trash-$uid`, made owner-only when missing; either is used only when it is a
+ * directory owned by the caller that no one else may enter, and its `Path=` is relative to
+ * `$topdir`. A trashed directory gets its line in that trash's `directorysizes` (a failure to
+ * write that cache does not fail the call).
+ * @return PROVEN_ERR_UNSUPPORTED, with `path` untouched, when proven_fs_has_trash says no or the
+ *         trash it named cannot be used, and on Windows when the shell would delete it for good.
  */
 [[nodiscard]]
 proven_err_t proven_fs_trash(proven_allocator_t alloc, proven_u8str_view_t path, const proven_fs_op_opts_t *opts);
@@ -272,6 +300,87 @@ proven_err_t proven_fs_trash(proven_allocator_t alloc, proven_u8str_view_t path,
 proven_err_t proven_fs_trash_many(proven_allocator_t alloc, const proven_u8str_view_t *paths, proven_size_t count,
                                   const proven_fs_op_opts_t *opts, proven_size_t *out_done);
 
+/**
+ * @brief proven_fs_trash for each of `count` paths, going on past a failure (since v0.142.0, D-106).
+ *
+ * `errs[i]` receives each item's result (`errs` holds `count`), `*out_done` (may be NULL) how many
+ * went to the trash. On Windows the paths the shell takes as they are go in batched shell runs,
+ * each item still refused and left in place where the shell would delete it for good; a path that
+ * needs the rename of proven_fs_trash goes alone. An item named twice, or inside an earlier one,
+ * is PROVEN_ERR_NOT_FOUND once the first has gone. The receipt, when asked for, describes the whole
+ * call: `items_affected`, the first failing path as `src_path`, and, when an item renamed for the
+ * shell could not be put back, where it is as `backup_or_trash_path`.
+ * @return PROVEN_OK when every item went; else the first failing item's error.
+ */
+[[nodiscard]]
+proven_err_t proven_fs_trash_each(proven_allocator_t alloc, const proven_u8str_view_t *paths, proven_size_t count,
+                                  const proven_fs_op_opts_t *opts, proven_err_t *errs, proven_size_t *out_done);
+
+/** @brief What became of one item of proven_fs_copy_each or proven_fs_move_each. */
+typedef struct {
+    proven_err_t          err;      /**< PROVEN_OK also when it was skipped */
+    bool                  skipped;  /**< nothing was made or moved: the name was taken under CLASH_SKIP, or the item
+                                         is a link the policy left out */
+    proven_fs_op_record_t rec;      /**< the item's receipt as proven_fs_copy_file, _copy_tree or _move writes it;
+                                         `dst_path` is the name it got. No paths, and never `reversible`, when
+                                         proven_fs_op_opts_t.rec_alloc is not set */
+} proven_fs_each_t;
+
+/**
+ * @brief Copy each of `count` files, directories and links into the directory `dst_dir`, under its
+ *        own last name, going on past a failure (since v0.149.0).
+ *
+ * A file is copied as proven_fs_copy_file copies it and a directory as proven_fs_copy_tree does, so a
+ * failed copy leaves what was at its name. An item that is itself a link is not followed: `links`
+ * decides, as for a link in a tree (PROVEN_FS_LINKS_REFUSE: PROVEN_ERR_IS_LINK), and a link copied
+ * keeps its target text. `results[i]` says what became of each item; release them with
+ * proven_fs_each_release.
+ *
+ * When the name is taken in `dst_dir`:
+ * - a directory onto a directory, CLASH_SKIP or CLASH_OVERWRITE: merged file by file, a file already
+ *   there kept or replaced; a merge that fails part way is not rolled back;
+ * - CLASH_OVERWRITE, a file onto a directory or a directory onto a file: PROVEN_ERR_INVALID_STATE; a
+ *   link onto anything else: PROVEN_ERR_EXISTS;
+ * - CLASH_OVERWRITE never replaces what an earlier item of the same call put there (two items of one
+ *   name): PROVEN_ERR_EXISTS for the later one;
+ * - the item itself (`dst_dir` is where it is): a copy beside it under CLASH_RENAME_FREE, skipped
+ *   under CLASH_SKIP, PROVEN_ERR_EXISTS or PROVEN_ERR_INVALID_ARG under the others; it is not touched.
+ * A directory whose `dst_dir` is itself or below it is PROVEN_ERR_INVALID_ARG; the others go on.
+ *
+ * `progress` gets the bytes of the whole call so far and a total of 0 (not known); `item` is called
+ * before each item. When either cancels, the item under way and those after it are
+ * PROVEN_ERR_CANCELLED; the ones before stay done. The receipt `out_rec`, when asked for, sums the
+ * call: the counts, `dst_dir`, and the first failing item as `src_path`.
+ * @param out_done how many were copied: not failed and not skipped; may be NULL.
+ * @return PROVEN_OK when no item failed (skipped ones do not count as failed); PROVEN_ERR_CANCELLED;
+ *         else the first failing item's error. When `dst_dir` cannot be opened every item has that error.
+ */
+[[nodiscard]]
+proven_err_t proven_fs_copy_each(proven_allocator_t alloc, const proven_u8str_view_t *srcs, proven_size_t count,
+                                 proven_u8str_view_t dst_dir, const proven_fs_op_opts_t *opts,
+                                 proven_fs_each_t *results, proven_size_t *out_done);
+
+/**
+ * @brief Move each of `count` entries into the directory `dst_dir`, as proven_fs_move moves one,
+ *        going on past a failure (since v0.149.0).
+ *
+ * As proven_fs_copy_each, but for these:
+ * - a directory is never merged into one that is there: CLASH_SKIP skips it whole, CLASH_OVERWRITE is
+ *   PROVEN_ERR_INVALID_STATE, on one volume and across two, and both stay as they were;
+ * - an item already in `dst_dir` is PROVEN_ERR_INVALID_ARG under CLASH_RENAME_FREE too: there is
+ *   nothing to move;
+ * - a link moves as a link and `links` is not consulted; across volumes it is PROVEN_ERR_IS_LINK;
+ * - an item named twice, or inside an earlier one, is PROVEN_ERR_NOT_FOUND once the first has gone.
+ * Another volume needs PROVEN_FS_OP_ALLOW_CROSS_VOLUME, else its items are PROVEN_ERR_UNSUPPORTED.
+ */
+[[nodiscard]]
+proven_err_t proven_fs_move_each(proven_allocator_t alloc, const proven_u8str_view_t *srcs, proven_size_t count,
+                                 proven_u8str_view_t dst_dir, const proven_fs_op_opts_t *opts,
+                                 proven_fs_each_t *results, proven_size_t *out_done);
+
+/** @brief Release the receipts in `results` (paths from `rec_alloc`) and zero all `count`. NULL is fine. */
+void proven_fs_each_release(proven_allocator_t rec_alloc, proven_fs_each_t *results, proven_size_t count);
+
 /** @brief Release the path storage of `rec` (allocated from `alloc`) and zero it. NULL is fine. */
 void proven_fs_op_record_release(proven_allocator_t alloc, proven_fs_op_record_t *rec);
 
@@ -284,7 +393,8 @@ const char *proven_fs_op_kind_name(proven_fs_op_kind_t kind);
  *
  * `<RFC 3339 UTC time> op=<kind> result=<PROVEN_OK|error name> reversible=<0|1> inverse=<kind>
  * cross_volume=<0|1> src="..." dst="..." backup="..." src_id=<vol>:<hi>:<lo> dst_id=...
- * bytes=<n> items=<n> skipped=<n> prev_perms=<octal> prev_attrs=0x<hex>` - ids in hexadecimal.
+ * bytes=<n> items=<n> skipped=<n> prev_perms=<octal> prev_attrs=0x<hex>` - ids in hexadecimal -
+ * and ` links_left_out=<n>` after that when it is not 0.
  * In the quoted strings `"` and `\` are escaped with `\`, tab/newline/return as `\t` `\n` `\r`,
  * and any other control byte, DEL or byte that is not valid UTF-8 as `\xHH`, so a line never
  * splits and always parses.
@@ -310,7 +420,8 @@ proven_err_t proven_fs_op_record_append_log(proven_allocator_t alloc, proven_u8s
  * checked against NO_HARDLINKED_FILES and NO_CROSS_MOUNT. Inside a tree those two rules hold for
  * every entry: a file with more than one hard link, or a directory on another file system, stops
  * the call with PROVEN_ERR_PERMISSION. A link inside a tree is never followed; a scoped call makes
- * no link (one could point anywhere), so PROVEN_FS_LINKS_COPY is PROVEN_ERR_INVALID_ARG and a
+ * no link (one could point anywhere), so PROVEN_FS_LINKS_COPY and _COPY_OR_SKIP are
+ * PROVEN_ERR_INVALID_ARG and a
  * cross-volume move of a tree holding a link is refused like one holding a FIFO.
  *
  * Capabilities each call needs (proven_fs_cap_t), beyond TRAVERSE for a path with a directory:
@@ -377,7 +488,9 @@ proven_err_t proven_fs_scope_remove_tree(proven_allocator_t alloc, const proven_
  * @brief proven_fs_trash of `rel` in `scope`: the item leaves the scope for the OS trash.
  *
  * POSIX moves it through the opened parent handle; Windows hands the shell the on-disk path of
- * that parent and the last name (the same caveat as proven_fs_scope_replace_keeping).
+ * that parent and the last name (the same caveat as proven_fs_scope_replace_keeping). A path the
+ * shell cannot take as it is goes only by its 8.3 form here, never renamed for the shell - a
+ * rename by path could step outside the scope - so without one it is `PROVEN_ERR_UNSUPPORTED`.
  */
 [[nodiscard]]
 proven_err_t proven_fs_scope_trash(proven_allocator_t alloc, const proven_fs_scope_t *scope, proven_u8str_view_t rel,

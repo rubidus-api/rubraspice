@@ -166,9 +166,14 @@ void rs_config_show_notice(rs_win_app_t *app) {
     /* Owned by the window in front (a viewer, maybe full screen or always on top), so it shows
      * above it; else the Connections window. */
     HWND owner = GetActiveWindow();
-    if (owner == nullptr && app->conn_win != nullptr) owner = slit_gui_hwnd(app->conn_win);
+    if (owner != nullptr && IsWindow(owner)) {
+        rs_win_tell(owner, L"RubraSpice", app->cfg_notice, SLIT_GUI_ERROR);
+        return;
+    }
+    /* RubraSpice is in the background: only a message box can be put on top of everything, also of a
+     * viewer set Always on Top. */
+    owner = app->conn_win != nullptr ? slit_gui_hwnd(app->conn_win) : nullptr;
     if (owner != nullptr && !IsWindow(owner)) owner = nullptr;
-    /* Topmost: a viewer set Always on Top would otherwise cover it. */
     (void)MessageBoxW(owner, app->cfg_notice, L"RubraSpice", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
 }
 

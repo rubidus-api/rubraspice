@@ -48,7 +48,7 @@ int rs_win_app_run(HINSTANCE hInstance) {
                    L"changes until the file is fixed or moved away, so the file is not overwritten.",
                    app.cfg_problem);
         msgt[399] = L'\0';
-        (void)MessageBoxW(slit_gui_hwnd(app.conn_win), msgt, title, MB_OK | MB_ICONWARNING);
+        rs_win_tell(slit_gui_hwnd(app.conn_win), title, msgt, SLIT_GUI_WARN);
     }
 
     MSG msg = { 0 };

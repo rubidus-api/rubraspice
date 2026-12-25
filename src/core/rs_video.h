@@ -51,6 +51,18 @@ typedef enum {
  * least `min_errors` times without one decoded frame, and is not MJPEG. */
 [[nodiscard]] bool rs_video_should_drop(uint8_t codec, uint64_t errors, uint64_t frames, uint64_t min_errors);
 
+/* Whether streams of a dropped codec keep coming although another one was asked for: the server has
+ * nothing else to send, and that part of the screen stands still. One state per Display channel, zeroed
+ * at connect, fed after every message. */
+enum { RS_VIDEO_STUCK_WAIT_MS = 3000u, RS_VIDEO_STUCK_ERRORS = 10u };
+typedef struct {
+    uint64_t since_ms[RS_VIDEO_CODEC_SLOTS];   /* when the drop was first seen; 0 = not dropped */
+    uint64_t base[RS_VIDEO_CODEC_SLOTS];       /* errors once the server had time to change; 0 = not yet */
+} rs_video_stuck_t;
+/* The codec that is stuck, or 0. */
+[[nodiscard]] uint8_t rs_video_stuck(
+    rs_video_stuck_t *st, uint32_t dropped_mask, const uint64_t errors[RS_VIDEO_CODEC_SLOTS], uint64_t now_ms);
+
 /* "H.264", "MJPEG", ... ; "codec N" text is never returned (unknown -> "unknown"). */
 [[nodiscard]] const char *rs_video_codec_name(uint8_t codec);
 

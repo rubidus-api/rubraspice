@@ -331,6 +331,7 @@ void rs_viewer_layout_toolbar(rs_viewer_win_t *vw) {
         vw->tb_vis = (RECT){ 0 };
     }
     rs_tb_sync_tooltips(vw);
+    rs_viewer_layout_note(vw);
     rs_viewer_layout_handle(vw);
 }
 

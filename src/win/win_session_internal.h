@@ -190,6 +190,7 @@ struct rs_win_session {
     volatile LONG          srv_chan_known;  /* 1 once CHANNELS_LIST arrived */
     uint32_t               video_dec_mask;   /* MF decoders found at connect (RS_VIDEO_BIT) */
     volatile LONG          video_dropped;    /* codecs given up after decode failures */
+    volatile LONG          video_stuck;      /* 1 once the viewer was told (WM_APP_VIDEO_STUCK) */
     volatile LONG          video_verdict;    /* rs_video_verdict_t from the first stream */
     volatile LONG          video_pref_first; /* codec put first in the last preference, 0 = none sent */
     volatile LONG          srv_chan_mask;   /* rs_spice_channel_type_mask() of it */

@@ -114,7 +114,7 @@ static LRESULT CALLBACK rs_pw_modal_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             const wchar_t *why = (m->check != nullptr) ? m->check(m, &focus) : nullptr;
             if (why != nullptr) {
                 rs_pw_wipe_fields(m);
-                MessageBoxW(hwnd, why, m->title, MB_OK | MB_ICONWARNING);
+                rs_win_tell(hwnd, m->title, why, SLIT_GUI_WARN);
                 if (focus >= 0 && focus < m->nf) {
                     SetFocus(m->f[focus].edit);
                     SendMessageW(m->f[focus].edit, EM_SETSEL, 0, -1);
@@ -309,8 +309,8 @@ bool rs_prompt_password_modal(
             SecureZeroMemory(out_user_utf8, user_cap);
             SecureZeroMemory(out_pw_utf8, pw_cap);
             if (tunnel) SecureZeroMemory(out_tunnel_pw_utf8, tunnel_pw_cap);
-            MessageBoxW(owner, L"Entered username or password exceeds the maximum supported UTF-8 length.",
-                        L"Credentials Too Long", MB_OK | MB_ICONERROR);
+            rs_win_tell(owner, L"Credentials Too Long",
+                        L"Entered username or password exceeds the maximum supported UTF-8 length.", SLIT_GUI_ERROR);
         } else if (out_prefer_sasl != nullptr) {
             *out_prefer_sasl = m.chk_val;
         }

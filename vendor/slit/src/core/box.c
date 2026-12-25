@@ -155,7 +155,11 @@ slit__paint slit__box_paint(const slit__box *b, unsigned state, const slit__look
             p.fill = k->c[SLIT__C_BG3];
         else if (b->behaviour == SLIT__B_PRESS && !(b->flags & SLIT__BF_DEFAULT)) p.fill = k->c[SLIT__C_SELECT];
     }
-    if (state & SLIT__ST_PRESSED) { p.has_fill = 1; p.fill = k->c[SLIT__C_SELECT]; p.fg = k->c[SLIT__C_FG]; }
+    int one = k->c[SLIT__C_SELECT] == k->c[SLIT__C_ACCENT];   /* high contrast: one highlight colour */
+    if ((state & SLIT__ST_PRESSED) && !(one && b->behaviour == SLIT__B_RANGE)) {
+        p.has_fill = 1; p.fill = k->c[SLIT__C_SELECT]; p.fg = k->c[SLIT__C_FG];
+    }
+    if (one && p.has_fill && p.fill == k->c[SLIT__C_ACCENT]) p.fg = k->c[SLIT__C_ON_ACCENT];
     if (b->flags & SLIT__BF_RGB) { p.has_fill = 1; p.fill = b->rgb; p.fg = slit__text_on(b->rgb); }
     if (b->flags & SLIT__BF_DISABLED) {          /* never the accent: it would hide the text */
         if (b->behaviour == SLIT__B_PRESS) p.fill = k->c[SLIT__C_BG3];

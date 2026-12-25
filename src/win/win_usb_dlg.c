@@ -192,8 +192,7 @@ static LRESULT CALLBACK rs_usb_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                         (void)rs_win_session_usb_attach(
                             ui->sess, (uint32_t)free_slot, &ui->devs[(size_t)sel]);
                     } else {
-                        MessageBoxW(hwnd, L"All SPICE USB redirection slots are busy.",
-                                    L"RubraSpice USB", MB_OK | MB_ICONINFORMATION);
+                        rs_win_tell(hwnd, L"RubraSpice USB", L"All SPICE USB redirection slots are busy.", SLIT_GUI_NORMAL);
                     }
                 }
                 Sleep(60u);

@@ -11,6 +11,7 @@
 #include "proven/types.h"
 #include "proven/memory.h"
 #include "proven/aead.h"
+#include "proven/mlkem.h"
 
 /* Where secret-derived data becomes public on purpose - a tag that matched, a signature, the
  * fact that a key is in range - the code says so with this. It does nothing in any build of
@@ -252,6 +253,45 @@ void proven_crypto_ed25519_sign(proven_byte_t sig[64], const proven_byte_t seed[
 [[nodiscard]] bool proven_crypto_ed25519_test_base_mul(const proven_byte_t k_le[32]);
 [[nodiscard]] bool proven_crypto_ed25519_test_mul2(const proven_byte_t s_le[32], const proven_byte_t k_le[32], const proven_byte_t q_enc[32]);
 
+/* ---- ristretto255 (RFC 9496), for OPAQUE (RFC-0085): a group of prime order L ----
+ *
+ * Elements are their 32-byte encodings, scalars 32 bytes little-endian; two elements are equal
+ * when their encodings are. Outputs may be inputs. */
+
+/* An element from 64 uniformly random or hashed bytes (SECRET). */
+void proven_crypto_ristretto255_from_uniform(proven_byte_t out[32], const proven_byte_t b[64]);
+/* k times the generator, for any 256-bit k (SECRET). A multiple of L gives the identity, 32 zeros. */
+void proven_crypto_ristretto255_mul_base(proven_byte_t out[32], const proven_byte_t k[32]);
+/* k p, for any 256-bit k (SECRET). False, and zeros, when `p` is not the encoding of an element
+ * or the product is the identity: `p` was the identity, or k is a multiple of L. */
+[[nodiscard]] bool proven_crypto_ristretto255_mul(proven_byte_t out[32], const proven_byte_t k[32], const proven_byte_t p[32]);
+/* 64 bytes modulo L, and 1 / k modulo L (0 for a multiple of L). SECRET. */
+void proven_crypto_ristretto255_scalar_reduce(proven_byte_t out[32], const proven_byte_t b[64]);
+void proven_crypto_ristretto255_scalar_invert(proven_byte_t out[32], const proven_byte_t k[32]);
+/* For the suite: the constants against their definitions; SQRT_RATIO_M1 (r, and whether u / v
+ * is a square); every point of the element `s`, scaled by `z` (not zero) too, encodes to `s`. */
+[[nodiscard]] bool proven_crypto_ristretto255_test_constants(void);
+[[nodiscard]] bool proven_crypto_ristretto255_test_sqrt_ratio(proven_byte_t r[32], const proven_byte_t u[32], const proven_byte_t v[32]);
+[[nodiscard]] bool proven_crypto_ristretto255_test_coset(const proven_byte_t s[32], const proven_byte_t z[32]);
+
+/* ---- the OPRF (RFC 9497, mode 0, ristretto255-SHA512), for OPAQUE (RFC-0085) ----
+ *
+ * The client gets F(key, input) without the server seeing the input or the client the key:
+ * client blind, server proven_crypto_ristretto255_mul(evaluated, key, blinded) - the RFC's
+ * BlindEvaluate, which refuses what is not an element - and client finalize. False means outputs of
+ * zeros. SECRET: input, blind, seed, key and output, but not the lengths. Outputs may be inputs. */
+#define PROVEN_CRYPTO_OPRF_MAX ((proven_size_t)65535)      /* bytes of an input or an info */
+
+/* `blind` is a scalar the caller draws: 64 random bytes through scalar_reduce, new each time. False
+ * for a longer input, a blind that is zero, and an input whose element is the identity (nobody knows one). */
+[[nodiscard]] bool proven_crypto_oprf_blind(proven_byte_t blinded[32], const proven_byte_t blind[32], proven_mem_view_t input);
+/* With the same input and blind. False when `evaluated` is not an element or is the identity too. */
+[[nodiscard]] bool proven_crypto_oprf_finalize(proven_byte_t out[64], proven_mem_view_t input, const proven_byte_t blind[32],
+                                               const proven_byte_t evaluated[32]);
+/* A key and its public element from a seed and a public `info`. False for a longer info. */
+[[nodiscard]] bool proven_crypto_oprf_derive_key_pair(proven_byte_t sk[32], proven_byte_t pk[32], const proven_byte_t seed[32],
+                                                      proven_mem_view_t info);
+
 /* The hash block functions tls_legacy.c's constant-time record MAC uses are public since v0.111.0:
  * proven_sha256_compress and proven_sha512_compress (hash.h), proven_sha1_compress and
  * proven_md5_compress (hash_legacy.h). */
@@ -406,5 +446,12 @@ typedef void (*proven_crypto_random_fn)(void *ctx, proven_byte_t *out, proven_si
                                                    proven_byte_t *out, proven_size_t *out_len);
 [[nodiscard]] bool proven_crypto_rsa_generate(proven_size_t bits, proven_crypto_random_fn random, void *ctx,
                                               proven_crypto_rsa_key_t *out, proven_byte_t *d);
+
+/* ---- ML-KEM (FIPS 203): mlkem.h's encapsulation with its 32 random bytes given ---- */
+
+/* For the published vectors, and for the TLS engine, whose random source can fail. `m` is SECRET
+ * and used once: a repeated one repeats the secret. Errors as proven_mlkem_encaps. */
+[[nodiscard]] proven_err_t proven_mlkem_encaps_derand_(proven_mlkem_set_t set, const proven_byte_t m[32], proven_mem_view_t ek,
+                                                       proven_mem_mut_t ct, proven_byte_t secret[32]);
 
 #endif

@@ -45,13 +45,13 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.20")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.21")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.20")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.21")) == 1);
     proven_u8str_destroy(alloc, &s);
 
     /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */
@@ -270,6 +270,31 @@ static int test_video_negotiation(void) {
     ASSERT_TRUE(!rs_video_should_drop(RS_SPICE_VIDEO_CODEC_H264, 3u, 1u, 3u));
     ASSERT_TRUE(!rs_video_should_drop(RS_SPICE_VIDEO_CODEC_H264, 2u, 0u, 3u));
     ASSERT_TRUE(!rs_video_should_drop(RS_SPICE_VIDEO_CODEC_MJPEG, 9u, 0u, 3u));
+
+    /* A dropped codec that keeps coming is stuck; the frames still on their way after the drop are not. */
+    {
+        rs_video_stuck_t st = { 0 };
+        uint64_t er[RS_VIDEO_CODEC_SLOTS] = { 0 };
+        er[RS_SPICE_VIDEO_CODEC_H264] = 500u;
+        ASSERT_TRUE(rs_video_stuck(&st, 0u, er, 1000u) == 0u);           /* not dropped */
+        ASSERT_TRUE(rs_video_stuck(&st, h264, er, 2000u) == 0u);
+        er[RS_SPICE_VIDEO_CODEC_H264] = 590u;
+        ASSERT_TRUE(rs_video_stuck(&st, h264, er, 4999u) == 0u);         /* the server may still change */
+        ASSERT_TRUE(rs_video_stuck(&st, h264, er, 60000u) == 0u);        /* it did: no new errors */
+        ASSERT_TRUE(rs_video_stuck(&st, h264, er, 90000u) == 0u);
+        er[RS_SPICE_VIDEO_CODEC_H264] = 599u;
+        ASSERT_TRUE(rs_video_stuck(&st, h264, er, 90100u) == 0u);
+        er[RS_SPICE_VIDEO_CODEC_H264] = 600u;
+        ASSERT_TRUE(rs_video_stuck(&st, h264, er, 90200u) == RS_SPICE_VIDEO_CODEC_H264);
+        /* dropped by another channel: this one has seen no stream of it, then does */
+        st = (rs_video_stuck_t){ 0 };
+        er[RS_SPICE_VIDEO_CODEC_H264] = 0u;
+        ASSERT_TRUE(rs_video_stuck(&st, h264 | vp9, er, 10u) == 0u);
+        er[RS_SPICE_VIDEO_CODEC_VP9] = 1u;
+        ASSERT_TRUE(rs_video_stuck(&st, h264 | vp9, er, 5000u) == 0u);
+        er[RS_SPICE_VIDEO_CODEC_VP9] = 11u;
+        ASSERT_TRUE(rs_video_stuck(&st, h264 | vp9, er, 5100u) == RS_SPICE_VIDEO_CODEC_VP9);
+    }
 
     char txt[64];
     ASSERT_TRUE(strcmp(rs_video_mask_text(vp8 | h264 | RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_MJPEG), txt, sizeof(txt)),

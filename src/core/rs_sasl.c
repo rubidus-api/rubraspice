@@ -612,6 +612,91 @@ static proven_err_t rs_sasl_write_clientout(
     return rs_write_all(t, &nul, 1u, until);
 }
 
+/* 1. The server's mechanisms: uint32 length (LE), then a comma-separated ASCII list. The caller frees `*out`. */
+static proven_err_t rs_sasl_read_mechlist(
+    proven_allocator_t alloc, proven_transport_t t, proven_net_deadline_t until, proven_mem_mut_t *out) {
+    uint8_t u32_buf[4];
+    proven_err_t err = rs_read_exact(t, u32_buf, sizeof(u32_buf), until);
+    if (!proven_is_ok(err)) return err;
+    uint32_t len = rs_get_u32_le(u32_buf);
+    if (len == 0u || len > RS_SASL_MAX_MECHLIST) return PROVEN_ERR_PROTOCOL;
+    proven_result_mem_mut_t m = alloc.alloc_fn(alloc.ctx, (size_t)len + 1u, 1u);
+    if (!proven_is_ok(m.err)) return m.err;
+    err = rs_read_exact(t, m.value.ptr, len, until);
+    if (!proven_is_ok(err)) {
+        alloc.free_fn(alloc.ctx, m.value.ptr);
+        return err;
+    }
+    m.value.ptr[len] = '\0';
+    *out = (proven_mem_mut_t){ .ptr = m.value.ptr, .size = len };
+    return PROVEN_OK;
+}
+
+/* 2, 3. Starts the mechanism and sends its name and first response (SPICE trailing-NUL convention). */
+static proven_err_t rs_sasl_start(
+    proven_transport_t t, const rs_sasl_client_t *client, proven_u8str_view_t mechlist, proven_net_deadline_t until,
+    rs_sasl_result_t *out_res, char *out_mech, bool *client_done) {
+    char name[RS_SASL_MAX_MECHNAME] = { 0 };
+    bool has_tok = false;
+    proven_mem_view_t tok = { 0 };
+    proven_err_t err = client->start_fn(client->ctx, mechlist, name, sizeof(name), &has_tok, &tok, client_done);
+    name[sizeof(name) - 1u] = '\0';
+    size_t len = strlen(name);
+    if (proven_is_ok(err) && len == 0u) err = PROVEN_ERR_PROTOCOL;
+    if (proven_is_ok(err)) {
+        size_t n = (len < sizeof(out_res->mech)) ? len : (sizeof(out_res->mech) - 1u);
+        memcpy(out_res->mech, name, n);
+        out_res->mech[n] = '\0';
+        if (out_mech != nullptr) memcpy(out_mech, out_res->mech, n + 1u);
+        uint8_t u32_buf[4];
+        rs_put_u32_le(u32_buf, (uint32_t)len);
+        err = rs_write_all(t, u32_buf, sizeof(u32_buf), until);
+    }
+    if (proven_is_ok(err)) err = rs_write_all(t, (const uint8_t *)name, len, until);
+    if (proven_is_ok(err)) err = rs_sasl_write_clientout(t, has_tok, tok, until);
+    rs_sasl_client_free_buf(client, tok);
+    return err;
+}
+
+/* 4. Challenges and responses until the server says it is complete. `srv_buf` has RS_SASL_MAX_DATA_LEN + 1 bytes. */
+static proven_err_t rs_sasl_steps(
+    proven_transport_t t, const rs_sasl_client_t *client, uint8_t *srv_buf, proven_net_deadline_t until,
+    bool *client_done) {
+    for (uint32_t step = 0u; step < RS_SASL_MAX_STEPS; ++step) {
+        uint8_t u32_buf[4];
+        proven_err_t err = rs_read_exact(t, u32_buf, sizeof(u32_buf), until);
+        if (!proven_is_ok(err)) return err;
+        uint32_t wire_len = rs_get_u32_le(u32_buf);
+        if (wire_len > RS_SASL_MAX_DATA_LEN + 1u) return PROVEN_ERR_OVERFLOW;
+        if (wire_len > 0u) err = rs_read_exact(t, srv_buf, wire_len, until);
+        uint8_t complete = 0u;
+        if (proven_is_ok(err)) err = rs_read_exact(t, &complete, 1u, until);
+        if (!proven_is_ok(err)) return err;
+        if (complete > 1u) return PROVEN_ERR_PROTOCOL;
+
+        bool has_srv = (wire_len > 0u);
+        size_t srv_len = has_srv ? (size_t)(wire_len - 1u) : 0u;   /* without its trailing NUL */
+        proven_mem_view_t srv = { .ptr = (srv_len > 0u) ? srv_buf : nullptr, .size = srv_len };
+        bool has_tok = false;
+        proven_mem_view_t tok = { 0 };
+
+        if (complete == 1u) {
+            if (*client_done || !has_srv) return PROVEN_OK;
+            err = client->step_fn(client->ctx, true, srv, &has_tok, &tok, client_done);
+            rs_sasl_client_free_buf(client, tok);
+            if (!proven_is_ok(err)) return err;
+            return (*client_done && !has_tok) ? PROVEN_OK : PROVEN_ERR_PROTOCOL;
+        }
+        if (*client_done) return PROVEN_ERR_PROTOCOL;
+
+        err = client->step_fn(client->ctx, has_srv, srv, &has_tok, &tok, client_done);
+        if (proven_is_ok(err)) err = rs_sasl_write_clientout(t, has_tok, tok, until);
+        rs_sasl_client_free_buf(client, tok);
+        if (!proven_is_ok(err)) return err;
+    }
+    return PROVEN_ERR_PROTOCOL;
+}
+
 proven_err_t rs_sasl_handshake(
     proven_allocator_t alloc,
     proven_transport_t t,
@@ -634,234 +719,67 @@ proven_err_t rs_sasl_handshake(
         return PROVEN_ERR_INVALID_ARG;
     }
 
-    /* 1. Read mechanism list: uint32 len (LE) + ASCII comma-separated mechlist */
-    uint8_t u32_buf[4];
-    proven_err_t err = rs_read_exact(t, u32_buf, sizeof(u32_buf), until);
-    if (!proven_is_ok(err)) {
-        return err;
-    }
-    uint32_t mechlist_len = rs_get_u32_le(u32_buf);
-    if (mechlist_len == 0u || mechlist_len > RS_SASL_MAX_MECHLIST) {
-        return PROVEN_ERR_PROTOCOL;
-    }
+    proven_mem_mut_t mechs = { 0 };
+    proven_err_t err = rs_sasl_read_mechlist(alloc, t, until, &mechs);
+    if (!proven_is_ok(err)) return err;
 
-    proven_result_mem_mut_t ml_mem = alloc.alloc_fn(alloc.ctx, (size_t)mechlist_len + 1u, 1u);
-    if (!proven_is_ok(ml_mem.err)) {
-        return ml_mem.err;
-    }
-    char *mechlist_buf = (char *)ml_mem.value.ptr;
-    err = rs_read_exact(t, (uint8_t *)mechlist_buf, mechlist_len, until);
-    if (!proven_is_ok(err)) {
-        alloc.free_fn(alloc.ctx, mechlist_buf);
-        return err;
-    }
-    mechlist_buf[mechlist_len] = '\0';
-
-    /* 2. Instantiate client and start chosen SASL mechanism */
     if (out_stage != nullptr) *out_stage = RS_SASL_STAGE_START;
-    proven_u8str_view_t mechlist_view = {
-        .ptr = (const proven_byte_t *)mechlist_buf,
-        .size = mechlist_len,
-    };
+    proven_u8str_view_t mechlist = { .ptr = mechs.ptr, .size = mechs.size };
     rs_sasl_client_t client = { 0 };
-    err = provider->create_fn(provider->factory_ctx, params, mechlist_view, &client);
-    if (!proven_is_ok(err)) {
-        alloc.free_fn(alloc.ctx, mechlist_buf);
-        return err;
-    }
-    if (client.start_fn == nullptr || client.step_fn == nullptr) {
-        rs_sasl_client_destroy(&client);
-        alloc.free_fn(alloc.ctx, mechlist_buf);
-        return PROVEN_ERR_INVALID_ARG;
-    }
-
-    char mech_name[RS_SASL_MAX_MECHNAME] = { 0 };
-    bool has_tok = false;
-    proven_mem_view_t tok = { 0 };
+    uint8_t *srv_buf = nullptr;
     bool client_done = false;
-    err = client.start_fn(
-        client.ctx, mechlist_view, mech_name, sizeof(mech_name), &has_tok, &tok, &client_done);
-    alloc.free_fn(alloc.ctx, mechlist_buf);
-    mechlist_buf = nullptr;
-    if (!proven_is_ok(err)) {
-        rs_sasl_client_free_buf(&client, tok);
-        rs_sasl_client_destroy(&client);
+    err = provider->create_fn(provider->factory_ctx, params, mechlist, &client);
+    if (!proven_is_ok(err)) {   /* it made no client */
+        alloc.free_fn(alloc.ctx, mechs.ptr);
         return err;
     }
+    err = (client.start_fn == nullptr || client.step_fn == nullptr)
+        ? PROVEN_ERR_INVALID_ARG
+        : rs_sasl_start(t, &client, mechlist, until, out_res, out_mech, &client_done);
+    alloc.free_fn(alloc.ctx, mechs.ptr);
+    if (!proven_is_ok(err)) goto done;
 
-    mech_name[sizeof(mech_name) - 1u] = '\0';
-    size_t mech_name_len = strlen(mech_name);
-    if (mech_name_len == 0u || mech_name_len >= RS_SASL_MAX_MECHNAME) {
-        rs_sasl_client_free_buf(&client, tok);
-        rs_sasl_client_destroy(&client);
-        return PROVEN_ERR_PROTOCOL;
-    }
-    size_t copy_len = (mech_name_len < sizeof(out_res->mech)) ? mech_name_len : (sizeof(out_res->mech) - 1u);
-    memcpy(out_res->mech, mech_name, copy_len);
-    out_res->mech[copy_len] = '\0';
-    if (out_mech != nullptr) {
-        memcpy(out_mech, out_res->mech, copy_len + 1u);
-    }
-
-    /* 3. Write chosen mechname + initial response (SPICE trailing-NUL convention) */
-    rs_put_u32_le(u32_buf, (uint32_t)mech_name_len);
-    err = rs_write_all(t, u32_buf, sizeof(u32_buf), until);
-    if (proven_is_ok(err)) {
-        err = rs_write_all(t, (const uint8_t *)mech_name, mech_name_len, until);
-    }
-    if (proven_is_ok(err)) {
-        err = rs_sasl_write_clientout(t, has_tok, tok, until);
-    }
-    rs_sasl_client_free_buf(&client, tok);
-    if (!proven_is_ok(err)) {
-        rs_sasl_client_destroy(&client);
-        return err;
-    }
-
-    /* 4. Step challenge-response loop */
     if (out_stage != nullptr) *out_stage = RS_SASL_STAGE_STEP;
     proven_result_mem_mut_t srv_mem = alloc.alloc_fn(alloc.ctx, RS_SASL_MAX_DATA_LEN + 1u, 1u);
-    if (!proven_is_ok(srv_mem.err)) {
-        rs_sasl_client_destroy(&client);
-        return srv_mem.err;
-    }
-    uint8_t *srv_buf = srv_mem.value.ptr;
+    err = srv_mem.err;
+    if (!proven_is_ok(err)) goto done;
+    srv_buf = srv_mem.value.ptr;
+    memset(srv_buf, 0, RS_SASL_MAX_DATA_LEN + 1u);
+    err = rs_sasl_steps(t, &client, srv_buf, until, &client_done);
+    if (!proven_is_ok(err)) goto done;
 
-    bool server_done = false;
-    for (uint32_t step = 0u; step < RS_SASL_MAX_STEPS; ++step) {
-        err = rs_read_exact(t, u32_buf, sizeof(u32_buf), until);
-        if (!proven_is_ok(err)) {
-            proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-            alloc.free_fn(alloc.ctx, srv_buf);
-            rs_sasl_client_destroy(&client);
-            return err;
-        }
-        uint32_t srv_wire_len = rs_get_u32_le(u32_buf);
-        if (srv_wire_len > RS_SASL_MAX_DATA_LEN + 1u) {
-            proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-            alloc.free_fn(alloc.ctx, srv_buf);
-            rs_sasl_client_destroy(&client);
-            return PROVEN_ERR_OVERFLOW;
-        }
-        if (srv_wire_len > 0u) {
-            err = rs_read_exact(t, srv_buf, srv_wire_len, until);
-            if (!proven_is_ok(err)) {
-                proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-                alloc.free_fn(alloc.ctx, srv_buf);
-                rs_sasl_client_destroy(&client);
-                return err;
-            }
-        }
-        uint8_t complete_flag = 0u;
-        err = rs_read_exact(t, &complete_flag, 1u, until);
-        if (!proven_is_ok(err)) {
-            proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-            alloc.free_fn(alloc.ctx, srv_buf);
-            rs_sasl_client_destroy(&client);
-            return err;
-        }
-        if (complete_flag != 0u && complete_flag != 1u) {
-            proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-            alloc.free_fn(alloc.ctx, srv_buf);
-            rs_sasl_client_destroy(&client);
-            return PROVEN_ERR_PROTOCOL;
-        }
-
-        bool has_srv = (srv_wire_len > 0u);
-        size_t srv_len = has_srv ? (size_t)(srv_wire_len - 1u) : 0u;
-        proven_mem_view_t srv_view = {
-            .ptr = (srv_len > 0u) ? srv_buf : nullptr,
-            .size = srv_len,
-        };
-
-        if (complete_flag == 1u) {
-            if (!client_done && has_srv) {
-                has_tok = false;
-                tok = (proven_mem_view_t){ 0 };
-                err = client.step_fn(client.ctx, true, srv_view, &has_tok, &tok, &client_done);
-                rs_sasl_client_free_buf(&client, tok);
-                if (!proven_is_ok(err) || !client_done || has_tok) {
-                    proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-                    alloc.free_fn(alloc.ctx, srv_buf);
-                    rs_sasl_client_destroy(&client);
-                    return proven_is_ok(err) ? PROVEN_ERR_PROTOCOL : err;
-                }
-            }
-            server_done = true;
-            break;
-        }
-
-        if (client_done) {
-            proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-            alloc.free_fn(alloc.ctx, srv_buf);
-            rs_sasl_client_destroy(&client);
-            return PROVEN_ERR_PROTOCOL;
-        }
-
-        has_tok = false;
-        tok = (proven_mem_view_t){ 0 };
-        err = client.step_fn(client.ctx, has_srv, srv_view, &has_tok, &tok, &client_done);
-        if (!proven_is_ok(err)) {
-            rs_sasl_client_free_buf(&client, tok);
-            proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-            alloc.free_fn(alloc.ctx, srv_buf);
-            rs_sasl_client_destroy(&client);
-            return err;
-        }
-
-        err = rs_sasl_write_clientout(t, has_tok, tok, until);
-        rs_sasl_client_free_buf(&client, tok);
-        if (!proven_is_ok(err)) {
-            proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-            alloc.free_fn(alloc.ctx, srv_buf);
-            rs_sasl_client_destroy(&client);
-            return err;
-        }
-    }
-
-    proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
-    alloc.free_fn(alloc.ctx, srv_buf);
-    if (!server_done) {
-        rs_sasl_client_destroy(&client);
-        return PROVEN_ERR_PROTOCOL;
-    }
-
-    /* 5. Read final 4-byte SPICE RedLink auth result */
+    /* 5. The final 4-byte SPICE RedLink auth result */
     if (out_stage != nullptr) *out_stage = RS_SASL_STAGE_RESULT;
+    uint8_t u32_buf[4];
     err = rs_read_exact(t, u32_buf, sizeof(u32_buf), until);
-    if (!proven_is_ok(err)) {
-        rs_sasl_client_destroy(&client);
-        return err;
-    }
+    if (!proven_is_ok(err)) goto done;
     uint32_t auth_res = rs_get_u32_le(u32_buf);
-    if (out_link_err != nullptr) {
-        *out_link_err = (rs_spice_link_err_t)auth_res;
-    }
+    if (out_link_err != nullptr) *out_link_err = (rs_spice_link_err_t)auth_res;
     if (auth_res != RS_SPICE_LINK_ERR_OK) {
-        rs_sasl_client_destroy(&client);
-        return PROVEN_ERR_PERMISSION;
+        err = PROVEN_ERR_PERMISSION;
+        goto done;
     }
     if (!client_done) {
         if (out_stage != nullptr) *out_stage = RS_SASL_STAGE_STEP;
-        rs_sasl_client_destroy(&client);
-        return PROVEN_ERR_PROTOCOL;
+        err = PROVEN_ERR_PROTOCOL;
+        goto done;
     }
 
-    /* 6. Install RFC 4422 SSF transport wrapper if SSF > 0 */
-    uint32_t ssf = (client.get_ssf_fn != nullptr) ? client.get_ssf_fn(client.ctx) : 0u;
-    out_res->ssf = ssf;
-    if (ssf > 0u) {
+    /* 6. An RFC 4422 security layer when the mechanism negotiated one */
+    out_res->ssf = (client.get_ssf_fn != nullptr) ? client.get_ssf_fn(client.ctx) : 0u;
+    if (out_res->ssf > 0u) {
         if (out_stage != nullptr) *out_stage = RS_SASL_STAGE_LAYER;
         uint32_t max_buf = (client.get_max_buf_fn != nullptr) ? client.get_max_buf_fn(client.ctx) : 32768u;
         err = rs_sasl_transport_wrap(alloc, t, owns_inner, client, max_buf, &out_res->wrapped_transport);
-        if (!proven_is_ok(err)) {
-            return err;
-        }
-        out_res->transport_wrapped = true;
-        return PROVEN_OK;
+        client = (rs_sasl_client_t){ 0 };   /* the wrapper owns it, or has destroyed it on failure */
+        out_res->transport_wrapped = proven_is_ok(err);
     }
 
+done:
+    if (srv_buf != nullptr) {
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = srv_buf, .size = RS_SASL_MAX_DATA_LEN + 1u });
+        alloc.free_fn(alloc.ctx, srv_buf);
+    }
     rs_sasl_client_destroy(&client);
-    out_res->transport_wrapped = false;
-    return PROVEN_OK;
+    return err;
 }

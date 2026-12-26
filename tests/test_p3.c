@@ -154,6 +154,13 @@ static int test_inputs_wire_scancodes_and_tracker(void) {
     P3_ASSERT(rs_input_tracker_release_all(&trk, nullptr, proven_net_deadline_in(100)) == PROVEN_OK);
     P3_ASSERT(rs_input_tracker_drain(&trk, drained, 8u, &bmask) == 0u);
 
+    /* RFC-0006 L-19: wheel steps */
+    int rest = 0;
+    P3_ASSERT(rs_wheel_steps(&rest, 120) == 1 && rs_wheel_steps(&rest, -120) == -1 && rest == 0);
+    P3_ASSERT(rs_wheel_steps(&rest, 40) == 0 && rs_wheel_steps(&rest, 40) == 0 && rs_wheel_steps(&rest, 40) == 1);
+    P3_ASSERT(rs_wheel_steps(&rest, 300) == 2 && rest == 60 && rs_wheel_steps(&rest, -90) == 0 && rest == -90);
+    P3_ASSERT(rs_wheel_steps(&rest, -30) == -1 && rest == 0 && rs_wheel_steps(&rest, 32767) == 16);
+
     /* Fit rect and client->guest mapping with 40px top toolbar inset */
     rs_rect_i32_t fit = rs_compute_fit_rect(1280, 800, 2560u, 1600u, 40);
     P3_ASSERT(fit.left == 32 && fit.top == 40 && fit.right == 1248 && fit.bottom == 800);

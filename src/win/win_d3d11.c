@@ -494,8 +494,6 @@ void rs_win_d3d11_destroy(rs_win_d3d11_t *d) {
     alloc.free_fn(alloc.ctx, d);
 }
 
-bool rs_win_d3d11_nv12_lost(const rs_win_d3d11_nv12_conv_t *c);
-
 bool rs_win_d3d11_lost(const rs_win_d3d11_t *d) {
     return d != nullptr && d->lost;
 }

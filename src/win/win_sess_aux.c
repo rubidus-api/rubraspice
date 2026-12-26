@@ -20,8 +20,9 @@ static proven_err_t rs_cur_sub_cb(void *vctx, uint16_t sub_type, proven_mem_view
     proven_err_t err = rs_cursor_handle_msg(&s->cursor, sub_type, sub_body);
     LeaveCriticalSection(&s->cursor_lock);
     if (proven_is_ok(err)) {
-        if (InterlockedExchange(&s->cursor_pending, 1) == 0) {
-            rs_sess_post_ui(s, WM_APP_CURSOR_READY, 0, 0);
+        if (InterlockedExchange(&s->cursor_pending, 1) == 0 &&
+            !rs_sess_post_ui(s, WM_APP_CURSOR_READY, 0, 0)) {
+            InterlockedExchange(&s->cursor_pending, 0);   /* the next cursor message tries again */
         }
         return PROVEN_OK;
     }
@@ -51,45 +52,12 @@ static proven_err_t rs_cur_sub_cb(void *vctx, uint16_t sub_type, proven_mem_view
 DWORD WINAPI rs_cursor_thread_fn(LPVOID param) {
     rs_win_session_t *s = (rs_win_session_t *)param;
     rs_win_aux_ch_ctx_t ctx = { .s = s };
-    proven_err_t cur_err = PROVEN_OK;
-    const char *err_stage = "recv";
-    uint16_t err_msg_type = 0u;
-    uint32_t err_msg_size = 0u;
-    while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_spice_msg_hdr_t hdr;
-        proven_mem_t body;
-        proven_err_t err = rs_spice_channel_poll_msg(
-            &s->cur_ch, s->alloc, 50u, 3000u, &hdr, &body);
-        if (err == PROVEN_ERR_AGAIN) continue;
-        if (!proven_is_ok(err)) {
-            cur_err = err;
-            err_stage = "recv";
-            break;
-        }
-
-        err = rs_spice_channel_dispatch_msg(
-            &s->cur_ch, &hdr, proven_mem_view_from_owned(body),
-            proven_net_deadline_in(2000u), rs_cur_sub_cb, &ctx);
-        if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
-        if (!proven_is_ok(err)) {
-            cur_err = err;
-            err_stage = "handle";
-            err_msg_type = hdr.type;
-            err_msg_size = hdr.size;
-            break;
-        }
+    proven_err_t err = PROVEN_OK;
+    rs_spice_msg_hdr_t hdr = { 0 };
+    while (proven_is_ok(err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
+        err = rs_sess_recv_one(s, &s->cur_ch, 50u, 3000u, 2000u, rs_cur_sub_cb, &ctx, &hdr);
     }
-    if (!proven_is_ok(cur_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_win_log_appendf_utf8(
-            "WARN",
-            "[Cursor] %s error on %s (msg=%u, size=%u): %s [%s]",
-            err_stage,
-            rs_spice_msg_name(RS_SPICE_CH_CURSOR, err_msg_type),
-            (unsigned)err_msg_type,
-            (unsigned)err_msg_size,
-            proven_err_message(cur_err),
-            proven_err_name(cur_err));
-    }
+    rs_sess_log_channel_end(s, "Cursor", RS_SPICE_CH_CURSOR, nullptr, &hdr, err);
     InterlockedExchange(&s->cur_up, 0);
     return 0u;
 }
@@ -146,9 +114,8 @@ DWORD WINAPI rs_inp_thread_fn(LPVOID param) {
     rs_input_tracker_init(&trk);
 
     proven_err_t inp_err = PROVEN_OK;
-    const char *err_stage = "recv";
-    uint16_t err_msg_type = 0u;
-    uint32_t err_msg_size = 0u;
+    const char *err_stage = nullptr;
+    rs_spice_msg_hdr_t hdr = { 0 };
 
     while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
         (void)WaitForSingleObject(s->input_event, 10u);
@@ -172,6 +139,7 @@ DWORD WINAPI rs_inp_thread_fn(LPVOID param) {
             proven_err_t werr = rs_inp_exec_cmd(s, &ist, &trk, &cmd);
             if (!proven_is_ok(werr)) {
                 inp_err = werr;
+                hdr = (rs_spice_msg_hdr_t){ 0 };
                 err_stage = "send";
                 goto inp_done;
             }
@@ -181,42 +149,14 @@ DWORD WINAPI rs_inp_thread_fn(LPVOID param) {
 
         rs_win_aux_ch_ctx_t inp_ctx = { .s = s, .ist = &ist };
         for (int burst = 0; burst < 4; ++burst) {
-            rs_spice_msg_hdr_t hdr;
-            proven_mem_t body;
-            proven_err_t err = rs_spice_channel_poll_msg(
-                &s->inp_ch, s->alloc, 1u, 1000u, &hdr, &body);
-            if (err == PROVEN_ERR_AGAIN) break;
-            if (!proven_is_ok(err)) {
-                inp_err = err;
-                err_stage = "recv";
-                goto inp_done;
-            }
-            err = rs_spice_channel_dispatch_msg(
-                &s->inp_ch, &hdr, proven_mem_view_from_owned(body),
-                proven_net_deadline_in(1000u), rs_inp_sub_cb, &inp_ctx);
-            if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
-            if (!proven_is_ok(err)) {
-                inp_err = err;
-                err_stage = "handle";
-                err_msg_type = hdr.type;
-                err_msg_size = hdr.size;
-                goto inp_done;
-            }
+            inp_err = rs_sess_recv_one(s, &s->inp_ch, 1u, 1000u, 1000u, rs_inp_sub_cb, &inp_ctx, &hdr);
+            if (!proven_is_ok(inp_err)) goto inp_done;
+            if (hdr.type == 0u) break;
         }
     }
 
 inp_done:
-    if (!proven_is_ok(inp_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_win_log_appendf_utf8(
-            "WARN",
-            "[Inputs] %s error on %s (msg=%u, size=%u): %s [%s]",
-            err_stage,
-            rs_spice_msg_name(RS_SPICE_CH_INPUTS, err_msg_type),
-            (unsigned)err_msg_type,
-            (unsigned)err_msg_size,
-            proven_err_message(inp_err),
-            proven_err_name(inp_err));
-    }
+    rs_sess_log_channel_end(s, "Inputs", RS_SPICE_CH_INPUTS, err_stage, &hdr, inp_err);
     if (proven_is_ok(inp_err)) {
         (void)rs_input_tracker_release_all(&trk, &s->inp_ch, proven_net_deadline_in(250u));
     }
@@ -308,23 +248,8 @@ DWORD WINAPI rs_webdav_thread_fn(LPVOID param) {
 
     while (proven_is_ok(wd_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
         rs_spice_msg_hdr_t hdr;
-        proven_mem_t body;
-        proven_err_t err = rs_spice_channel_poll_msg(
-            &s->webdav_ch, s->alloc, 50u, 15000u, &hdr, &body);
-        if (err == PROVEN_ERR_AGAIN) continue;
-        if (!proven_is_ok(err)) {
-            wd_err = err;
-            break;
-        }
         rs_wd_msg_ctx_t wmsg_ctx = { .s = s, .demux = &demux, .srv = &srv, .dctx = &dctx };
-        proven_err_t err2 = rs_spice_channel_dispatch_msg(
-            &s->webdav_ch, &hdr, proven_mem_view_from_owned(body),
-            proven_net_deadline_in(3000u), rs_webdav_sub_cb, &wmsg_ctx);
-        if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
-        if (!proven_is_ok(err2)) {
-            wd_err = err2;
-            break;
-        }
+        wd_err = rs_sess_recv_one(s, &s->webdav_ch, 50u, 15000u, 3000u, rs_webdav_sub_cb, &wmsg_ctx, &hdr);
     }
 
     if (!proven_is_ok(wd_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
@@ -376,23 +301,8 @@ DWORD WINAPI rs_scard_thread_fn(LPVOID param) {
         }
 
         rs_spice_msg_hdr_t hdr;
-        proven_mem_t body;
-        proven_err_t err = rs_spice_channel_poll_msg(
-            &s->scard_ch, s->alloc, 50u, 15000u, &hdr, &body);
-        if (err == PROVEN_ERR_AGAIN) continue;
-        if (!proven_is_ok(err)) {
-            sc_err = err;
-            break;
-        }
         rs_scard_msg_ctx_t smsg_ctx = { .sc = sc, .ch = &s->scard_ch };
-        err = rs_spice_channel_dispatch_msg(
-            &s->scard_ch, &hdr, proven_mem_view_from_owned(body),
-            proven_net_deadline_in(3000u), rs_scard_sub_cb, &smsg_ctx);
-        if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
-        if (!proven_is_ok(err)) {
-            sc_err = err;
-            break;
-        }
+        sc_err = rs_sess_recv_one(s, &s->scard_ch, 50u, 15000u, 3000u, rs_scard_sub_cb, &smsg_ctx, &hdr);
     }
 
     if (!proven_is_ok(sc_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {

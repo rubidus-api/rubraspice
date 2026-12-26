@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "rs_vdagent.h"
 
+#include "rs_win_name.h"
 #include "rs_wire.h"
 
 #include <stdio.h>
@@ -16,6 +17,8 @@ void rs_vdagent_rx_init(rs_vdagent_rx_t *rx, proven_allocator_t alloc, size_t ma
 static void rs_vdagent_rx_reset_port(rs_vdagent_rx_t *rx, rs_vdagent_rx_port_t *p) {
     if (rx == nullptr || p == nullptr) return;
     if (p->cur_buf != nullptr && proven_alloc_is_valid(rx->alloc)) {
+        /* often the clipboard */
+        proven_mem_wipe((proven_mem_mut_t){ .ptr = p->cur_buf, .size = p->cur_size });
         rx->alloc.free_fn(rx->alloc.ctx, p->cur_buf);
     }
     memset(p, 0, sizeof(*p));
@@ -596,52 +599,6 @@ proven_err_t rs_vdagent_parse_clipboard_data(
     return PROVEN_OK;
 }
 
-static bool rs_is_win_reserved_name(const char *s, size_t len) {
-    if (s == nullptr || len == 0u) return false;
-    size_t stem_len = len;
-    for (size_t i = 0u; i < len; ++i) {
-        if (s[i] == '.') {
-            stem_len = i;
-            break;
-        }
-    }
-    while (stem_len > 0u && s[stem_len - 1u] == ' ') {
-        --stem_len;
-    }
-    if (stem_len == 5u &&
-        (unsigned char)s[3] == 0xC2u &&
-        ((unsigned char)s[4] == 0xB9u ||
-         (unsigned char)s[4] == 0xB2u ||
-         (unsigned char)s[4] == 0xB3u)) {
-        char pfx[4] = { 0 };
-        for (size_t i = 0u; i < 3u; ++i) {
-            unsigned char c = (unsigned char)s[i];
-            if (c >= 'a' && c <= 'z') c = (unsigned char)(c - ('a' - 'A'));
-            pfx[i] = (char)c;
-        }
-        if (strcmp(pfx, "COM") == 0 || strcmp(pfx, "LPT") == 0) {
-            return true;
-        }
-    }
-    if (stem_len < 3u || stem_len > 4u) return false;
-
-    char up[5] = { 0 };
-    for (size_t i = 0u; i < stem_len; ++i) {
-        unsigned char c = (unsigned char)s[i];
-        if (c >= 'a' && c <= 'z') c = (unsigned char)(c - ('a' - 'A'));
-        up[i] = (char)c;
-    }
-    if (stem_len == 3u) {
-        return strcmp(up, "CON") == 0 || strcmp(up, "PRN") == 0 ||
-               strcmp(up, "AUX") == 0 || strcmp(up, "NUL") == 0;
-    }
-    if ((strncmp(up, "COM", 3) == 0 || strncmp(up, "LPT", 3) == 0) &&
-        up[3] >= '0' && up[3] <= '9') {
-        return true;
-    }
-    return false;
-}
-
 static size_t rs_utf8_seq_len(unsigned char lead) {
     if (lead < 0x80u) return 1u;
     if (lead >= 0xC2u && lead <= 0xDFu) return 2u;
@@ -752,7 +709,7 @@ proven_err_t rs_vdagent_sanitize_filename(
     }
     out[w] = '\0';
     if (w == 0u || strcmp(out, ".") == 0 || strcmp(out, "..") == 0 ||
-        rs_is_win_reserved_name(out, w)) {
+        rs_win_name_is_device(out, w)) {
         out[0] = '\0';
         return PROVEN_ERR_INVALID_ARG;
     }

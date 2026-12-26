@@ -18,8 +18,7 @@ void rs_utf8_to_wide(const char *s, wchar_t *out, size_t cap) {
     if (out == nullptr || cap == 0u) return;
     out[0] = L'\0';
     if (s == nullptr || s[0] == '\0') return;
-    (void)MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
-    out[cap - 1u] = L'\0';
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap) <= 0) out[0] = L'\0';   /* too long: none, not a part */
 }
 
 bool rs_build_localappdata_path(const wchar_t *leaf, wchar_t *out, size_t cap) {

@@ -6,6 +6,25 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.22] - 2026-12-26
+
+### Security
+
+- Shared folder: the rest of a refused or failed upload is thrown away. It was read as new requests before, so that a file with the text of a `DELETE` request could delete a file in a share with write access. This also holds when more connections come at once than the client takes.
+- The memory a server can make the client use for screen surfaces has a total limit, not only one per surface.
+- Clipboard text received from the guest is wiped from memory after use. Release builds have stack protection and checked string functions.
+
+### Fixed
+
+- Closing the session window while a toolbar menu or one of its dialogs was open could crash.
+- Keys and mouse buttons no longer stay pressed in the guest after leaving an extra monitor window, after releasing a button outside the window, or when the connection was too slow to take them.
+- The mouse wheel is no longer far too fast on precision touchpads.
+- Sound comes back when the output device goes away or changes during a session.
+- Shared folder: a file that cannot be read no longer cuts the whole share off; a folder that cannot be listed in full gives an error, not a part of it; too long names, wrong ranges and a full disk are answered as they should be.
+- A copied text over 2 MiB no longer leaves the text before it to be pasted in the guest.
+- A failed save while deleting a connection is said, and the connection stays.
+- `rubraspice-cli`: a script that cannot be read (a folder, no memory, too large) is an error; it ended with 0 without running a line. Scripts from a pipe work. One unreadable connection in `rubraspice.ini` no longer makes the others unusable.
+
 ## [0.2.21] - 2026-12-25
 
 ### Added

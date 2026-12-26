@@ -4,6 +4,7 @@
  * Exit: 0 all ok, 1 a command failed, 2 usage, 3 connect or authentication failed.
  * No password on the command line or in a script; no listener of any kind. */
 
+#include "rs_cli_file.h"
 #include "rs_cli_os.h"
 #include "rs_cli_rec.h"
 #include "rs_cli_sess.h"
@@ -193,35 +194,6 @@ static bool rs_cli_read_password(rs_cli_t *c, char *pw, size_t cap, char *why, s
     return rs_cli_os_ask_password(pw, cap, why, why_cap);
 }
 
-/* ---- files ---- */
-
-typedef struct {
-    uint8_t *ptr;
-    size_t   size;
-} rs_cli_buf_t;
-
-static bool rs_cli_read_file(const char *path, size_t max, rs_cli_buf_t *out) {
-    *out = (rs_cli_buf_t){ 0 };
-    FILE *f = fopen(path, "rb");
-    if (f == nullptr) return false;
-    bool ok = fseek(f, 0, SEEK_END) == 0;
-    long sz = ok ? ftell(f) : -1;
-    ok = ok && sz >= 0 && (size_t)sz <= max && fseek(f, 0, SEEK_SET) == 0;
-    if (ok && sz > 0) {
-        out->ptr = malloc((size_t)sz);
-        ok = out->ptr != nullptr && fread(out->ptr, 1u, (size_t)sz, f) == (size_t)sz;
-        out->size = ok ? (size_t)sz : 0u;
-        if (!ok) { free(out->ptr); out->ptr = nullptr; }
-    }
-    fclose(f);
-    return ok;
-}
-
-static void rs_cli_free(rs_cli_buf_t *m) {
-    free(m->ptr);
-    *m = (rs_cli_buf_t){ 0 };
-}
-
 /* ---- waiting ---- */
 
 static bool rs_cli_pump_for(rs_cli_t *c, uint32_t ms) {
@@ -323,11 +295,16 @@ static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_json_t
         rs_global_settings_t gs;
         rs_profile_list_init(&pl);
         rs_settings_defaults(&gs);
-        proven_err_t perr = rs_config_parse(&pl, &gs, (proven_u8str_view_t){ .ptr = ini.ptr, .size = ini.size });
+        rs_config_keep_t keep;
+        rs_config_keep_init(&keep);   /* as the viewer: one unreadable section does not hide the others */
+        proven_err_t perr = rs_config_parse_keep(&pl, &gs, &keep, proven_heap_allocator(),
+                                                 (proven_u8str_view_t){ .ptr = ini.ptr, .size = ini.size });
         rs_cli_free(&ini);
         const rs_profile_t *p = proven_is_ok(perr) ? rs_profile_list_find(&pl, proven_u8str_view_from_cstr(cmd->text)) : nullptr;
         if (p == nullptr) {
-            if (proven_is_ok(perr)) snprintf(why, cap, "no profile named \"%s\" in %s", cmd->text, path);
+            if (rs_config_keep_has_section(&keep, proven_u8str_view_from_cstr(cmd->text))) {
+                snprintf(why, cap, "profile \"%s\" in %s has a value that cannot be read", cmd->text, path);
+            } else if (proven_is_ok(perr)) snprintf(why, cap, "no profile named \"%s\" in %s", cmd->text, path);
             else snprintf(why, cap, "%s does not parse", path);
             return false;
         }
@@ -1048,14 +1025,10 @@ static void rs_cli_strip_eol(proven_u8str_view_t *v) {
 /* A file: every line in order; stops at the first failure unless --keep-going. */
 static void rs_cli_run_file(rs_cli_t *c) {
     rs_cli_buf_t text = { 0 };
-    if (!rs_cli_read_file(c->args.script_path, 16u * 1024u * 1024u, &text) && text.size == 0u) {
-        FILE *probe = fopen(c->args.script_path, "rb");
-        if (probe == nullptr) {
-            fprintf(stderr, "rubraspice-cli: cannot read %s\n", c->args.script_path);
-            c->exit_code = RS_CLI_EXIT_USAGE;
-            return;
-        }
-        fclose(probe);   /* an empty file */
+    if (!rs_cli_read_file(c->args.script_path, 16u * 1024u * 1024u, &text)) {
+        fprintf(stderr, "rubraspice-cli: cannot read %s (a script is a file of at most 16 MiB)\n", c->args.script_path);
+        c->exit_code = RS_CLI_EXIT_USAGE;
+        return;
     }
     size_t start = 0u;
     uint32_t lineno = 0u;

@@ -20,7 +20,7 @@ struct rs_tunnel {
     proven_cond_t cv;            /* broadcast whenever a connection may have changed */
     proven_thread_t thread;
     bool stopping, stopped;
-    int refs;                    /* 1 until stopped, plus one per open transport */
+    int refs;                    /* 1 until stopped, plus one per open transport and call that waits */
     rs_utcp_t tcp;
 };
 
@@ -215,6 +215,7 @@ proven_err_t rs_tunnel_dial(rs_tunnel_t *t, uint32_t ip, uint16_t port, proven_n
     int id = -1;
     if (t->stopping) err = PROVEN_ERR_INVALID_STATE;
     else if ((id = rs_utcp_connect(&t->tcp, ip, port, now_ms())) < 0) err = PROVEN_ERR_LIMIT;
+    t->refs++;                   /* the transport's; also keeps `t` while this waits and another thread stops it */
     if (proven_is_ok(err)) {
         pump(t, now_ms());
         for (;;) {
@@ -228,12 +229,11 @@ proven_err_t rs_tunnel_dial(rs_tunnel_t *t, uint32_t ip, uint16_t port, proven_n
         }
     }
     if (!proven_is_ok(err)) {
-        proven_mutex_unlock(&t->mu);
         t->alloc.free_fn(t->alloc.ctx, c);
+        if (!unref_locked(t)) proven_mutex_unlock(&t->mu);
         return err;
     }
     *c = (rs_tunnel_conn_t){ .t = t, .id = id };
-    t->refs++;
     proven_mutex_unlock(&t->mu);
     *out = (proven_transport_t){
         .ctx = c, .read_fn = conn_read, .write_fn = conn_write, .shutdown_fn = conn_shutdown, .close_fn = conn_close,
@@ -281,12 +281,17 @@ proven_err_t rs_tunnel_resolve(rs_tunnel_t *t, const uint32_t *servers, size_t s
                                uint32_t *ips, size_t cap, size_t *count) {
     if (!t || !servers || server_count == 0 || !ips || cap == 0 || !count || !rs_dns_name_ok(name)) return PROVEN_ERR_INVALID_ARG;
     proven_err_t err = PROVEN_ERR_NOT_FOUND;
+    proven_mutex_lock(&t->mu);
+    t->refs++;                                           /* `t` lives through all the servers */
+    proven_mutex_unlock(&t->mu);
     for (size_t i = 0; i < server_count; ++i) {
-        if (cancelled && cancelled(ctx)) return PROVEN_ERR_CANCELLED;
+        if (cancelled && cancelled(ctx)) { err = PROVEN_ERR_CANCELLED; break; }
         *count = 0;
         err = ask(t, servers[i], port, name, ips, cap, count);
         if (proven_is_ok(err) || err == PROVEN_ERR_NOT_FOUND) break;
     }
+    proven_mutex_lock(&t->mu);
+    if (!unref_locked(t)) proven_mutex_unlock(&t->mu);
     return err;
 }
 

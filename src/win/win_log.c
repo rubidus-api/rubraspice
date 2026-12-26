@@ -357,7 +357,7 @@ static LRESULT CALLBACK rs_log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             DeleteObject(g_log_ui_font);
             g_log_ui_font = nullptr;
         }
-        return 0;
+        break;
 
     default:
         break;

@@ -3,6 +3,7 @@
 
 #include "proven.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -23,12 +24,6 @@ static bool rs_parse_bool_strict(proven_u8str_view_t v, bool *out_val) {
         return true;
     }
     return false;
-}
-
-static bool rs_parse_bool_view(proven_u8str_view_t v, bool fallback) {
-    bool val = fallback;
-    (void)rs_parse_bool_strict(v, &val);
-    return val;
 }
 
 static proven_err_t rs_copy_clean_path(char *dst, size_t cap, proven_u8str_view_t v) {
@@ -292,203 +287,126 @@ rs_renderer_mode_t rs_renderer_mode_parse(proven_u8str_view_t v) {
     return RS_RENDERER_AUTO;
 }
 
-static proven_err_t rs_apply_setting_kv(
-    rs_global_settings_t *s,
-    proven_u8str_view_t key,
-    proven_u8str_view_t val) {
-    if (s == nullptr) return PROVEN_ERR_INVALID_ARG;
-    if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("default_tls")) != 0) {
-        s->default_tls = rs_parse_bool_view(val, s->default_tls);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("preferred_compression")) != 0) {
-        s->preferred_compression = rs_compression_parse(val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_pinned")) != 0) {
-        s->toolbar_pinned = rs_parse_bool_view(val, s->toolbar_pinned);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("keep_aspect")) != 0) {
-        s->keep_aspect = rs_parse_bool_view(val, s->keep_aspect);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("monitors_one_window")) != 0) {
-        s->monitors_one_window = rs_parse_bool_view(val, s->monitors_one_window);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle")) != 0) {
-        s->toolbar_handle = rs_parse_bool_view(val, s->toolbar_handle);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle_edge")) != 0) {
-        for (int e = 0; e < (int)RS_TB_EDGE_COUNT; ++e) {
-            if (proven_u8str_view_eq_ascii_ci(val, proven_u8str_view_from_cstr(rs_tb_edge_name((rs_tb_edge_t)e))) != 0) {
-                s->toolbar_handle_edge = (rs_tb_edge_t)e;
-            }
+/* ---- the keys of [settings]: the one table that reading, writing and the ini update share ---- */
+
+typedef enum {
+    RS_KEY_BOOL,
+    RS_KEY_U32,        /* not a number: the value is refused */
+    RS_KEY_U32_LAX,    /* not a number: the value before it stays */
+    RS_KEY_DIR,
+    RS_KEY_ENUM,
+} rs_key_kind_t;
+
+typedef struct {
+    const char   *name;
+    rs_key_kind_t kind;
+    size_t        off;                                              /* BOOL, U32, DIR: the member */
+    const char *(*get)(const rs_global_settings_t *s);              /* ENUM */
+    void        (*set)(rs_global_settings_t *s, proven_u8str_view_t v);
+} rs_setting_key_t;
+
+static rs_tb_edge_t rs_tb_edge_parse(proven_u8str_view_t v, rs_tb_edge_t fallback) {
+    for (int e = 0; e < (int)RS_TB_EDGE_COUNT; ++e) {
+        if (proven_u8str_view_eq_ascii_ci(v, proven_u8str_view_from_cstr(rs_tb_edge_name((rs_tb_edge_t)e))) != 0) {
+            return (rs_tb_edge_t)e;
         }
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("toolbar_handle_pos")) != 0) {
-        proven_u32 u = 0u;
-        if (proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
-            s->toolbar_handle_pos = u > RS_TB_HANDLE_POS_MAX ? RS_TB_HANDLE_POS_MAX : u;
-        }
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("scale_mode")) != 0) {
-        s->scale_mode = rs_scale_mode_parse(val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("auto_capture_fullscreen")) != 0) {
-        s->auto_capture_fullscreen = rs_parse_bool_view(val, s->auto_capture_fullscreen);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("capture_on_connect")) != 0) {
-        s->capture_on_connect = rs_parse_bool_view(val, s->capture_on_connect);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("clipboard_mode")) != 0) {
-        s->clipboard_mode = rs_clipboard_mode_parse(val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("file_xfer_enabled")) != 0) {
-        s->file_xfer_enabled = rs_parse_bool_view(val, s->file_xfer_enabled);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("download_policy")) != 0) {
-        s->download_policy = rs_download_policy_parse(val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("download_dir")) != 0) {
-        return rs_copy_clean_path(s->download_dir, sizeof(s->download_dir), val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("force_resolution")) != 0) {
-        s->force_resolution = rs_parse_bool_view(val, s->force_resolution);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("forced_width")) != 0) {
-        proven_u32 u = 0u;
-        if (!proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
-            return PROVEN_ERR_INVALID_FORMAT;
-        }
-        s->forced_width = u;
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("forced_height")) != 0) {
-        proven_u32 u = 0u;
-        if (!proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
-            return PROVEN_ERR_INVALID_FORMAT;
-        }
-        s->forced_height = u;
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("hidpi_sync")) != 0) {
-        s->hidpi_sync = rs_hidpi_sync_parse(val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("renderer")) != 0) {
-        s->renderer = rs_renderer_mode_parse(val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("audio_playback")) != 0) {
-        s->audio_playback_enabled = rs_parse_bool_view(val, s->audio_playback_enabled);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("audio_record")) != 0) {
-        s->audio_record_enabled = rs_parse_bool_view(val, s->audio_record_enabled);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("webdav_enabled")) != 0) {
-        s->webdav_enabled = rs_parse_bool_view(val, s->webdav_enabled);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("webdav_readonly")) != 0) {
-        s->webdav_readonly = rs_parse_bool_view(val, s->webdav_readonly);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("webdav_share_dir")) != 0) {
-        return rs_copy_clean_path(s->webdav_share_dir, sizeof(s->webdav_share_dir), val);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("smartcard_enabled")) != 0) {
-        s->smartcard_enabled = rs_parse_bool_view(val, s->smartcard_enabled);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("log_auto_open_on_error")) != 0) {
-        s->log_auto_open_on_error = rs_parse_bool_view(val, s->log_auto_open_on_error);
-    } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("log_verbose")) != 0) {
-        s->log_verbose = rs_parse_bool_view(val, s->log_verbose);
     }
-    return PROVEN_OK;
+    return fallback;
 }
 
-proven_err_t rs_config_parse(
-    rs_profile_list_t *profiles,
-    rs_global_settings_t *settings,
-    proven_u8str_view_t text) {
-    if (profiles == nullptr || settings == nullptr) {
-        return PROVEN_ERR_INVALID_ARG;
-    }
-    if (text.size > 0u && text.ptr == nullptr) return PROVEN_ERR_INVALID_ARG;
-    if (text.size > 0u && memchr(text.ptr, '\0', text.size) != nullptr) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+#define RS_ENUM_KEY(field, name_fn, parse_expr) \
+    static const char *rs_get_##field(const rs_global_settings_t *s) { return name_fn(s->field); } \
+    static void rs_set_##field(rs_global_settings_t *s, proven_u8str_view_t v) { s->field = parse_expr; }
+RS_ENUM_KEY(preferred_compression, rs_compression_name, rs_compression_parse(v))
+RS_ENUM_KEY(toolbar_handle_edge, rs_tb_edge_name, rs_tb_edge_parse(v, s->toolbar_handle_edge))
+RS_ENUM_KEY(scale_mode, rs_scale_mode_name, rs_scale_mode_parse(v))
+RS_ENUM_KEY(clipboard_mode, rs_clipboard_mode_name, rs_clipboard_mode_parse(v))
+RS_ENUM_KEY(download_policy, rs_download_policy_name, rs_download_policy_parse(v))
+RS_ENUM_KEY(hidpi_sync, rs_hidpi_sync_name, rs_hidpi_sync_parse(v))
+RS_ENUM_KEY(renderer, rs_renderer_mode_name, rs_renderer_mode_parse(v))
+#undef RS_ENUM_KEY
 
-    if (text.size >= 3u &&
-        text.ptr[0] == 0xefu && text.ptr[1] == 0xbbu && text.ptr[2] == 0xbfu) {
-        text = proven_u8str_view_slice(text, 3u, text.size - 3u);
-    }
+#define RS_K(name, kind, field) { name, kind, offsetof(rs_global_settings_t, field), nullptr, nullptr }
+#define RS_E(field) { #field, RS_KEY_ENUM, 0u, rs_get_##field, rs_set_##field }
+static const rs_setting_key_t k_rs_setting_keys[] = {
+    RS_K("default_tls", RS_KEY_BOOL, default_tls),
+    RS_E(preferred_compression),
+    RS_K("toolbar_pinned", RS_KEY_BOOL, toolbar_pinned),
+    RS_K("toolbar_handle", RS_KEY_BOOL, toolbar_handle),
+    RS_K("keep_aspect", RS_KEY_BOOL, keep_aspect),
+    RS_K("monitors_one_window", RS_KEY_BOOL, monitors_one_window),
+    RS_E(toolbar_handle_edge),
+    RS_K("toolbar_handle_pos", RS_KEY_U32_LAX, toolbar_handle_pos),
+    RS_E(scale_mode),
+    RS_K("auto_capture_fullscreen", RS_KEY_BOOL, auto_capture_fullscreen),
+    RS_K("capture_on_connect", RS_KEY_BOOL, capture_on_connect),
+    RS_E(clipboard_mode),
+    RS_K("file_xfer_enabled", RS_KEY_BOOL, file_xfer_enabled),
+    RS_E(download_policy),
+    RS_K("download_dir", RS_KEY_DIR, download_dir),
+    RS_K("force_resolution", RS_KEY_BOOL, force_resolution),
+    RS_K("forced_width", RS_KEY_U32, forced_width),
+    RS_K("forced_height", RS_KEY_U32, forced_height),
+    RS_E(hidpi_sync),
+    RS_E(renderer),
+    RS_K("audio_playback", RS_KEY_BOOL, audio_playback_enabled),
+    RS_K("audio_record", RS_KEY_BOOL, audio_record_enabled),
+    RS_K("webdav_enabled", RS_KEY_BOOL, webdav_enabled),
+    RS_K("webdav_readonly", RS_KEY_BOOL, webdav_readonly),
+    RS_K("webdav_share_dir", RS_KEY_DIR, webdav_share_dir),
+    RS_K("smartcard_enabled", RS_KEY_BOOL, smartcard_enabled),
+    RS_K("log_auto_open_on_error", RS_KEY_BOOL, log_auto_open_on_error),
+    RS_K("log_verbose", RS_KEY_BOOL, log_verbose),
+};
+#undef RS_K
+#undef RS_E
 
-    rs_profile_list_t tmp_profiles;
-    rs_global_settings_t tmp_settings;
-    rs_profile_list_init(&tmp_profiles);
-    rs_settings_defaults(&tmp_settings);
+enum {
+    RS_SETTING_KEYS = sizeof(k_rs_setting_keys) / sizeof(k_rs_setting_keys[0]),
+    RS_DIR_CAP = sizeof(((rs_global_settings_t *)0)->download_dir),
+};
+static_assert(sizeof(((rs_global_settings_t *)0)->webdav_share_dir) == RS_DIR_CAP, "one size for every RS_KEY_DIR");
 
-    if (text.size == 0u) {
-        *profiles = tmp_profiles;
-        *settings = tmp_settings;
-        return PROVEN_OK;
-    }
-
-    enum { SEC_NONE = 0, SEC_SETTINGS = 1, SEC_PROFILE = 2 } sec = SEC_NONE;
-    rs_profile_t cur = { 0 };
-    cur.use_tls = true;
-
-    proven_u8str_view_split_t lines = proven_u8str_view_split(text, PROVEN_LIT("\n"));
-    proven_u8str_view_t raw_line = { 0 };
-    while (proven_u8str_view_split_next(&lines, &raw_line)) {
-        proven_u8str_view_t line = proven_u8str_view_trim(raw_line);
-        if (line.size == 0u || line.ptr[0] == '#' || line.ptr[0] == ';') {
-            continue;
-        }
-        if (line.ptr[0] == '[') {
-            if (line.ptr[line.size - 1u] != ']') {
-                return PROVEN_ERR_INVALID_FORMAT;
+static proven_err_t rs_apply_setting_kv(rs_global_settings_t *s, proven_u8str_view_t key, proven_u8str_view_t val) {
+    for (size_t i = 0u; i < RS_SETTING_KEYS; ++i) {
+        const rs_setting_key_t *k = &k_rs_setting_keys[i];
+        if (proven_u8str_view_eq_ascii_ci(key, proven_u8str_view_from_cstr(k->name)) == 0) continue;
+        void *at = (char *)s + k->off;
+        switch (k->kind) {
+        case RS_KEY_BOOL:
+            (void)rs_parse_bool_strict(val, (bool *)at);   /* any other word: the value before it stays */
+            return PROVEN_OK;
+        case RS_KEY_U32:
+        case RS_KEY_U32_LAX: {
+            proven_u32 u = 0u;
+            if (proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &u))) {
+                *(uint32_t *)at = u;
+                return PROVEN_OK;
             }
-            if (sec == SEC_PROFILE) {
-                proven_err_t err = rs_profile_list_add_or_update(&tmp_profiles, &cur);
-                if (!proven_is_ok(err)) return err;
-            }
-            memset(&cur, 0, sizeof(cur));
-            cur.use_tls = true;
-            proven_u8str_view_t sec_name = proven_u8str_view_trim(
-                proven_u8str_view_slice(line, 1u, line.size - 2u));
-            if (proven_u8str_view_eq_ascii_ci(sec_name, PROVEN_LIT("settings")) != 0) {
-                sec = SEC_SETTINGS;
-            } else {
-                proven_err_t err = rs_copy_section_cstr(cur.name, sizeof(cur.name), sec_name);
-                if (!proven_is_ok(err)) return PROVEN_ERR_INVALID_FORMAT;
-                sec = SEC_PROFILE;
-            }
-            continue;
+            return k->kind == RS_KEY_U32 ? PROVEN_ERR_INVALID_FORMAT : PROVEN_OK;
         }
-
-        if (sec == SEC_NONE) {
-            return PROVEN_ERR_INVALID_FORMAT;
-        }
-        proven_size_t eq_idx = proven_u8str_view_find(line, 0u, PROVEN_LIT("="));
-        if (eq_idx == PROVEN_INDEX_NOT_FOUND) {
-            return PROVEN_ERR_INVALID_FORMAT;
-        }
-        proven_u8str_view_t key = proven_u8str_view_trim(
-            proven_u8str_view_slice(line, 0u, eq_idx));
-        if (key.size == 0u) {
-            return PROVEN_ERR_INVALID_FORMAT;
-        }
-        proven_u8str_view_t val = proven_u8str_view_trim(
-            proven_u8str_view_slice(line, eq_idx + 1u, line.size - (eq_idx + 1u)));
-
-        if (sec == SEC_SETTINGS) {
-            proven_err_t err = rs_apply_setting_kv(&tmp_settings, key, val);
-            if (!proven_is_ok(err)) return err;
-        } else {
-            if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("host")) != 0) {
-                if (!proven_is_ok(rs_copy_section_cstr(cur.host, sizeof(cur.host), val))) {
-                    return PROVEN_ERR_INVALID_FORMAT;
-                }
-            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("port")) != 0) {
-                proven_u32 port_u32 = 0u;
-                if (!proven_is_ok(proven_u8str_view_parse_u32(val, 10u, nullptr, &port_u32)) ||
-                    port_u32 == 0u || port_u32 > 65535u) {
-                    return PROVEN_ERR_INVALID_FORMAT;
-                }
-                cur.port = (uint16_t)port_u32;
-            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("tls")) != 0) {
-                bool tls_v = true;
-                if (!rs_parse_bool_strict(val, &tls_v)) {
-                    return PROVEN_ERR_INVALID_FORMAT;
-                }
-                cur.use_tls = tls_v;
-            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("ca_path")) != 0) {
-                if (!proven_is_ok(rs_copy_section_cstr(cur.ca_path, sizeof(cur.ca_path), val))) {
-                    return PROVEN_ERR_INVALID_FORMAT;
-                }
-            } else if (proven_u8str_view_eq_ascii_ci(key, PROVEN_LIT("wg_conf_sealed")) != 0) {
-                if (!proven_is_ok(rs_copy_section_cstr(cur.wg_conf_sealed, sizeof(cur.wg_conf_sealed), val))) {
-                    return PROVEN_ERR_INVALID_FORMAT;
-                }
-            }
+        case RS_KEY_DIR:
+            return rs_copy_clean_path((char *)at, RS_DIR_CAP, val);
+        case RS_KEY_ENUM:
+            k->set(s, val);
+            return PROVEN_OK;
         }
     }
+    return PROVEN_OK;   /* a key this version does not know */
+}
 
-    if (sec == SEC_PROFILE) {
-        proven_err_t err = rs_profile_list_add_or_update(&tmp_profiles, &cur);
-        if (!proven_is_ok(err)) return err;
+/* The value as written to the file; `num` holds a number. */
+static const char *rs_setting_text(const rs_global_settings_t *s, const rs_setting_key_t *k, char num[16]) {
+    const void *at = (const char *)s + k->off;
+    switch (k->kind) {
+    case RS_KEY_BOOL: return *(const bool *)at ? "1" : "0";
+    case RS_KEY_DIR:  return (const char *)at;
+    case RS_KEY_ENUM: return k->get(s);
+    case RS_KEY_U32:
+    case RS_KEY_U32_LAX: break;
     }
-    rs_settings_normalize(&tmp_settings);
-    *profiles = tmp_profiles;
-    *settings = tmp_settings;
-    return PROVEN_OK;
+    snprintf(num, 16u, "%u", (unsigned)*(const uint32_t *)at);
+    return num;
 }
 
 static proven_err_t rs_cfg_append_kv(
@@ -523,44 +441,13 @@ proven_err_t rs_config_format(
     if (!proven_is_ok(created.err)) return created.err;
     proven_u8str_t s = created.value;
 
-    char w_buf[16];
-    char h_buf[16];
-    char tbp_buf[16];
-    snprintf(tbp_buf, sizeof(tbp_buf), "%u", (unsigned)norm.toolbar_handle_pos);
-    snprintf(w_buf, sizeof(w_buf), "%u", (unsigned)norm.forced_width);
-    snprintf(h_buf, sizeof(h_buf), "%u", (unsigned)norm.forced_height);
-
-    proven_err_t err = PROVEN_OK;
-    if (!proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("[settings]\n"))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "default_tls", norm.default_tls ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "preferred_compression", rs_compression_name(norm.preferred_compression))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_pinned", norm.toolbar_pinned ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle", norm.toolbar_handle ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "keep_aspect", norm.keep_aspect ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "monitors_one_window", norm.monitors_one_window ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_edge", rs_tb_edge_name(norm.toolbar_handle_edge))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "toolbar_handle_pos", tbp_buf)) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "scale_mode", rs_scale_mode_name(norm.scale_mode))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "auto_capture_fullscreen", norm.auto_capture_fullscreen ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "capture_on_connect", norm.capture_on_connect ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "clipboard_mode", rs_clipboard_mode_name(norm.clipboard_mode))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "file_xfer_enabled", norm.file_xfer_enabled ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "download_policy", rs_download_policy_name(norm.download_policy))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "download_dir", norm.download_dir)) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "force_resolution", norm.force_resolution ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "forced_width", w_buf)) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "forced_height", h_buf)) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "hidpi_sync", rs_hidpi_sync_name(norm.hidpi_sync))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "renderer", rs_renderer_mode_name(norm.renderer))) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "audio_playback", norm.audio_playback_enabled ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "audio_record", norm.audio_record_enabled ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "webdav_enabled", norm.webdav_enabled ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "webdav_readonly", norm.webdav_readonly ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "webdav_share_dir", norm.webdav_share_dir)) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "smartcard_enabled", norm.smartcard_enabled ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "log_auto_open_on_error", norm.log_auto_open_on_error ? "1" : "0")) ||
-        !proven_is_ok(err = rs_cfg_append_kv(alloc, &s, "log_verbose", norm.log_verbose ? "1" : "0")) ||
-        !proven_is_ok(err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\n")))) {
+    proven_err_t err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("[settings]\n"));
+    for (size_t i = 0u; proven_is_ok(err) && i < RS_SETTING_KEYS; ++i) {
+        char num[16];
+        err = rs_cfg_append_kv(alloc, &s, k_rs_setting_keys[i].name, rs_setting_text(&norm, &k_rs_setting_keys[i], num));
+    }
+    if (proven_is_ok(err)) err = proven_u8str_append_grow(alloc, &s, PROVEN_LIT("\n"));
+    if (!proven_is_ok(err)) {
         proven_u8str_destroy(alloc, &s);
         return err;
     }
@@ -577,15 +464,6 @@ proven_err_t rs_config_format(
 }
 
 /* ---- ini-lines: the file stays as it is, only changed values are written (R3.14) ---- */
-
-static const char *const k_rs_setting_keys[] = {
-    "default_tls", "preferred_compression", "toolbar_pinned", "toolbar_handle", "keep_aspect",
-    "toolbar_handle_edge", "toolbar_handle_pos", "scale_mode", "auto_capture_fullscreen",
-    "capture_on_connect", "clipboard_mode", "file_xfer_enabled", "download_policy", "download_dir",
-    "force_resolution", "forced_width", "forced_height", "hidpi_sync", "renderer", "audio_playback",
-    "audio_record", "webdav_enabled", "webdav_readonly", "webdav_share_dir", "smartcard_enabled",
-    "log_auto_open_on_error", "log_verbose", "monitors_one_window",
-};
 
 static const char *const k_rs_profile_keys[] = { "host", "port", "tls", "ca_path", "wg_conf_sealed" };
 
@@ -667,6 +545,7 @@ typedef enum { RS_SEC_SETTINGS = 0, RS_SEC_PROFILE, RS_SEC_BAD } rs_sec_kind_t;
 
 typedef struct {
     rs_profile_list_t     *profiles;
+    bool                   strict;
     rs_config_keep_t      *keep;       /* may be nullptr */
     rs_sec_kind_t         *kinds;      /* per header, may be nullptr */
     size_t                 kinds_cap;
@@ -684,7 +563,7 @@ static void rs_keep_kind(rs_keep_parse_t *st, size_t h, rs_sec_kind_t k) {
 static proven_err_t rs_keep_end_profile(rs_keep_parse_t *st) {
     if (!st->cur_bad) {
         proven_err_t add = rs_profile_list_add_or_update(st->profiles, &st->cur);
-        if (add == PROVEN_ERR_NOMEM) return add;
+        if (add == PROVEN_ERR_NOMEM || (st->strict && !proven_is_ok(add))) return add;
         st->cur_bad = !proven_is_ok(add);
     }
     rs_keep_kind(st, st->header, st->cur_bad ? RS_SEC_BAD : RS_SEC_PROFILE);
@@ -737,9 +616,19 @@ static bool rs_keep_profile_kv(rs_profile_t *cur, proven_u8str_view_t key, prove
     return true;   /* a key this version does not know */
 }
 
-static proven_u8str_view_t rs_strip_bom(proven_u8str_view_t *text);
+static proven_u8str_view_t rs_strip_bom(proven_u8str_view_t *text) {
+    if (text->size >= 3u && text->ptr[0] == 0xefu && text->ptr[1] == 0xbbu && text->ptr[2] == 0xbfu) {
+        proven_u8str_view_t bom = { .ptr = text->ptr, .size = 3u };
+        *text = proven_u8str_view_slice(*text, 3u, text->size - 3u);
+        return bom;
+    }
+    return (proven_u8str_view_t){ 0 };
+}
 
+/* The one reader of the format. `strict`: the first thing that cannot be read is the error. Otherwise
+ * such a profile is named in `keep` and left out, and a refused setting keeps its default. */
 static proven_err_t rs_config_parse_impl(
+    bool strict,
     rs_profile_list_t *profiles,
     rs_global_settings_t *settings,
     rs_config_keep_t *keep,
@@ -752,7 +641,7 @@ static proven_err_t rs_config_parse_impl(
 
     rs_profile_list_init(profiles);
     rs_settings_defaults(settings);
-    rs_keep_parse_t st = { .profiles = profiles, .keep = keep, .kinds = kinds, .kinds_cap = kinds_cap };
+    rs_keep_parse_t st = { .strict = strict, .profiles = profiles, .keep = keep, .kinds = kinds, .kinds_cap = kinds_cap };
     enum { SEC_NONE = 0, SEC_SETTINGS = 1, SEC_PROFILE = 2 } sec = SEC_NONE;
     size_t headers = 0u;
     proven_err_t err = PROVEN_OK;
@@ -776,20 +665,29 @@ static proven_err_t rs_config_parse_impl(
             st.cur.use_tls = true;
             st.cur_name = name;
             st.cur_bad = !proven_is_ok(rs_copy_section_cstr(st.cur.name, sizeof(st.cur.name), name));
+            if (strict && st.cur_bad) return PROVEN_ERR_INVALID_FORMAT;
             continue;
         }
-        if (sec == SEC_NONE) continue;
         if (line.size == 0u || line.ptr[0] == '#' || line.ptr[0] == ';') continue;
+        if (sec == SEC_NONE) {
+            if (strict) return PROVEN_ERR_INVALID_FORMAT;
+            continue;
+        }
         if (sec == SEC_PROFILE && st.cur_bad) continue;
 
         proven_u8str_view_t key = { 0 }, val = { 0 };
         bool kv = rs_ini_kv(line, &key, &val);
+        if (!kv && strict) return PROVEN_ERR_INVALID_FORMAT;
         if (kv && rs_secret_key(key)) continue;   /* never read, never written */
         if (sec == SEC_SETTINGS) {
-            if (kv) (void)rs_apply_setting_kv(settings, key, val);   /* a refused value keeps the default */
+            proven_err_t refused = kv ? rs_apply_setting_kv(settings, key, val) : PROVEN_OK;
+            if (strict && !proven_is_ok(refused)) return refused;
             continue;
         }
-        if (!kv || !rs_keep_profile_kv(&st.cur, key, val)) st.cur_bad = true;
+        if (!kv || !rs_keep_profile_kv(&st.cur, key, val)) {
+            if (strict) return PROVEN_ERR_INVALID_FORMAT;
+            st.cur_bad = true;
+        }
     }
     if (proven_is_ok(err) && sec == SEC_PROFILE) err = rs_keep_end_profile(&st);
     if (!proven_is_ok(err)) return err;
@@ -797,13 +695,18 @@ static proven_err_t rs_config_parse_impl(
     return PROVEN_OK;
 }
 
-static proven_u8str_view_t rs_strip_bom(proven_u8str_view_t *text) {
-    if (text->size >= 3u && text->ptr[0] == 0xefu && text->ptr[1] == 0xbbu && text->ptr[2] == 0xbfu) {
-        proven_u8str_view_t bom = { .ptr = text->ptr, .size = 3u };
-        *text = proven_u8str_view_slice(*text, 3u, text->size - 3u);
-        return bom;
-    }
-    return (proven_u8str_view_t){ 0 };
+proven_err_t rs_config_parse(
+    rs_profile_list_t *profiles,
+    rs_global_settings_t *settings,
+    proven_u8str_view_t text) {
+    if (profiles == nullptr || settings == nullptr) return PROVEN_ERR_INVALID_ARG;
+    rs_profile_list_t tmp;
+    rs_global_settings_t tmp_set;
+    proven_err_t err = rs_config_parse_impl(true, &tmp, &tmp_set, nullptr, nullptr, 0u, text);
+    if (!proven_is_ok(err)) return err;
+    *profiles = tmp;
+    *settings = tmp_set;
+    return PROVEN_OK;
 }
 
 proven_err_t rs_config_parse_keep(
@@ -820,7 +723,7 @@ proven_err_t rs_config_parse_keep(
     if (!proven_is_ok(m.err)) return m.err;
     rs_profile_list_t *tmp = (rs_profile_list_t *)m.value.ptr;
     rs_global_settings_t tmp_set;
-    proven_err_t err = rs_config_parse_impl(tmp, &tmp_set, keep, nullptr, 0u, text);
+    proven_err_t err = rs_config_parse_impl(false, tmp, &tmp_set, keep, nullptr, 0u, text);
     if (proven_is_ok(err)) {
         *profiles = *tmp;
         *settings = tmp_set;
@@ -855,7 +758,7 @@ typedef struct {
     uint32_t            next;
 } rs_ins_t;
 
-enum { RS_INS_CAP = (sizeof(k_rs_setting_keys) / sizeof(k_rs_setting_keys[0])) +
+enum { RS_INS_CAP = RS_SETTING_KEYS +
                     (sizeof(k_rs_profile_keys) / sizeof(k_rs_profile_keys[0])) * RS_MAX_PROFILES };
 
 typedef struct {
@@ -1018,16 +921,16 @@ static proven_err_t rs_upd_plan(
         if (u->kinds[h] == RS_SEC_SETTINGS) last_set = h;
     }
     *new_settings_needed = false;
-    for (size_t k = 0u; proven_is_ok(err) && k < sizeof(k_rs_setting_keys) / sizeof(k_rs_setting_keys[0]); ++k) {
+    for (size_t k = 0u; proven_is_ok(err) && k < RS_SETTING_KEYS; ++k) {
         proven_u8str_view_t ov = { 0 }, nv = { 0 };
-        bool ho = rs_fmt_get(old_fmt, nullptr, k_rs_setting_keys[k], &ov);
-        bool hn = rs_fmt_get(new_fmt, nullptr, k_rs_setting_keys[k], &nv);
+        bool ho = rs_fmt_get(old_fmt, nullptr, k_rs_setting_keys[k].name, &ov);
+        bool hn = rs_fmt_get(new_fmt, nullptr, k_rs_setting_keys[k].name, &nv);
         if (ho == hn && (!hn || proven_u8str_view_eq(ov, nv) != 0)) continue;
         if (last_set == UINT32_MAX) {
             *new_settings_needed = true;
             continue;
         }
-        err = rs_upd_key(u, rs_sec_is_settings, 0u, k_rs_setting_keys[k], hn, nv, rs_sec_anchor(u, last_set));
+        err = rs_upd_key(u, rs_sec_is_settings, 0u, k_rs_setting_keys[k].name, hn, nv, rs_sec_anchor(u, last_set));
     }
     /* Profiles: the last readable section of a name is the one the parser keeps. */
     for (uint32_t h = 0u; proven_is_ok(err) && h < u->nh; ++h) {
@@ -1197,7 +1100,7 @@ static proven_err_t rs_cfg_reorder(
     proven_u8str_view_t bom = rs_strip_bom(&text);
     u->text = text;
     proven_err_t err = rs_upd_scan(u, alloc);
-    if (proven_is_ok(err)) err = rs_config_parse_impl(now, &set, nullptr, u->kinds, u->nh, proven_u8str_as_view(io));
+    if (proven_is_ok(err)) err = rs_config_parse_impl(false, now, &set, nullptr, u->kinds, u->nh, proven_u8str_as_view(io));
     bool same = !proven_is_ok(err) || now->count != profiles->count;
     if (!same) {
         same = true;
@@ -1284,7 +1187,7 @@ proven_err_t rs_config_update(
     u->text = text;
     proven_err_t err = rs_upd_scan(u, alloc);
     rs_global_settings_t old_s;
-    if (proven_is_ok(err)) err = rs_config_parse_impl(old_p, &old_s, nullptr, u->kinds, u->nh, original);
+    if (proven_is_ok(err)) err = rs_config_parse_impl(false, old_p, &old_s, nullptr, u->kinds, u->nh, original);
     if (proven_is_ok(err)) err = rs_config_format(old_p, &old_s, alloc, &old_fmt);
     if (proven_is_ok(err)) err = rs_config_format(profiles, settings, alloc, &new_fmt);
     bool new_settings = false;
@@ -1309,12 +1212,12 @@ proven_err_t rs_config_update(
         proven_u8str_view_t nf = proven_u8str_as_view(&new_fmt), of = proven_u8str_as_view(&old_fmt);
         err = rs_out_block_gap(alloc, &res, eol);
         if (proven_is_ok(err)) err = rs_out_lines(alloc, &res, PROVEN_LIT("[settings]\n"), eol);
-        for (size_t k = 0u; proven_is_ok(err) && k < sizeof(k_rs_setting_keys) / sizeof(k_rs_setting_keys[0]); ++k) {
+        for (size_t k = 0u; proven_is_ok(err) && k < RS_SETTING_KEYS; ++k) {
             proven_u8str_view_t ov = { 0 }, nv = { 0 };
-            bool ho = rs_fmt_get(of, nullptr, k_rs_setting_keys[k], &ov);
-            bool hn = rs_fmt_get(nf, nullptr, k_rs_setting_keys[k], &nv);
+            bool ho = rs_fmt_get(of, nullptr, k_rs_setting_keys[k].name, &ov);
+            bool hn = rs_fmt_get(nf, nullptr, k_rs_setting_keys[k].name, &nv);
             if (!hn || (ho && proven_u8str_view_eq(ov, nv) != 0)) continue;
-            if (!proven_is_ok(err = proven_u8str_append_grow(alloc, &res, proven_u8str_view_from_cstr(k_rs_setting_keys[k]))) ||
+            if (!proven_is_ok(err = proven_u8str_append_grow(alloc, &res, proven_u8str_view_from_cstr(k_rs_setting_keys[k].name))) ||
                 !proven_is_ok(err = proven_u8str_append_grow(alloc, &res, PROVEN_LIT("="))) ||
                 !proven_is_ok(err = proven_u8str_append_grow(alloc, &res, nv))) {
                 break;

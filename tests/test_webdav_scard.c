@@ -183,16 +183,28 @@ static proven_err_t mock_list_dir(void *ctx, const char *rel, rs_webdav_entry_t 
     return PROVEN_OK;
 }
 
-static proven_err_t mock_read_range(void *ctx, const char *rel, uint64_t off, uint8_t *buf, size_t want, size_t *got) {
+static proven_err_t mock_get_open(void *ctx, const char *rel, void **out_h, rs_webdav_entry_t *out_st) {
     mock_wd_env_t *e = (mock_wd_env_t *)ctx;
     mock_wd_node_t *n = mock_find(e, rel);
-    if (n == nullptr || n->is_dir) return PROVEN_ERR_NOT_FOUND;
+    if (n == nullptr) return PROVEN_ERR_NOT_FOUND;
+    *out_h = n;
+    return mock_stat(ctx, rel, out_st);
+}
+
+static proven_err_t mock_get_read(void *ctx, void *h, uint64_t off, uint8_t *buf, size_t want, size_t *got) {
+    (void)ctx;
+    const mock_wd_node_t *n = (const mock_wd_node_t *)h;
     if (off >= n->size) { *got = 0u; return PROVEN_OK; }
     size_t avail = n->size - (size_t)off;
     size_t take = (avail < want) ? avail : want;
     memcpy(buf, n->data + off, take);
     *got = take;
     return PROVEN_OK;
+}
+
+static void mock_get_close(void *ctx, void *h) {
+    (void)ctx;
+    (void)h;
 }
 
 static proven_err_t mock_put_open(void *ctx, const char *rel, void **out_h, bool *out_existed) {
@@ -309,7 +321,9 @@ static int test_webdav_http_methods(void) {
         .ctx = env,
         .stat = mock_stat,
         .list_dir = mock_list_dir,
-        .read_range = mock_read_range,
+        .get_open = mock_get_open,
+        .get_read = mock_get_read,
+        .get_close = mock_get_close,
         .put_open = mock_put_open,
         .put_write = mock_put_write,
         .put_close = mock_put_close,
@@ -506,7 +520,9 @@ static int test_webdav_hardening_4b(void) {
         .ctx = env,
         .stat = mock_stat,
         .list_dir = mock_list_dir,
-        .read_range = mock_read_range,
+        .get_open = mock_get_open,
+        .get_read = mock_get_read,
+        .get_close = mock_get_close,
         .put_open = mock_put_open,
         .put_write = mock_put_write,
         .put_close = mock_put_close,
@@ -677,6 +693,184 @@ static int test_webdav_hardening_4b(void) {
     return 0;
 }
 
+static proven_err_t wd_send(rs_webdav_server_t *srv, int64_t id, const char *text) {
+    return rs_webdav_server_on_frame(
+        srv, id, (proven_mem_view_t){ .ptr = (const uint8_t *)text, .size = strlen(text) });
+}
+
+static proven_err_t failing_put_write(void *ctx, void *h, const uint8_t *d, size_t len) {
+    (void)ctx; (void)h; (void)d; (void)len;
+    return PROVEN_ERR_NO_SPACE;
+}
+
+static proven_err_t failing_get_read(void *ctx, void *h, uint64_t off, uint8_t *buf, size_t want, size_t *got) {
+    (void)ctx; (void)h; (void)off; (void)buf; (void)want;
+    *got = 0u;
+    return PROVEN_ERR_IO;
+}
+
+/* A folder with `*ctx` files; cap too small is an error, never a short list. */
+static proven_err_t big_stat(void *ctx, const char *rel, rs_webdav_entry_t *out) {
+    (void)ctx; (void)rel;
+    memset(out, 0, sizeof(*out));
+    out->is_dir = true;
+    return PROVEN_OK;
+}
+
+static proven_err_t big_list(void *ctx, const char *rel, rs_webdav_entry_t *out, size_t cap, size_t *out_n) {
+    (void)rel;
+    const size_t total = *(const size_t *)ctx;
+    *out_n = 0u;
+    if (cap < total) return PROVEN_ERR_OUT_OF_BOUNDS;
+    for (size_t i = 0u; i < total; ++i) {
+        memset(&out[i], 0, sizeof(out[i]));
+        snprintf(out[i].name, sizeof(out[i].name), "f%zu", i);
+    }
+    *out_n = total;
+    return PROVEN_OK;
+}
+
+typedef struct {
+    size_t n;
+    char   first[256];
+    char   tail[64];      /* the last bytes, across frames */
+} big_tx_t;
+
+static proven_err_t big_tx(void *ctx, proven_mem_view_t f) {
+    big_tx_t *t = (big_tx_t *)ctx;
+    size_t sz = f.size - RS_WEBDAV_MUX_HDR_BYTES;
+    const char *p = (const char *)f.ptr + RS_WEBDAV_MUX_HDR_BYTES;
+    if (t->n == 0u && sz > 0u) snprintf(t->first, sizeof(t->first), "%.*s", (int)(sz < 255u ? sz : 255u), p);
+    if (sz >= sizeof(t->tail)) {
+        memcpy(t->tail, p + sz - (sizeof(t->tail) - 1u), sizeof(t->tail) - 1u);
+    }
+    t->n += sz;
+    return PROVEN_OK;
+}
+
+/* RFC-0006 H-01, M-02, M-03, M-04, M-09, L-05 */
+static int test_webdav_review(void) {
+    mock_wd_env_t *env = (mock_wd_env_t *)calloc(1u, sizeof(*env));
+    ASSERT_TRUE(env != nullptr);
+    ASSERT_TRUE(proven_is_ok(mock_mkdir(env, "keep")));
+    rs_webdav_fs_t fs = {
+        .ctx = env, .stat = mock_stat, .list_dir = mock_list_dir,
+        .get_open = mock_get_open, .get_read = mock_get_read, .get_close = mock_get_close,
+        .put_open = mock_put_open, .put_write = failing_put_write, .put_close = mock_put_close,
+        .mkdir = mock_mkdir, .remove = mock_remove, .move = mock_move, .copy = mock_copy,
+    };
+    static const char k_evil[] = "DELETE /keep HTTP/1.1\r\n\r\n";
+    rs_webdav_server_t srv;
+    rs_webdav_server_init(&srv, proven_heap_allocator(), &fs, false, mock_tx_mux, env);
+
+    /* H-01: the body of a refused PUT is never read as a request. Refused before the body: */
+    char req[256];
+    snprintf(req, sizeof(req), "PUT /CON HTTP/1.1\r\nContent-Length: %zu\r\n\r\n", 2u * strlen(k_evil));
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 1, req)));
+    ASSERT_TRUE(strstr(env->out_http, "403 Forbidden") != nullptr && !env->saw_close);
+    size_t answered = env->out_len;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 1, k_evil)));
+    ASSERT_TRUE(!env->saw_close);
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 1, k_evil)));
+    ASSERT_TRUE(mock_find(env, "keep") != nullptr && env->out_len == answered);
+    ASSERT_TRUE(env->saw_close);                       /* closed once the whole body has come */
+
+    /* failed in the middle (disk full: 507), Content-Length and chunked: */
+    env->out_len = 0u;
+    env->saw_close = false;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 2, "PUT /a HTTP/1.1\r\nContent-Length: 1000\r\n\r\nxx")));
+    ASSERT_TRUE(strstr(env->out_http, "507 ") != nullptr);
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 2, k_evil)));
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 3, "PUT /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")));
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 3, k_evil)));
+    /* a body the server does not take (non-PUT), and headers without an end: */
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 4, "PROPFIND / HTTP/1.1\r\nContent-Length: 99999\r\n\r\n")));
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 4, k_evil)));
+    ASSERT_TRUE(mock_find(env, "keep") != nullptr);
+    /* the guest closing the connection frees the id for a new one */
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 2, "")));
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 2, "OPTIONS / HTTP/1.1\r\n\r\n")));
+    ASSERT_TRUE(strstr(env->out_http, "200 OK") != nullptr);
+
+    /* More connections than the server takes: refused with a 503, their body is dropped too. */
+    rs_webdav_server_close_all(&srv);
+    srv.fs.put_write = mock_put_write;
+    for (int64_t id = 100; id < 100 + (int64_t)RS_WEBDAV_MAX_CLIENTS; ++id) {
+        ASSERT_TRUE(proven_is_ok(wd_send(&srv, id, "GET / HT")));
+    }
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 200, "PUT /b HTTP/1.1\r\nContent-Length: 1000\r\n\r\n")));
+    ASSERT_TRUE(strstr(env->out_http, "503 ") != nullptr);
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 100, "")));
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 200, k_evil)));
+    ASSERT_TRUE(mock_find(env, "keep") != nullptr);
+    rs_webdav_server_close_all(&srv);
+
+    /* M-09: with every slot taken the connection is refused at once. What it still sends is not a
+     * request either, also after the slots are free again. */
+    const int64_t late = 1000 + (int64_t)RS_WEBDAV_CLIENT_SLOTS;
+    for (int64_t id = 1000; id <= late; ++id) {
+        ASSERT_TRUE(proven_is_ok(wd_send(&srv, id, "PUT /CON HTTP/1.1\r\nContent-Length: 1000\r\n\r\n")));
+    }
+    for (int64_t id = 1000; id < late; ++id) ASSERT_TRUE(proven_is_ok(wd_send(&srv, id, "")));
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, late, k_evil)));
+    ASSERT_TRUE(mock_find(env, "keep") != nullptr);
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, late, "")));   /* closed by the guest: an ordinary number again */
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, late, "OPTIONS / HTTP/1.1\r\n\r\n")));
+    ASSERT_TRUE(strstr(env->out_http, "200 OK") != nullptr);
+    rs_webdav_server_close_all(&srv);
+
+    /* M-02: a Destination that does not fit is refused, not cut */
+    char *longreq = (char *)calloc(1u, 8192u);
+    ASSERT_TRUE(longreq != nullptr);
+    strcpy(longreq, "MOVE /keep HTTP/1.1\r\nDestination: http://h/d");
+    for (size_t i = 0u; i < 1500u; ++i) strcat(longreq, "/.");   /* "." segments vanish: the cut path is valid */
+    strcat(longreq, "/other\r\n\r\n");
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 5, longreq)));
+    free(longreq);
+    ASSERT_TRUE(strstr(env->out_http, "400 Bad Request") != nullptr);
+    ASSERT_TRUE(mock_find(env, "keep") != nullptr);
+
+    /* L-05: HEAD errors carry no body; a Range that is no byte range is ignored, one past the end is 416 */
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 6, "HEAD /none HTTP/1.1\r\n\r\n")));
+    ASSERT_TRUE(strstr(env->out_http, "404 Not Found") != nullptr);
+    ASSERT_TRUE(strcmp(env->out_http + env->out_len - 4u, "\r\n\r\n") == 0);
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 7, "PUT /r HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")));
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 7, "GET /r HTTP/1.1\r\nRange: lines=1-2\r\n\r\n")));
+    ASSERT_TRUE(strstr(env->out_http, "200 OK") != nullptr);
+    env->out_len = 0u;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 7, "GET /r HTTP/1.1\r\nRange: bytes=9-\r\n\r\n")));
+    ASSERT_TRUE(strstr(env->out_http, "416 ") != nullptr);
+
+    /* M-03: a file that cannot be read ends its own connection, not the channel */
+    srv.fs.get_read = failing_get_read;
+    env->saw_close = false;
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 8, "GET /r HTTP/1.1\r\n\r\n")));
+    ASSERT_TRUE(env->saw_close);
+    rs_webdav_server_destroy(&srv);
+    free(env);
+
+    /* M-04: a folder larger than the first list is listed whole; one past the limit is an error */
+    size_t total = 5000u;
+    rs_webdav_fs_t bfs = { .ctx = &total, .stat = big_stat, .list_dir = big_list };
+    big_tx_t tx = { 0 };
+    rs_webdav_server_init(&srv, proven_heap_allocator(), &bfs, true, big_tx, &tx);
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 1, "PROPFIND / HTTP/1.1\r\nDepth: 1\r\n\r\n")));
+    ASSERT_TRUE(strstr(tx.first, "207 ") != nullptr && tx.n > 5000u * 200u);
+    ASSERT_TRUE(strstr(tx.tail, "</D:multistatus>") != nullptr);
+    total = (size_t)RS_WEBDAV_LIST_MAX + 1u;
+    tx = (big_tx_t){ 0 };
+    ASSERT_TRUE(proven_is_ok(wd_send(&srv, 2, "PROPFIND / HTTP/1.1\r\nDepth: 1\r\n\r\n")));
+    ASSERT_TRUE(strstr(tx.first, "507 ") != nullptr);
+    rs_webdav_server_destroy(&srv);
+    return 0;
+}
+
 static int test_smartcard_and_settings(void) {
     uint8_t buf[256];
     size_t len = 0u;
@@ -801,6 +995,7 @@ int test_webdav_scard_run_all(void) {
     if (test_webdav_path_jail() != 0) return 1;
     if (test_webdav_http_methods() != 0) return 1;
     if (test_webdav_hardening_4b() != 0) return 1;
+    if (test_webdav_review() != 0) return 1;
     if (test_smartcard_and_settings() != 0) return 1;
     if (test_share_state() != 0) return 1;
     printf("rubraspice test_webdav_scard: all WebDAV and Smartcard tests passed\n");

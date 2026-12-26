@@ -386,7 +386,7 @@ static LRESULT CALLBACK rs_gh_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             DeleteObject(g_gh_mono_font);
             g_gh_mono_font = nullptr;
         }
-        return 0;
+        break;
 
     default:
         break;

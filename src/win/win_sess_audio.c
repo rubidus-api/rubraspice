@@ -78,51 +78,17 @@ DWORD WINAPI rs_pb_thread_fn(LPVOID param) {
     rs_audio_playback_init(&ctx.st);
     rs_win_audio_out_init(&ctx.out, s->alloc);
 
-    proven_err_t pb_err = PROVEN_OK;
-    const char *err_stage = "recv";
-    uint16_t err_msg_type = 0u;
-    uint32_t err_msg_size = 0u;
-    while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0 &&
+    proven_err_t err = PROVEN_OK;
+    rs_spice_msg_hdr_t hdr = { 0 };
+    while (proven_is_ok(err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0 &&
            InterlockedCompareExchange(&s->pb_up, 0, 0) != 0) {
-        rs_spice_msg_hdr_t hdr;
-        proven_mem_t body;
-        proven_err_t err = rs_spice_channel_poll_msg(
-            &s->pb_ch, s->alloc, 25u, 3000u, &hdr, &body);
-        if (err == PROVEN_ERR_AGAIN) continue;
-        if (!proven_is_ok(err)) {
-            pb_err = err;
-            err_stage = "recv";
-            break;
-        }
-        err = rs_spice_channel_dispatch_msg(
-            &s->pb_ch, &hdr, proven_mem_view_from_owned(body),
-            proven_net_deadline_in(2000u), rs_pb_sub_cb, &ctx);
-        if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
-
+        err = rs_sess_recv_one(s, &s->pb_ch, 25u, 3000u, 2000u, rs_pb_sub_cb, &ctx, &hdr);
+        if (hdr.type == 0u) continue;
         EnterCriticalSection(&s->audio_lock);
         s->pb_st = ctx.st;
         LeaveCriticalSection(&s->audio_lock);
-
-        if (!proven_is_ok(err)) {
-            pb_err = err;
-            err_stage = "handle";
-            err_msg_type = hdr.type;
-            err_msg_size = hdr.size;
-            break;
-        }
     }
-
-    if (!proven_is_ok(pb_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_win_log_appendf_utf8(
-            "WARN",
-            "[Playback] %s error on %s (msg=%u, size=%u): %s [%s]",
-            err_stage,
-            rs_spice_msg_name(RS_SPICE_CH_PLAYBACK, err_msg_type),
-            (unsigned)err_msg_type,
-            (unsigned)err_msg_size,
-            proven_err_message(pb_err),
-            proven_err_name(pb_err));
-    }
+    rs_sess_log_channel_end(s, "Playback", RS_SPICE_CH_PLAYBACK, nullptr, &hdr, err);
 
     rs_win_audio_out_destroy(&ctx.out);
     if (com_owned) CoUninitialize();
@@ -192,9 +158,8 @@ DWORD WINAPI rs_rec_thread_fn(LPVOID param) {
     uint8_t *msg_buf = proven_is_ok(mbuf.err) ? (uint8_t *)mbuf.value.ptr : nullptr;
 
     proven_err_t rec_err = PROVEN_OK;
-    const char *err_stage = "recv";
-    uint16_t err_msg_type = 0u;
-    uint32_t err_msg_size = 0u;
+    const char *err_stage = nullptr;
+    rs_spice_msg_hdr_t hdr = { 0 };
     while (pkt_buf != nullptr && msg_buf != nullptr &&
            InterlockedCompareExchange(&s->stop_req, 0, 0) == 0 &&
            InterlockedCompareExchange(&s->rec_up, 0, 0) != 0) {
@@ -213,6 +178,7 @@ DWORD WINAPI rs_rec_thread_fn(LPVOID param) {
                         proven_net_deadline_in(1000u));
                     if (!proven_is_ok(werr)) {
                         rec_err = werr;
+                        hdr = (rs_spice_msg_hdr_t){ 0 };
                         err_stage = "send";
                         ctx.tx_failed = true;
                         break;
@@ -224,50 +190,16 @@ DWORD WINAPI rs_rec_thread_fn(LPVOID param) {
             if (ctx.tx_failed) break;
         }
 
-        rs_spice_msg_hdr_t hdr;
-        proven_mem_t body;
-        proven_err_t err = rs_spice_channel_poll_msg(
-            &s->rec_ch, s->alloc, ctx.st.started ? 10u : 25u, 3000u, &hdr, &body);
-        if (err == PROVEN_ERR_AGAIN) {
-            EnterCriticalSection(&s->audio_lock);
-            s->rec_st = ctx.st;
-            LeaveCriticalSection(&s->audio_lock);
-            continue;
-        }
-        if (!proven_is_ok(err)) {
-            rec_err = err;
-            err_stage = "recv";
-            break;
-        }
-        err = rs_spice_channel_dispatch_msg(
-            &s->rec_ch, &hdr, proven_mem_view_from_owned(body),
-            proven_net_deadline_in(2000u), rs_rec_sub_cb, &ctx);
-        if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
+        rec_err = rs_sess_recv_one(
+            s, &s->rec_ch, ctx.st.started ? 10u : 25u, 3000u, 2000u, rs_rec_sub_cb, &ctx, &hdr);
+        if (proven_is_ok(rec_err) && ctx.tx_failed) rec_err = PROVEN_ERR_IO;   /* a write in rs_rec_on_start */
 
         EnterCriticalSection(&s->audio_lock);
         s->rec_st = ctx.st;
         LeaveCriticalSection(&s->audio_lock);
-
-        if (!proven_is_ok(err) || ctx.tx_failed) {
-            rec_err = proven_is_ok(err) ? PROVEN_ERR_IO : err;
-            err_stage = "handle";
-            err_msg_type = hdr.type;
-            err_msg_size = hdr.size;
-            break;
-        }
+        if (!proven_is_ok(rec_err)) break;
     }
-
-    if (!proven_is_ok(rec_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_win_log_appendf_utf8(
-            "WARN",
-            "[Record] %s error on %s (msg=%u, size=%u): %s [%s]",
-            err_stage,
-            rs_spice_msg_name(RS_SPICE_CH_RECORD, err_msg_type),
-            (unsigned)err_msg_type,
-            (unsigned)err_msg_size,
-            proven_err_message(rec_err),
-            proven_err_name(rec_err));
-    }
+    rs_sess_log_channel_end(s, "Record", RS_SPICE_CH_RECORD, err_stage, &hdr, rec_err);
 
     if (pkt_buf != nullptr) s->alloc.free_fn(s->alloc.ctx, pkt_buf);
     if (msg_buf != nullptr) s->alloc.free_fn(s->alloc.ctx, msg_buf);

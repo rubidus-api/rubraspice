@@ -428,7 +428,7 @@ static int test_ws_tls(void) {
         ok = ok && wt_slurp(path, &t[i]);
     }
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-    (void)system(cmd);
+    if (system(cmd) != 0) fprintf(stderr, "cleanup failed\n");
     WT_ASSERT(ok);
     proven_tls_options_t so = {
         .alloc = proven_heap_allocator(),
@@ -449,7 +449,27 @@ static int test_ws_tls(void) {
 }
 #endif
 
+/* RFC-0006 L-02: the caller's deadline holds for the dial. The listener never answers. */
+static int test_ws_dial_deadline(void) {
+    proven_net_listener_t ln = { 0 };
+    proven_net_addr_t bound = { 0 };
+    WT_ASSERT(proven_is_ok(proven_net_listen(proven_net_addr_loopback(PROVEN_NET_FAMILY_IPV4, 0), 8, &ln, &bound)));
+    char url[64];
+    snprintf(url, sizeof(url), "ws://127.0.0.1:%u/", (unsigned)bound.port);
+    rs_ws_t w = { 0 };
+    WT_ASSERT(proven_is_ok(rs_ws_init(&w, proven_heap_allocator(), proven_u8str_view_from_cstr(url), (proven_mem_view_t){ 0 }, 20000u)));
+    proven_transport_t t = { 0 };
+    int64_t t0 = proven_time_monotonic_now();
+    WT_ASSERT(rs_ws_dial(&w, t0 - 1, &t) == PROVEN_ERR_TIMEOUT);
+    WT_ASSERT(!proven_is_ok(rs_ws_dial(&w, proven_net_deadline_in(200u), &t)));
+    WT_ASSERT(proven_time_monotonic_now() - t0 < 5000000000);
+    rs_ws_destroy(&w);
+    (void)proven_net_listener_close(&ln);
+    return 0;
+}
+
 int test_ws_run_all(void) {
+    if (test_ws_dial_deadline() != 0) return 1;
     if (test_ws_url()) return 1;
     if (test_wav()) return 1;
 #ifndef _WIN32

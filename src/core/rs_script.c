@@ -274,6 +274,13 @@ static bool rs_coords(const rs_tok_t *t, size_t n, int32_t *out) {
     return true;
 }
 
+static bool rs_point(const rs_tok_t *t, rs_script_cmd_t *c) {
+    int32_t v[2];
+    if (!rs_coords(t, 2u, v)) return false;
+    c->x = v[0]; c->y = v[1];
+    return true;
+}
+
 static bool rs_rect(const rs_tok_t *t, rs_script_cmd_t *c) {
     int32_t v[4];
     if (!rs_coords(t, 4u, v) || v[2] <= 0 || v[3] <= 0) return false;
@@ -459,7 +466,7 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
         return true;
     case RS_CMD_MOUSE_MOVE:
         if (na == 3u && rs_tok_is(&a[0], "move")) { ++a; --na; }
-        if (na != 2u || !rs_coords(a, 2u, &c->x)) { *why = "move X Y"; return false; }
+        if (na != 2u || !rs_point(a, c)) { *why = "move X Y"; return false; }
         return true;
     case RS_CMD_CLICK:
     case RS_CMD_DOUBLE_CLICK:
@@ -472,7 +479,7 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
             c->x = v[0]; c->y = v[1]; c->x2 = v[2]; c->y2 = v[3];
             return true;
         }
-        if (na != 2u || !rs_coords(a, 2u, &c->x)) { *why = "click [left|right|middle] X Y"; return false; }
+        if (na != 2u || !rs_point(a, c)) { *why = "click [left|right|middle] X Y"; return false; }
         return true;
     }
     case RS_CMD_WHEEL: {
@@ -483,7 +490,7 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
         }
         c->wheel = (int32_t)v;
         if (na == 3u) {
-            if (!rs_coords(a + 1, 2u, &c->x)) { *why = "wheel N [X Y]"; return false; }
+            if (!rs_point(a + 1, c)) { *why = "wheel N [X Y]"; return false; }
             c->has_pos = true;
         }
         return true;
@@ -510,7 +517,7 @@ static bool rs_parse_cmd(rs_tok_t *t, size_t n, rs_script_cmd_t *c, const char *
         return true;
     case RS_CMD_WAIT_PIXEL:
         if (!rs_named_tail(a, &na, c, true, false, why)) return false;
-        if (na != 3u || !rs_coords(a, 2u, &c->x) || a[2].quoted || !rs_parse_color(a[2].raw, &c->rgb)) {
+        if (na != 3u || !rs_point(a, c) || a[2].quoted || !rs_parse_color(a[2].raw, &c->rgb)) {
             *why = "wait-pixel X Y #rrggbb [tol=N] [timeout=<duration>]";
             return false;
         }

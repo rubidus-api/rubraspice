@@ -407,8 +407,9 @@ static int rs_tb_track_menu(rs_viewer_win_t *vw, HMENU m, int anchor_id) {
         align = TPM_LEFTALIGN | TPM_BOTTOMALIGN;
     }
     SetForegroundWindow(vw->hwnd);
+    rs_viewer_modal_enter(vw);
     int cmd = (int)TrackPopupMenu(m, align | TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, vw->hwnd, nullptr);
-    return cmd;
+    return rs_viewer_modal_leave(vw) ? cmd : 0;
 }
 
 /* The Fit menu: the screen modes (checked = current), then a fixed guest resolution. */

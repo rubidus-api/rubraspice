@@ -2,7 +2,6 @@
 #include "test_security.h"
 
 #include "proven.h"
-#include "rs_codec.h"
 #include "rs_cursor.h"
 #include "rs_display.h"
 #include "rs_img_decoders.h"
@@ -12,6 +11,7 @@
 #include "rs_spice_conn.h"
 #include "rs_spice_proto.h"
 #include "rs_vdagent.h"
+#include "rs_win_name.h"
 #include "rs_wire.h"
 
 #include <limits.h>
@@ -546,9 +546,7 @@ static int test_r2_glz_and_bitmap(void) {
 
     rs_glz_dict_reset(alloc, &dict);
 
-    /* L-08: Codec backend mapping & PAL_FROM_CACHE returns UNSUPPORTED */
-    SEC_ASSERT(rs_codec_preferred_backend(RS_CODEC_LZ4) == RS_CODEC_BACKEND_BUILTIN_SW);
-    SEC_ASSERT(rs_codec_preferred_backend(RS_CODEC_H265) == RS_CODEC_BACKEND_WIN_MF);
+    /* L-08: PAL_FROM_CACHE returns UNSUPPORTED */
 
     uint8_t bmp_pal_cache[32] = { 0 };
     bmp_pal_cache[0] = RS_SPICE_BITMAP_FMT_8BIT;
@@ -2236,7 +2234,185 @@ static int test_profile_reorder(void) {
     return 0;
 }
 
+/* An allocator that fails at the `fail_at`-th allocation (1: the first), and one look at what is freed. */
+typedef struct {
+    proven_allocator_t heap;
+    uint32_t count, fail_at;
+    const uint8_t *secret;
+    size_t secret_size;
+    bool leaked;
+} sec_alloc_t;
+static proven_result_mem_mut_t sec_alloc(void *ctx, size_t size, size_t align) {
+    sec_alloc_t *a = ctx;
+    if (++a->count == a->fail_at) return (proven_result_mem_mut_t){ .err = PROVEN_ERR_NOMEM };
+    proven_result_mem_mut_t m = a->heap.alloc_fn(a->heap.ctx, size, align);
+    if (proven_is_ok(m.err) && a->secret_size != 0u && size == a->secret_size) a->secret = m.value.ptr;
+    return m;
+}
+static void sec_free(void *ctx, void *ptr) {
+    sec_alloc_t *a = ctx;
+    if (ptr != nullptr && ptr == a->secret) {
+        for (size_t i = 0u; i < a->secret_size; ++i) a->leaked = a->leaked || a->secret[i] != 0u;
+        a->secret = nullptr;
+    }
+    a->heap.free_fn(a->heap.ctx, ptr);
+}
+static proven_allocator_t sec_allocator(sec_alloc_t *a) {
+    a->heap = proven_heap_allocator();
+    proven_allocator_t r = a->heap;
+    r.ctx = a;
+    r.alloc_fn = sec_alloc;
+    r.free_fn = sec_free;
+    return r;
+}
+
+static proven_err_t sec_surface(rs_display_state_t *st, uint32_t id, uint32_t w, uint32_t h) {
+    uint8_t sc[20];
+    rs_put_u32_le(sc + 0, id);
+    rs_put_u32_le(sc + 4, w);
+    rs_put_u32_le(sc + 8, h);
+    rs_put_u32_le(sc + 12, RS_SPICE_SURFACE_FMT_32_xRGB);
+    rs_put_u32_le(sc + 16, id == 0u ? RS_SPICE_SURFACE_FLAG_PRIMARY : 0u);
+    return rs_display_handle_msg(st, RS_SPICE_MSG_DISPLAY_SURFACE_CREATE, (proven_mem_view_t){ .ptr = sc, .size = sizeof(sc) });
+}
+
+/* RFC-0006 M-01: all surfaces together have a limit. */
+static int test_surface_total(void) {
+    rs_display_state_t st;
+    rs_display_init(&st, proven_heap_allocator(), 256u * 256u * 4u);
+    for (uint32_t i = 0u; i < RS_DISPLAY_TOTAL_SURFACES; ++i) SEC_ASSERT(sec_surface(&st, i, 256u, 256u) == PROVEN_OK);
+    SEC_ASSERT(sec_surface(&st, 100u, 1u, 1u) == PROVEN_ERR_LIMIT);
+    SEC_ASSERT(sec_surface(&st, 3u, 256u, 256u) == PROVEN_OK);   /* in place of the old one */
+    uint8_t id[4];
+    rs_put_u32_le(id, 5u);
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_SURFACE_DESTROY, (proven_mem_view_t){ .ptr = id, .size = 4u }) == PROVEN_OK);
+    SEC_ASSERT(sec_surface(&st, 100u, 1u, 1u) == PROVEN_OK);
+    rs_display_destroy(&st);
+    return 0;
+}
+
+/* RFC-0006 L-03: a copy of the surface onto itself that finds no memory is an error, not a success. */
+static int test_self_copy_nomem(void) {
+    sec_alloc_t a = { 0 };
+    rs_display_state_t st;
+    rs_display_init(&st, sec_allocator(&a), 1024u * 1024u);
+    SEC_ASSERT(sec_surface(&st, 0u, 8u, 8u) == PROVEN_OK);
+    uint8_t m[21 + 20 + 3 + 13 + 22] = { 0 };
+    const uint32_t img = 57u;
+    sec_put_rect(m + 4, 0, 0, 4, 4);
+    rs_put_u32_le(m + 21, img);
+    sec_put_rect(m + 25, 1, 1, 5, 5);
+    rs_put_u16_le(m + 41, RS_SPICE_ROPD_OP_PUT);
+    m[img + 8u] = RS_SPICE_IMAGE_TYPE_SURFACE;
+    rs_put_u32_le(m + img + 10u, 8u);
+    rs_put_u32_le(m + img + 14u, 8u);
+    proven_mem_view_t v = { .ptr = m, .size = sizeof(m) };
+    a.count = 0u;
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_DRAW_COPY, v) == PROVEN_OK);
+    SEC_ASSERT(a.count > 0u);
+    a.fail_at = a.count;
+    a.count = 0u;
+    SEC_ASSERT(rs_display_handle_msg(&st, RS_SPICE_MSG_DISPLAY_DRAW_COPY, v) == PROVEN_ERR_NOMEM);
+    rs_display_destroy(&st);
+    return 0;
+}
+
+/* RFC-0006 L-04: a GLZ image that cannot be kept for later ones is an error. */
+static int test_glz_insert_nomem(void) {
+    uint8_t msg[64] = { 0 };
+    size_t p = sec_build_glz_hdr(msg + 4u, 8u | 0x10u, 1u, 1u, 4u, 5u, 0u);
+    msg[4u + p++] = 0u;
+    msg[4u + p++] = 1u; msg[4u + p++] = 2u; msg[4u + p++] = 3u;
+    rs_put_u32_le(msg, (uint32_t)p);
+    uint32_t fails = 0u;
+    for (uint32_t at = 1u;; ++at) {
+        sec_alloc_t a = { .fail_at = at };
+        proven_allocator_t alloc = sec_allocator(&a);
+        rs_glz_dict_t dict;
+        rs_glz_dict_init(&dict, 1024u * 1024u);
+        uint8_t out[4] = { 0 };
+        proven_err_t err = rs_decode_lz(alloc, RS_SPICE_IMAGE_TYPE_GLZ_RGB, 5u, (proven_mem_view_t){ .ptr = msg, .size = 4u + p },
+                                        0u, 1u, 1u, &dict, out, sizeof(out));
+        bool kept = rs_glz_dict_find(&dict, 5u) != nullptr;
+        bool failed = a.count >= at;
+        rs_glz_dict_reset(alloc, &dict);
+        SEC_ASSERT(failed ? err == PROVEN_ERR_NOMEM && !kept : err == PROVEN_OK && kept);
+        if (!failed) break;
+        ++fails;
+    }
+    SEC_ASSERT(fails >= 2u);   /* the table and the image */
+    return 0;
+}
+
+typedef struct { uint32_t calls, fail_after; } sec_wr_t;
+static proven_result_size_t sec_read(void *ctx, proven_mem_mut_t dst, proven_net_deadline_t until) {
+    (void)ctx; (void)dst; (void)until;
+    return (proven_result_size_t){ .err = PROVEN_ERR_EOF };
+}
+static proven_result_size_t sec_write(void *ctx, proven_mem_view_t src, proven_net_deadline_t until) {
+    (void)until;
+    sec_wr_t *w = ctx;
+    if (++w->calls > w->fail_after) return (proven_result_size_t){ .err = PROVEN_ERR_TIMEOUT };
+    return (proven_result_size_t){ .err = PROVEN_OK, .value = src.size };
+}
+
+/* RFC-0006 L-01: nothing is written after a failed write, and what is still down stays marked. */
+static int test_release_all_stops(void) {
+    rs_input_tracker_t trk;
+    rs_input_tracker_init(&trk);
+    rs_input_tracker_on_key(&trk, 0x1du, true);
+    rs_input_tracker_on_key(&trk, 0x1eu, true);
+    rs_input_tracker_on_key(&trk, 0x53e0u, true);
+    sec_wr_t w = { .fail_after = 3u };   /* one key, then only the header of the next (header and body: two writes) */
+    rs_spice_channel_t ch = { 0 };
+    ch.transport = (proven_transport_t){ .ctx = &w, .read_fn = sec_read, .write_fn = sec_write };
+    ch.mini_header = true;
+    SEC_ASSERT(rs_input_tracker_release_all(&trk, &ch, proven_net_deadline_in(1000u)) == PROVEN_ERR_TIMEOUT);
+    SEC_ASSERT(w.calls == 4u);
+    uint32_t left[8], mask = 0u;
+    SEC_ASSERT(rs_input_tracker_drain(&trk, left, 8u, &mask) == 2u);
+    return 0;
+}
+
+static proven_err_t sec_agent_cb(void *ctx, uint32_t type, uint64_t opaque, proven_mem_view_t payload) {
+    (void)type; (void)opaque;
+    *(size_t *)ctx += payload.size;
+    return PROVEN_OK;
+}
+
+/* RFC-0006 L-06: a received agent message (the clipboard) is wiped before its memory is given back. */
+static int test_agent_rx_wiped(void) {
+    sec_alloc_t a = { .secret_size = 333u };
+    rs_vdagent_rx_t rx;
+    rs_vdagent_rx_init(&rx, sec_allocator(&a), 65536u);
+    uint8_t m[20 + 333];
+    memset(m, 'S', sizeof(m));
+    rs_put_u32_le(m + 0, RS_VD_AGENT_PROTOCOL);
+    rs_put_u32_le(m + 4, RS_VD_AGENT_CLIPBOARD);
+    rs_put_u64_le(m + 8, 0u);
+    rs_put_u32_le(m + 16, 333u);
+    size_t got = 0u;
+    SEC_ASSERT(rs_vdagent_rx_feed(&rx, (proven_mem_view_t){ .ptr = m, .size = sizeof(m) }, sec_agent_cb, &got) == PROVEN_OK);
+    SEC_ASSERT(got == 333u && a.secret == nullptr && !a.leaked);
+    rs_vdagent_rx_destroy(&rx);
+    return 0;
+}
+
+static int test_win_name(void) {
+    static const char *const dev[] = { "con", "NUL.txt", "Aux .c", "com0", "LPT9.tar.gz", "COM\xc2\xb9", "lpt\xc2\xb3.x" };
+    static const char *const ok[] = { "", "co", "cone", "com", "com10", "comx", ".con", "COM\xc2\xb4", "nul_", "xCON" };
+    for (size_t i = 0u; i < sizeof(dev) / sizeof(dev[0]); ++i) SEC_ASSERT(rs_win_name_is_device(dev[i], strlen(dev[i])));
+    for (size_t i = 0u; i < sizeof(ok) / sizeof(ok[0]); ++i) SEC_ASSERT(!rs_win_name_is_device(ok[i], strlen(ok[i])));
+    return 0;
+}
+
 int test_security_run_all(void) {
+    if (test_surface_total() != 0) return 1;
+    if (test_self_copy_nomem() != 0) return 1;
+    if (test_glz_insert_nomem() != 0) return 1;
+    if (test_release_all_stops() != 0) return 1;
+    if (test_agent_rx_wiped() != 0) return 1;
+    if (test_win_name() != 0) return 1;
     if (test_profile_reorder() != 0) return 1;
     if (test_cached_image_replaced_in_same_msg() != 0) return 1;
     if (test_c01_copy_bits_overflow_and_clip() != 0) return 1;

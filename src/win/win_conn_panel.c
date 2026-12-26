@@ -293,9 +293,14 @@ static bool rs_conn_delete_profile(rs_win_app_t *app, slit_gui_win *w, int idx) 
     if (!rs_win_ask_yes_no(slit_gui_hwnd(w), L"RubraSpice", ask, true)) {
         return false;
     }
-    proven_u8str_view_t nm = proven_u8str_view_from_cstr(app->profiles.items[idx].name);
-    (void)rs_profile_list_remove(&app->profiles, nm);
-    (void)rs_save_config_to_disk(app);
+    static rs_profile_list_t before;   /* large: not on the stack; only the UI thread comes here */
+    before = app->profiles;
+    (void)rs_profile_list_remove(&app->profiles, proven_u8str_view_from_cstr(before.items[idx].name));
+    if (!rs_save_config_to_disk(app)) {
+        app->profiles = before;
+        (void)slit_gui_set_status(w, L"Failed to save rubraspice.ini");
+        return true;
+    }
     if (idx == app->selected_idx) {
         app->selected_idx = app->profiles.count > 0u ? 0 : -1;
         rs_load_editor_from_selected(app);

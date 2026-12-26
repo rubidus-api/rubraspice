@@ -95,6 +95,7 @@ enum {
     WM_APP_TOGGLE_FULLSCREEN = (WM_APP + 11),
     WM_APP_SEND_CAD          = (WM_APP + 12),
     WM_APP_TB_HANDLE_CLOSE   = (WM_APP + 13),   /* close the bar the handle opened */
+    WM_APP_CLOSE_PENDING     = (WM_APP + 14),   /* close now: it was asked while a dialog or menu was open */
 };
 
 typedef struct rs_viewer_win rs_viewer_win_t;
@@ -137,6 +138,7 @@ typedef struct {
     rs_win_d3d11_t  *d3d;
     bool             d3d_failed;
     uint8_t          d3d_resets;      /* lost devices recreated; past RS_D3D_RESETS_MAX: GDI */
+    int              wheel_rest;      /* rs_wheel_steps */
     uint32_t         last_w;
     uint32_t         last_h;
     bool             closing_programmatic;
@@ -216,6 +218,7 @@ struct rs_viewer_win {
     HCURSOR              guest_cursor;
     bool                 cursor_visible;
 
+    int                  wheel_rest;        /* rs_wheel_steps */
     bool                 have_last_pt;
     POINT                last_pt;
     bool                 raw_mouse_registered;
@@ -311,7 +314,13 @@ void rs_viewer_send_ctrl_alt_del(rs_viewer_win_t *vw);
 void rs_viewer_sync_mouse_capture(rs_viewer_win_t *vw);
 void rs_viewer_release_capture(rs_viewer_win_t *vw);
 void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable);
-uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp);
+/* Mouse button, wheel and key messages of the main and the sub windows, sent to the guest. A pressed
+ * button captures the mouse, so its release arrives also outside the window. */
+void rs_viewer_send_button(rs_viewer_win_t *vw, HWND hwnd, UINT msg, WPARAM wp);
+void rs_viewer_send_wheel(rs_viewer_win_t *vw, int *rest, WPARAM wp);
+void rs_viewer_send_key(rs_viewer_win_t *vw, bool down, WPARAM wp, LPARAM lp);
+void rs_viewer_fill_bars(HDC hdc, HBRUSH bg, int cw, int ch, const RECT *dst);
+void rs_viewer_send_release_all(rs_viewer_win_t *vw);
 void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy);
 void rs_viewer_handle_raw_input(rs_viewer_win_t *vw, LPARAM lp);
 
@@ -338,7 +347,12 @@ bool rs_viewer_guest_size(const rs_viewer_win_t *vw, uint32_t *w, uint32_t *h);
 /* The SPICE Inputs display id of that monitor (0 for the first). */
 uint8_t rs_viewer_shown_display_id(const rs_viewer_win_t *vw);
 void rs_viewer_sync_info_ctx(const rs_viewer_win_t *vw);
+/* Frees `vw`, unless a dialog or menu of it is open (rs_viewer_modal_enter): then once it is closed. */
 void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list);
+/* Around everything that runs a message loop while `vw` is in use. leave: false when the viewer is
+ * closing; `vw` stays valid until the caller is back in the main message loop. */
+void rs_viewer_modal_enter(rs_viewer_win_t *vw);
+[[nodiscard]] bool rs_viewer_modal_leave(rs_viewer_win_t *vw);
 void rs_viewer_close_to_list(rs_viewer_win_t *vw);
 bool rs_viewer_do_upload(rs_viewer_win_t *vw);
 bool rs_viewer_do_share(rs_viewer_win_t *vw);

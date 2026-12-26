@@ -310,7 +310,7 @@ static LRESULT CALLBACK rs_res_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
     case WM_NCDESTROY:
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        return 0;
+        break;
 
     default:
         break;

@@ -97,7 +97,8 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         rs_win_monitor_info_t mi = { 0 };
         if (vw->sess != nullptr && !vw->disconnecting &&
             rs_win_session_get_monitor_info(vw->sess, sv->mon_idx, &mi) &&
-            mi.active && mi.width > 0u && mi.height > 0u) {
+            mi.active && mi.width > 0u && mi.height > 0u &&
+            rs_win_session_head_state(vw->sess, sv->mon_idx) == RS_HEAD_SHOWN) {
             rs_viewport_layout_t vp = rs_sub_layout_calc(sv, cw, ch, mi.width, mi.height);
             RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
             RECT src = { vp.src_rect.left, vp.src_rect.top, vp.src_rect.right, vp.src_rect.bottom };
@@ -123,6 +124,8 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                         if (lost && sv->d3d_resets < RS_D3D_RESETS_MAX) {
                             ++sv->d3d_resets;                 /* a new device on the next paint */
                             InvalidateRect(hwnd, nullptr, FALSE);
+                        } else if (rs_win_session_head_state(vw->sess, sv->mon_idx) != RS_HEAD_SHOWN) {
+                            InvalidateRect(hwnd, nullptr, FALSE);   /* the guest changed mode meanwhile */
                         } else {
                             sv->d3d_failed = true;
                         }
@@ -130,14 +133,7 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                 }
             }
             if (!presented_d3d) {
-                RECT r_top = { 0, 0, cw, dst.top };
-                RECT r_bot = { 0, dst.bottom, cw, ch };
-                RECT r_l = { 0, dst.top, dst.left, dst.bottom };
-                RECT r_r = { dst.right, dst.top, cw, dst.bottom };
-                if (r_top.bottom > r_top.top) FillRect(hdc, &r_top, bg);
-                if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
-                if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
-                if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
+                rs_viewer_fill_bars(hdc, bg, cw, ch, &dst);
                 if (!rs_win_session_paint_monitor(vw->sess, sv->mon_idx, hdc, src, dst, vp.crisp_nearest)) {
                     FillRect(hdc, &cr, bg);
                 }
@@ -178,11 +174,7 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         int cx = (int)(short)LOWORD(lp);
         int cy = (int)(short)HIWORD(lp);
         rs_sub_forward_mouse_move(sv, cx, cy);
-        uint8_t btn = rs_vk_to_mouse_button(msg, wp);
-        if (vw->sess != nullptr && btn != RS_SPICE_MOUSE_BUTTON_INVALID) {
-            rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_MOUSE_PRESS, .u8 = btn };
-            rs_win_session_enqueue_input(vw->sess, &cmd);
-        }
+        rs_viewer_send_button(vw, hwnd, msg, wp);
         return 0;
     }
 
@@ -190,25 +182,13 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
     case WM_MBUTTONUP:
     case WM_RBUTTONUP:
     case WM_XBUTTONUP: {
-        uint8_t btn = rs_vk_to_mouse_button(msg, wp);
-        if (vw->sess != nullptr && btn != RS_SPICE_MOUSE_BUTTON_INVALID) {
-            rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_MOUSE_RELEASE, .u8 = btn };
-            rs_win_session_enqueue_input(vw->sess, &cmd);
-        }
+        rs_viewer_send_button(vw, hwnd, msg, wp);
         return 0;
     }
 
-    case WM_MOUSEWHEEL: {
-        int delta = GET_WHEEL_DELTA_WPARAM(wp);
-        if (vw->sess != nullptr && delta != 0) {
-            uint8_t btn = (delta > 0) ? RS_SPICE_MOUSE_BUTTON_UP : RS_SPICE_MOUSE_BUTTON_DOWN;
-            rs_win_input_cmd_t pcmd = { .kind = RS_INP_CMD_MOUSE_PRESS, .u8 = btn };
-            rs_win_input_cmd_t rcmd = { .kind = RS_INP_CMD_MOUSE_RELEASE, .u8 = btn };
-            rs_win_session_enqueue_input(vw->sess, &pcmd);
-            rs_win_session_enqueue_input(vw->sess, &rcmd);
-        }
+    case WM_MOUSEWHEEL:
+        rs_viewer_send_wheel(vw, &sv->wheel_rest, wp);
         return 0;
-    }
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
@@ -221,26 +201,14 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         if (msg == WM_SYSKEYDOWN && wp == VK_F4) {
             break;
         }
-        if (vw->sess != nullptr) {
-            uint32_t sc = rs_win_lparam_to_xt_scancode((uint32_t)wp, (uint32_t)lp);
-            if (sc != 0u) {
-                rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_KEY_DOWN, .u1 = sc };
-                rs_win_session_enqueue_input(vw->sess, &cmd);
-            }
-        }
+        rs_viewer_send_key(vw, true, wp, lp);
         return 0;
     }
 
     case WM_KEYUP:
     case WM_SYSKEYUP: {
         if (msg == WM_SYSKEYUP && wp == VK_F4) break;
-        if (vw->sess != nullptr) {
-            uint32_t sc = rs_win_lparam_to_xt_scancode((uint32_t)wp, (uint32_t)lp);
-            if (sc != 0u) {
-                rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_KEY_UP, .u1 = sc };
-                rs_win_session_enqueue_input(vw->sess, &cmd);
-            }
-        }
+        rs_viewer_send_key(vw, false, wp, lp);
         return 0;
     }
 
@@ -249,6 +217,11 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
             KillTimer(hwnd, IDT_REPRESENT);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
+        return 0;
+
+    case WM_KILLFOCUS:   /* the releases of what is held go to another window from now on */
+        if (GetCapture() == hwnd) ReleaseCapture();
+        rs_viewer_send_release_all(vw);
         return 0;
 
     case WM_CLOSE:
@@ -267,7 +240,7 @@ static LRESULT CALLBACK rs_sub_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         sv->last_w = 0u;
         sv->last_h = 0u;
         sv->closing_programmatic = false;
-        return 0;
+        break;
 
     default:
         break;

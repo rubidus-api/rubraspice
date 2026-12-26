@@ -119,12 +119,17 @@ void rs_ws_destroy(rs_ws_t *w) {
 
 proven_err_t rs_ws_dial(void *ctx, proven_net_deadline_t until, proven_transport_t *out) {
     rs_ws_t *w = ctx;
-    (void)until;   /* the HTTP client's own limits, set from the same timeout */
+    uint32_t left_ms = w->timeout_ms;
+    if (until != PROVEN_NET_NO_DEADLINE) {
+        int64_t left = (until - proven_time_monotonic_now()) / 1000000;
+        if (left <= 0) return PROVEN_ERR_TIMEOUT;
+        if (left < (int64_t)left_ms) left_ms = (uint32_t)left;
+    }
     w->http_status = 0u;
     proven_http_client_config_t hc = {
         .alloc = w->alloc,
-        .connect_timeout_ms = w->timeout_ms,
-        .io_timeout_ms = w->timeout_ms,
+        .connect_timeout_ms = left_ms,
+        .io_timeout_ms = left_ms,
         .tls_wrap = w->tls ? proven_tls_http_wrap : nullptr,
         .tls_ctx = w->tls_config,
     };

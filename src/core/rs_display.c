@@ -273,6 +273,15 @@ static proven_err_t rs_handle_surface_create_params(
         rs_destroy_surface_slot(st, existing);
     }
 
+    /* One surface is limited above; all of them together here (the server names up to 512). */
+    size_t held = st->kept_pixels != nullptr ? st->kept_size : 0u;
+    for (size_t i = 0u; i < st->surface_cap; ++i) {
+        if (st->surfaces[i].active) held += st->surfaces[i].pixels_size;
+    }
+    size_t total = 0u;
+    if (PROVEN_CKD_MUL(&total, st->max_surface_bytes, RS_DISPLAY_TOTAL_SURFACES)) total = SIZE_MAX;
+    if (held > total - px_size) return PROVEN_ERR_LIMIT;   /* px_size is at most max_surface_bytes */
+
     rs_surface_t *slot = nullptr;
     for (size_t i = 0; i < st->surface_cap; ++i) {
         if (!st->surfaces[i].active) {
@@ -494,32 +503,19 @@ static proven_err_t rs_display_handle_msg_depth(
         break;
     }
     case RS_SPICE_MSG_DISPLAY_DRAW_COPY:
-        err = rs_handle_draw_copy_like(st, msg, false);
-        if (proven_is_ok(err)) ++st->stats.draw_copy;
-        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_OPAQUE:
-        err = rs_handle_draw_opaque(st, msg);
+        err = rs_handle_draw(st, msg_type, msg);
         if (proven_is_ok(err)) ++st->stats.draw_copy;
         break;
     case RS_SPICE_MSG_DISPLAY_DRAW_BLEND:
-        err = rs_handle_draw_copy_like(st, msg, false);
-        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_TRANSPARENT:
-        err = rs_handle_draw_transparent(st, msg);
-        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND:
-        err = rs_handle_draw_alpha_blend(st, msg);
-        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_FILL:
-        err = rs_handle_draw_fill(st, msg);
-        break;
     case RS_SPICE_MSG_DISPLAY_DRAW_BLACKNESS:
     case RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS:
     case RS_SPICE_MSG_DISPLAY_DRAW_INVERS:
-        err = rs_handle_draw_rop_only(st, msg, msg_type);
-        break;
     case RS_SPICE_MSG_DISPLAY_COPY_BITS:
-        err = rs_handle_copy_bits(st, msg);
+        err = rs_handle_draw(st, msg_type, msg);
         break;
     case RS_SPICE_MSG_DISPLAY_STREAM_CREATE:
         err = rs_handle_stream_create(st, msg);

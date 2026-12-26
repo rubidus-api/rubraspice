@@ -16,6 +16,7 @@ enum {
     SYN_RETRIES = 6, DATA_RETRIES = 15,
     DELACK_MS = 40, TIME_WAIT_MS = 2000, FIN_WAIT2_MS = 60000,
     DEFAULT_PEER_MSS = 536, INIT_CWND_SEGS = 10,
+    MAX_CWND = 1 << 24,                    /* far over any peer window; never wraps to 0 */
 };
 
 /* ---- small helpers ---- */
@@ -30,6 +31,8 @@ static void wr32(uint8_t *p, uint32_t v) {
 }
 static uint32_t umin(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
+
+static void grow_cwnd(rs_utcp_conn_t *c, uint32_t by) { c->cwnd = umin(c->cwnd + by, MAX_CWND); }
 
 static uint64_t rng_next(rs_utcp_t *s) {          /* splitmix64 */
     uint64_t z = (s->rng += 0x9E3779B97F4A7C15ull);
@@ -495,9 +498,9 @@ static void on_ack(rs_utcp_t *s, rs_utcp_conn_t *c, const seg_t *g, uint32_t seg
                 c->cwnd = c->cwnd > acked ? c->cwnd - acked + c->mss : c->mss;
             }
         } else if (c->cwnd < c->ssthresh) {
-            c->cwnd += umin(acked, c->mss);
+            grow_cwnd(c, umin(acked, c->mss));
         } else {
-            c->cwnd += umax(c->mss * c->mss / c->cwnd, 1u);
+            grow_cwnd(c, umax(c->mss * c->mss / c->cwnd, 1u));
         }
         c->dupacks = 0;
         if (c->fin_queued && SEQ_GT(ack, fin_seq(c))) {    /* our FIN is acknowledged */
@@ -523,7 +526,7 @@ static void on_ack(rs_utcp_t *s, rs_utcp_conn_t *c, const seg_t *g, uint32_t seg
             c->cwnd = c->ssthresh + 3u * c->mss;
             s->stats.fast_retransmits++;
         } else if (c->dupacks > 3 && c->in_recovery) {
-            c->cwnd += c->mss;
+            grow_cwnd(c, c->mss);
         }
     }
     if (SEQ_LT(c->snd_wl1, g->seq) || (c->snd_wl1 == g->seq && SEQ_LEQ(c->snd_wl2, ack))) {

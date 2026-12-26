@@ -343,18 +343,8 @@ static void rs_viewer_set_fullscreen(rs_viewer_win_t *vw, bool enable) {
     rs_tb_sync_tooltips(vw);
 }
 
-void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
-    if (vw == nullptr) return;
-    if (vw->modal_depth > 0) {
-        if (!vw->close_pending) {
-            vw->close_pending = true;
-            vw->close_show_list = show_list;
-        } else {
-            vw->close_show_list = vw->close_show_list && show_list;
-        }
-        return;
-    }
-    if (vw->disconnecting) return;
+/* Ends the session and frees everything but the windows themselves and `vw`. Safe to call twice. */
+static void rs_viewer_teardown(rs_viewer_win_t *vw) {
     vw->disconnecting = true;
     KillTimer(vw->hwnd, IDT_TB_AUTOHIDE);
     KillTimer(vw->hwnd, IDT_AUTO_RESIZE);
@@ -373,18 +363,12 @@ void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
     rs_win_guest_help_close();
     rs_sub_viewers_close_all(vw);
     rs_viewer_release_capture(vw);
-    rs_viewer_sync_kbd_hook(vw);
+    rs_viewer_clear_kbd_hook(vw);
     if (vw->sess != nullptr) {
         rs_win_session_stop(vw->sess);
         vw->sess = nullptr;
     }
     rs_viewer_teardown_d3d11(vw);
-    for (uint32_t k = 0u; k < RS_WIN_MAX_MONITORS - 1u; ++k) {
-        if (vw->sub_views[k].d3d != nullptr) {
-            rs_win_d3d11_destroy(vw->sub_views[k].d3d);
-            vw->sub_views[k].d3d = nullptr;
-        }
-    }
     if (vw->canvas_hwnd != nullptr) {
         DestroyWindow(vw->canvas_hwnd);
         vw->canvas_hwnd = nullptr;
@@ -409,6 +393,22 @@ void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
         (void)slit_gui_detach(vw->tb_slit);
         vw->tb_slit = nullptr;
     }
+}
+
+void rs_viewer_close_to_list_ex(rs_viewer_win_t *vw, bool show_list) {
+    if (vw == nullptr) return;
+    if (vw->modal_depth > 0) {
+        if (!vw->close_pending) {
+            vw->close_pending = true;
+            vw->close_show_list = show_list;
+        } else {
+            vw->close_show_list = vw->close_show_list && show_list;
+        }
+        (void)EndMenu();   /* an open menu would keep the window until the next click */
+        return;
+    }
+    if (vw->disconnecting) return;
+    rs_viewer_teardown(vw);
     rs_win_app_t *app = vw->app;
     if (vw->tb_hwnd != nullptr) {
         SetWindowLongPtrW(vw->tb_hwnd, GWLP_USERDATA, 0);
@@ -437,17 +437,16 @@ void rs_viewer_close_to_list(rs_viewer_win_t *vw) {
     rs_viewer_close_to_list_ex(vw, true);
 }
 
-static void rs_viewer_modal_enter(rs_viewer_win_t *vw) {
+void rs_viewer_modal_enter(rs_viewer_win_t *vw) {
     if (vw != nullptr) ++vw->modal_depth;
 }
 
-static bool rs_viewer_modal_leave(rs_viewer_win_t *vw) {
+bool rs_viewer_modal_leave(rs_viewer_win_t *vw) {
     if (vw == nullptr) return false;
     if (vw->modal_depth > 0) --vw->modal_depth;
-    if (vw->modal_depth == 0 && vw->close_pending) {
-        bool show = vw->close_show_list;
-        vw->close_pending = false;
-        rs_viewer_close_to_list_ex(vw, show);
+    if (vw->close_pending) {
+        /* Not here: the callers up the stack (the toolbar's event, a window procedure) still use `vw`. */
+        if (vw->modal_depth == 0) PostMessageW(vw->hwnd, WM_APP_CLOSE_PENDING, 0, 0);
         return false;
     }
     return !vw->disconnecting;
@@ -487,7 +486,9 @@ bool rs_viewer_do_upload(rs_viewer_win_t *vw) {
 }
 
 static void rs_viewer_explore_dir(rs_viewer_win_t *vw, const wchar_t *dir) {
+    rs_viewer_modal_enter(vw);   /* the shell may run messages */
     HINSTANCE r = ShellExecuteW(vw->hwnd, L"explore", dir, nullptr, nullptr, SW_SHOWNORMAL);
+    if (!rs_viewer_modal_leave(vw)) return;
     if ((INT_PTR)r <= 32) {
         rs_win_log_append_utf8("ERROR", "[Xfer] Cannot open the folder in Explorer");
         rs_win_log_show(vw->app->hinst, nullptr);
@@ -583,6 +584,7 @@ static void rs_viewer_apply_settings_change(rs_viewer_win_t *vw) {
     }
     for (uint32_t k = 0u; k < RS_WIN_MAX_MONITORS - 1u; ++k) {
         vw->sub_views[k].d3d_failed = false;
+        vw->sub_views[k].d3d_resets = 0u;
         if (vw->app->settings.renderer == RS_RENDERER_GDI && vw->sub_views[k].d3d != nullptr) {
             rs_win_d3d11_destroy(vw->sub_views[k].d3d);
             vw->sub_views[k].d3d = nullptr;
@@ -643,7 +645,6 @@ static void rs_viewer_redraw_guest(rs_viewer_win_t *vw) {
     SetTimer(vw->hwnd, IDT_REDRAW, RS_REDRAW_BACK_MS, nullptr);
 }
 
-/* Auto-Resize Guest: ask the guest for the window's size now (not only on the next resize). */
 /* Auto-Resize asks for one monitor of the window's size; with several guest monitors that request
  * would switch the others off, so it is not sent then. */
 static bool rs_viewer_single_monitor(const rs_viewer_win_t *vw) {
@@ -651,7 +652,9 @@ static bool rs_viewer_single_monitor(const rs_viewer_win_t *vw) {
     return vw->sess == nullptr || rs_win_session_get_monitor_count(vw->sess, &max_m) <= 1u;
 }
 
-static void rs_viewer_auto_resize_now(rs_viewer_win_t *vw) {
+/* Auto-Resize Guest: ask the guest for the window's size now. `if_differs`: not when it has that size
+ * already (after a window resize, so that a guest that rounds sizes is not asked without end). */
+static void rs_viewer_auto_resize_now(rs_viewer_win_t *vw, bool if_differs) {
     if (vw->sess == nullptr || vw->scale_mode != RS_SCALE_AUTO_RESIZE || vw->app->settings.force_resolution) return;
     if (!rs_viewer_single_monitor(vw)) return;
     RECT cr_now;
@@ -662,6 +665,8 @@ static void rs_viewer_auto_resize_now(rs_viewer_win_t *vw) {
     rs_compute_guest_target_resolution(
         vw->app->settings.hidpi_sync, avail_w, avail_h,
         (uint32_t)rs_win_get_dpi(vw->hwnd), &tw, &th);
+    uint32_t gw = 0u, gh = 0u;
+    if (if_differs && rs_viewer_guest_size(vw, &gw, &gh) && gw == tw && gh == th) return;
     if (avail_w > 0 && avail_h > 0 && tw >= RS_FORCED_W_MIN && th >= RS_FORCED_H_MIN) {
         rs_win_session_send_monitors_config(vw->sess, tw, th);
     }
@@ -675,7 +680,7 @@ void rs_viewer_set_scale_mode(rs_viewer_win_t *vw, rs_scale_mode_t mode) {
     (void)rs_save_config_to_disk(vw->app);
     if (vw->sess != nullptr) {
         rs_win_session_update_settings(vw->sess, &vw->app->settings);
-        rs_viewer_auto_resize_now(vw);
+        rs_viewer_auto_resize_now(vw, false);
     }
     rs_viewer_sync_scrollbars(vw);
     rs_viewer_sync_info_ctx(vw);
@@ -753,7 +758,7 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
             vw->cursor_gen = 0u;
             PostMessageW(vw->hwnd, WM_APP_CURSOR_READY, 0, 0);
         }
-        rs_viewer_auto_resize_now(vw);
+        rs_viewer_auto_resize_now(vw, false);
     }
     rs_viewer_sync_scrollbars(vw);
     rs_viewer_sync_info_ctx(vw);
@@ -801,6 +806,461 @@ bool rs_viewer_open_res_dialog(rs_viewer_win_t *vw) {
     return true;
 }
 
+/* What the picture does not cover: the four bars around `dst`. */
+void rs_viewer_fill_bars(HDC hdc, HBRUSH bg, int cw, int ch, const RECT *dst) {
+    const RECT bars[] = {
+        { 0, 0, cw, dst->top },
+        { 0, dst->bottom, cw, ch },
+        { 0, dst->top, dst->left, dst->bottom },
+        { dst->right, dst->top, cw, dst->bottom },
+    };
+    for (size_t i = 0u; i < sizeof(bars) / sizeof(bars[0]); ++i) {
+        if (bars[i].bottom > bars[i].top && bars[i].right > bars[i].left) FillRect(hdc, &bars[i], bg);
+    }
+}
+
+static void rs_viewer_hide_canvas(rs_viewer_win_t *vw) {
+    if (vw->canvas_hwnd != nullptr && IsWindowVisible(vw->canvas_hwnd)) ShowWindow(vw->canvas_hwnd, SW_HIDE);
+}
+
+/* Our own items of the window menu; false: not one of them. */
+static bool rs_viewer_on_syscommand(rs_viewer_win_t *vw, UINT sc) {
+    const HWND hwnd = vw->hwnd;
+    switch (sc) {
+    case ID_SYS_INFO: {
+        RECT cr;
+        GetClientRect(hwnd, &cr);
+        rs_win_info_show(
+            vw->app->hinst, hwnd, vw->sess, &vw->app->settings,
+            vw->scale_mode, cr.right - cr.left, cr.bottom - cr.top,
+            rs_win_get_dpi(hwnd), rs_viewer_renderer_name(vw));
+        return true;
+    }
+    case ID_SYS_MESSAGES:
+        rs_win_log_show(vw->app->hinst, nullptr);
+        return true;
+    case ID_SYS_SETTINGS: {
+        rs_viewer_modal_enter(vw);
+        bool ok = rs_win_settings_dialog(vw->app->hinst, hwnd, &vw->app->settings);
+        if (!rs_viewer_modal_leave(vw)) return true;
+        if (ok) {
+            (void)rs_save_config_to_disk(vw->app);
+            rs_viewer_apply_settings_change(vw);
+        }
+        return true;
+    }
+    case ID_SYS_FULLSCREEN:
+        rs_viewer_set_fullscreen(vw, !vw->fullscreen);
+        return true;
+    case ID_SYS_CAD:
+        rs_viewer_send_ctrl_alt_del(vw);
+        return true;
+    case ID_SYS_REDRAW:
+        rs_viewer_redraw_guest(vw);
+        return true;
+    case ID_SYS_CANCEL_XFER:
+        if (vw->sess != nullptr) rs_win_session_cancel_xfers(vw->sess);
+        return true;
+    case ID_SYS_GUEST_HELP:
+        rs_win_guest_help_show(vw->app->hinst, nullptr, vw->sess, &vw->app->settings);
+        return true;
+    case ID_SYS_RECEIVED:
+        (void)rs_viewer_open_received_dir(vw);
+        return true;
+    case ID_SYS_USB:
+        rs_viewer_modal_enter(vw);
+        rs_win_usb_dialog(vw->app->hinst, hwnd, vw->sess);
+        (void)rs_viewer_modal_leave(vw);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void rs_viewer_on_dpi_changed(rs_viewer_win_t *vw, WPARAM wp, LPARAM lp) {
+    const HWND hwnd = vw->hwnd;
+    int new_dpi = HIWORD(wp);
+    const RECT *sug = (const RECT *)lp;
+    if (!vw->fullscreen && sug != nullptr) {
+        SetWindowPos(
+            hwnd, nullptr,
+            sug->left, sug->top,
+            sug->right - sug->left, sug->bottom - sug->top,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (vw->tb_slit != nullptr && vw->tb_hwnd != nullptr) {
+        LRESULT dummy = 0;
+        slit_gui_handle_msg(vw->tb_slit, vw->tb_hwnd, WM_DPICHANGED, wp, lp, &dummy);
+    }
+    if (vw->status_font != nullptr) {
+        DeleteObject(vw->status_font);
+        vw->status_font = nullptr;
+    }
+    vw->status_font = rs_win_create_ui_font_pt(new_dpi, 11, false);
+    rs_viewer_layout_toolbar(vw);
+    rs_tb_sync_tooltips(vw);
+    rs_viewer_sync_scrollbars(vw);
+    rs_viewer_sync_info_ctx(vw);
+    vw->cursor_gen = 0u;
+    PostMessageW(hwnd, WM_APP_CURSOR_READY, 0, 0);
+    if (vw->scale_mode == RS_SCALE_AUTO_RESIZE &&
+        !vw->app->settings.force_resolution &&
+        vw->app->settings.hidpi_sync != RS_HIDPI_SYNC_CLIENT_ONLY) {
+        SetTimer(hwnd, IDT_AUTO_RESIZE, 250u, nullptr);
+    }
+    InvalidateRect(hwnd, nullptr, TRUE);
+}
+
+static void rs_viewer_on_scroll(rs_viewer_win_t *vw, bool horiz, WORD code) {
+    const HWND hwnd = vw->hwnd;
+    SCROLLINFO si = { .cbSize = sizeof(si), .fMask = SIF_ALL };
+    if (GetScrollInfo(hwnd, horiz ? SB_HORZ : SB_VERT, &si)) {
+        int pos = si.nPos;
+        int step = rs_win_scale_px(32, rs_win_get_dpi(hwnd));
+        if (step < 1) step = 1;
+        switch (code) {
+        case SB_LINELEFT:      pos -= step; break;
+        case SB_LINERIGHT:     pos += step; break;
+        case SB_PAGELEFT:      pos -= (int)si.nPage; break;
+        case SB_PAGERIGHT:     pos += (int)si.nPage; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION: pos = si.nTrackPos; break;
+        default: break;
+        }
+        int max_pos = si.nMax - (int)si.nPage + 1;
+        if (max_pos < 0) max_pos = 0;
+        if (pos < 0) pos = 0;
+        if (pos > max_pos) pos = max_pos;
+        if (horiz) vw->scroll_x = pos;
+        else vw->scroll_y = pos;
+        si.fMask = SIF_POS;
+        si.nPos = pos;
+        SetScrollInfo(hwnd, horiz ? SB_HORZ : SB_VERT, &si, TRUE);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
+/* What to say when there is no picture to show (into s_msg, 384), and the log lines about the guest's screen
+ * going and coming back. True: the guest made a new screen and has not drawn it yet. */
+static bool rs_viewer_track_screen(rs_viewer_win_t *vw, rs_win_session_phase_t ph, bool has_frame, rs_head_state_t head,
+                                   wchar_t *s_msg) {
+    const HWND hwnd = vw->hwnd;
+    if (has_frame && (int)head != vw->last_head) {
+        static const char *const k_head_names[] = { "no surface", "off", "changing", "shown" };
+        if (vw->last_head >= 0 || head != RS_HEAD_SHOWN) {
+            rs_win_log_appendf_utf8("INFO", "[Display] Guest monitor 1: %s", k_head_names[(int)head & 3]);
+        }
+        vw->last_head = (int)head;
+    }
+    if (ph != RS_SESS_CONNECTED) vw->last_head = -1;     /* a new connection starts over */
+    if (!has_frame && ph == RS_SESS_CONNECTED && vw->last_head >= 0) {
+        /* A guest whose display sleeps may destroy its screen and make it again later. */
+        wcscpy(s_msg, L"The guest has no screen now (its display may be asleep).\r\n"
+                      L"Press Shift in this window to wake it.");
+    }
+    if (has_frame && head == RS_HEAD_OFF) {
+        wcscpy(s_msg, L"The guest turned its display off (power saving).\r\n"
+                      L"Press Shift in this window to wake it.");
+    } else if (has_frame && head == RS_HEAD_CHANGING) {
+        wcscpy(s_msg, L"The guest display is changing...");
+    }
+    if (vw->sess != nullptr) {
+        uint32_t keeps = rs_win_session_primary_keeps(vw->sess);
+        if (keeps != vw->keeps_seen) {
+            vw->keeps_seen = keeps;
+            rs_win_log_append_utf8("INFO", "[Display] The guest made its screen again (often after its "
+                                   "display slept); the last picture is kept. If parts look stale, "
+                                   "use M > Redraw Guest Screen");
+        }
+    }
+    bool blank = has_frame && head == RS_HEAD_SHOWN && rs_win_session_primary_blank(vw->sess);
+    if (blank) {
+        ULONGLONG now = GetTickCount64();
+        if (vw->blank_since == 0u) vw->blank_since = now;
+        ULONGLONG waited = now - vw->blank_since;
+        if (waited < RS_BLANK_NOTE_MS) {
+            wcscpy(s_msg, L"The guest display is changing...");
+            SetTimer(hwnd, IDT_BLANK, (UINT)(RS_BLANK_NOTE_MS - waited) + 10u, nullptr);
+        } else {
+            if (!vw->blank_logged) {
+                vw->blank_logged = true;
+                rs_win_log_append_utf8("INFO", "[Display] The guest made a new screen and has not drawn it "
+                                       "(often after its display slept)");
+            }
+            wcscpy(s_msg, L"The guest made a new screen (often after its display slept)\r\n"
+                          L"and has not drawn it yet.\r\n"
+                          L"If it stays black: M > Redraw Guest Screen.");
+        }
+    } else if (vw->blank_since != 0u && has_frame && head == RS_HEAD_SHOWN) {
+        if (vw->blank_logged) rs_win_log_append_utf8("INFO", "[Display] The guest drew its screen again");
+        vw->blank_since = 0u;
+        vw->blank_logged = false;
+        KillTimer(hwnd, IDT_BLANK);
+    }
+    return blank;
+}
+
+/* Shows the guest picture with D3D11 in the canvas child; false: GDI has to paint this time. */
+static bool rs_viewer_present_d3d11(rs_viewer_win_t *vw, const rs_viewport_layout_t *vp, RECT src, RECT dst, int cw, int ch) {
+    const HWND hwnd = vw->hwnd;
+    int canvas_y = rs_viewer_top_inset(vw);
+    int canvas_h = ch - canvas_y;
+    if (vw->app->settings.renderer == RS_RENDERER_GDI || vw->d3d_failed || vw->canvas_hwnd == nullptr ||
+        cw <= 0 || canvas_h <= 0) {
+        rs_viewer_hide_canvas(vw);
+        return false;
+    }
+    if (vw->d3d == nullptr) {
+        char rdesc[64] = { 0 };
+        vw->d3d = rs_win_d3d11_create(
+            vw->canvas_hwnd, vw->app->alloc, rdesc, sizeof(rdesc));
+        if (vw->d3d != nullptr) {
+            rs_win_log_appendf_utf8("INFO", "[Renderer] Active backend: %s", rdesc);
+            rs_viewer_sync_info_ctx(vw);
+        } else {
+            vw->d3d_failed = true;
+            rs_win_log_append_utf8("WARN", "[Renderer] D3D11 unavailable, falling back to GDI");
+            rs_viewer_sync_info_ctx(vw);
+        }
+    }
+    if (vw->d3d == nullptr) return false;
+    rs_viewer_place_canvas(vw, canvas_y, cw, canvas_h);
+    RECT cdst = {
+        dst.left, dst.top - canvas_y, dst.right, dst.bottom - canvas_y,
+    };
+    bool presented_d3d = rs_win_session_present_monitor_d3d11(
+        vw->sess, rs_viewer_shown_monitor(vw), vw->d3d, src, cdst, cw, canvas_h, vp->crisp_nearest);
+    if (presented_d3d && rs_win_d3d11_occluded(vw->d3d)) {
+        if (!vw->occluded_logged) {
+            vw->occluded_logged = true;
+            rs_win_log_append_utf8("INFO", "[Renderer] Picture not shown (monitor off, locked or "
+                                   "covered): shown again when visible");
+        }
+        SetTimer(hwnd, IDT_REPRESENT, 250u, nullptr);
+    } else if (presented_d3d) {
+        vw->d3d_resets = 0u;         /* counts losses in a row, not per session */
+        if (vw->occluded_logged) {
+            vw->occluded_logged = false;
+            rs_win_log_append_utf8("INFO", "[Renderer] Picture shown again");
+        }
+    }
+    if (!presented_d3d) {
+        bool lost = rs_win_d3d11_lost(vw->d3d);
+        rs_viewer_teardown_d3d11(vw);
+        if (lost && vw->d3d_resets < RS_D3D_RESETS_MAX) {
+            ++vw->d3d_resets;
+            rs_win_log_appendf_utf8("INFO", "[Renderer] D3D11 device lost (display sleep or "
+                                    "driver reset): making a new one (%u)", (unsigned)vw->d3d_resets);
+            InvalidateRect(hwnd, nullptr, FALSE);   /* the next paint creates it */
+        } else if (rs_win_session_head_state(vw->sess, rs_viewer_shown_monitor(vw)) != RS_HEAD_SHOWN) {
+            InvalidateRect(hwnd, nullptr, FALSE);   /* the guest changed mode meanwhile */
+        } else {
+            vw->d3d_failed = true;
+            rs_win_log_append_utf8("WARN", "[Renderer] D3D11 present failed, falling back to GDI");
+            rs_viewer_sync_info_ctx(vw);
+        }
+    }
+    return presented_d3d;
+}
+
+static void rs_viewer_paint_text(rs_viewer_win_t *vw, HDC hdc, int cw, int ch, rs_win_session_phase_t ph, const wchar_t *s_msg) {
+    const HWND hwnd = vw->hwnd;
+    int top_pad = rs_viewer_top_inset(vw);
+    int dpi = rs_win_get_dpi(hwnd);
+    int pad_x = rs_win_scale_px(24, dpi);
+    RECT tr = { pad_x, top_pad, cw - pad_x, ch };
+    if (tr.right > tr.left && tr.bottom > tr.top) {
+        HFONT font = (vw->status_font != nullptr)
+            ? vw->status_font
+            : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        HGDIOBJ old_f = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(230, 232, 238));
+        wchar_t full_msg[512];
+        if (ph == RS_SESS_ERROR) {
+            _snwprintf(full_msg, 512u,
+                       L"%ls\r\n\r\nSee the Messages & Log window for details.",
+                       s_msg);
+        } else {
+            _snwprintf(full_msg, 512u, L"%ls", s_msg);
+        }
+        full_msg[511] = L'\0';
+        RECT calc = tr;
+        int th = DrawTextW(hdc, full_msg, -1, &calc, DT_CALCRECT | DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+        RECT draw_r = tr;
+        int avail = tr.bottom - tr.top;
+        if (th < avail) {
+            draw_r.top = tr.top + (avail - th) / 2;
+        }
+        DrawTextW(hdc, full_msg, -1, &draw_r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(hdc, old_f);
+    }
+}
+
+static void rs_viewer_on_paint(rs_viewer_win_t *vw) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(vw->hwnd, &ps);
+    RECT cr;
+    GetClientRect(vw->hwnd, &cr);
+    int cw = cr.right - cr.left;
+    int ch = cr.bottom - cr.top;
+    HBRUSH bg = (vw->bg_brush != nullptr) ? vw->bg_brush : (HBRUSH)GetStockObject(BLACK_BRUSH);
+    const uint32_t mon = rs_viewer_shown_monitor(vw);
+    wchar_t s_msg[384] = L"Waiting for guest display...";
+    rs_win_session_phase_t ph = RS_SESS_CONNECTING;
+    if (vw->sess != nullptr) ph = rs_win_session_get_status(vw->sess, s_msg, 384u);
+    bool has_frame = vw->sess != nullptr && ph != RS_SESS_ERROR && rs_win_session_has_frame(vw->sess);
+    rs_head_state_t head = has_frame ? rs_win_session_head_state(vw->sess, mon) : RS_HEAD_NO_SURFACE;
+    bool blank = rs_viewer_track_screen(vw, ph, has_frame, head, s_msg);
+    uint32_t gw = 0u, gh = 0u;
+    if (has_frame && head == RS_HEAD_SHOWN && !blank && rs_viewer_guest_size(vw, &gw, &gh)) {
+        rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cw, ch, gw, gh);
+        RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
+        RECT src = { vp.src_rect.left, vp.src_rect.top, vp.src_rect.right, vp.src_rect.bottom };
+        if (!rs_viewer_present_d3d11(vw, &vp, src, dst, cw, ch)) {
+            rs_viewer_fill_bars(hdc, bg, cw, ch, &dst);
+            if (mon == 0u) {
+                (void)rs_win_session_paint_surface_ex(vw->sess, hdc, src, dst, vp.crisp_nearest);
+            } else {
+                (void)rs_win_session_paint_monitor(vw->sess, mon, hdc, src, dst, vp.crisp_nearest);
+            }
+        }
+    } else {
+        rs_viewer_hide_canvas(vw);
+        FillRect(hdc, &cr, bg);
+        rs_viewer_paint_text(vw, hdc, cw, ch, ph, s_msg);
+    }
+    EndPaint(vw->hwnd, &ps);
+}
+
+static void rs_viewer_ask_download(rs_viewer_win_t *vw) {
+    rs_win_dl_prompt_t pr = { 0 };
+    if (vw->sess != nullptr && rs_win_session_peek_download_prompt(vw->sess, &pr)) {
+        wchar_t wname[RS_PROFILE_CA_CAP] = { 0 };
+        rs_utf8_to_wide(pr.filename, wname, RS_PROFILE_CA_CAP);
+        wchar_t text[512] = { 0 };
+        _snwprintf(
+            text, 512u,
+            L"The remote guest wants to send a file to this computer:\r\n\r\n"
+            L"  File: %ls\r\n"
+            L"  Size: %llu bytes\r\n\r\n"
+            L"Accept and save to your Downloads folder?",
+            wname, (unsigned long long)pr.bytes_total);
+        text[511] = L'\0';
+        rs_viewer_modal_enter(vw);
+        bool yes = rs_win_ask_yes_no(vw->hwnd, L"RubraSpice - Incoming Guest File", text, true);
+        bool still_alive = rs_viewer_modal_leave(vw);
+        if (!still_alive) return;
+        if (vw->sess != nullptr) {
+            rs_win_session_respond_download_prompt(vw->sess, pr.id, yes);
+        }
+    }
+}
+
+static void rs_viewer_on_drop(rs_viewer_win_t *vw, HDROP hd) {
+    UINT cnt = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0u);
+    UINT queued = 0u;
+    UINT failed = 0u;
+    for (UINT i = 0u; i < cnt; ++i) {
+        wchar_t path[1024] = { 0 };
+        if (DragQueryFileW(hd, i, path, 1024u) == 0u) {
+            ++failed;
+            continue;
+        }
+        DWORD attrs = GetFileAttributesW(path);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            ++failed;
+            rs_win_log_append_utf8("WARN", "[Xfer] Drop skipped: file not accessible");
+        } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+            ++failed;
+            rs_win_log_append_utf8("WARN", "[Xfer] Drop skipped: folders are not supported (drop files)");
+        } else if (vw->sess != nullptr && !vw->disconnecting &&
+                   rs_win_session_upload_file(vw->sess, path)) {
+            ++queued;
+        } else {
+            ++failed;
+        }
+    }
+    DragFinish(hd);
+    if (queued > 0u) {
+        rs_win_log_appendf_utf8(
+            "INFO", "[Xfer] Drop: %u file(s) queued for upload to the guest", (unsigned)queued);
+    }
+    if (failed > 0u || queued > 0u) {
+        rs_win_log_show(vw->app->hinst, nullptr);
+    }
+}
+
+static void rs_viewer_on_timer(rs_viewer_win_t *vw, WPARAM id) {
+    const HWND hwnd = vw->hwnd;
+    if (id == IDT_TB_AUTOHIDE && !vw->tb_pinned && vw->tb_floating_vis && !vw->tb_by_handle &&
+        vw->tb_slit != nullptr) {
+        POINT pt;
+        if (GetCursorPos(&pt)) {
+            ScreenToClient(hwnd, &pt);
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            int tb_h = 0;
+            rs_viewer_toolbar_band(vw, nullptr, &tb_h, nullptr);
+            int pad_y = rs_win_scale_px(16, rs_win_get_dpi(hwnd));
+            if (pt.x < 0 || pt.x >= cr.right || pt.y < 0 || pt.y > tb_h + pad_y) {
+                vw->tb_floating_vis = false;
+                rs_viewer_layout_toolbar(vw);
+                KillTimer(hwnd, IDT_TB_AUTOHIDE);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
+    } else if (id == IDT_BLANK) {
+        KillTimer(hwnd, IDT_BLANK);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    } else if (id == IDT_REDRAW) {
+        KillTimer(hwnd, IDT_REDRAW);
+        if (vw->sess != nullptr && vw->redraw_w != 0u) {
+            rs_win_session_send_monitors_config(vw->sess, vw->redraw_w, vw->redraw_h);
+            rs_win_log_appendf_utf8("INFO", "[Display] Redraw Guest Screen: back to %ux%u",
+                                    (unsigned)vw->redraw_w, (unsigned)vw->redraw_h);
+        }
+        vw->redraw_w = vw->redraw_h = 0u;
+    } else if (id == IDT_REPRESENT) {
+        if (vw->d3d == nullptr || rs_win_d3d11_shown_again(vw->d3d)) {
+            KillTimer(hwnd, IDT_REPRESENT);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    } else if (id == IDT_AUTO_RESIZE) {
+        KillTimer(hwnd, IDT_AUTO_RESIZE);
+        rs_viewer_auto_resize_now(vw, true);
+    }
+}
+
+/* Over the guest picture the cursor is the guest's; false: the pointer is somewhere else. */
+static bool rs_viewer_set_guest_cursor(rs_viewer_win_t *vw) {
+    const HWND hwnd = vw->hwnd;
+    if (vw->sess != nullptr) {
+        POINT pt;
+        if (GetCursorPos(&pt)) {
+            ScreenToClient(hwnd, &pt);
+            uint32_t gw = 0u, gh = 0u;
+            if (rs_viewer_guest_size(vw, &gw, &gh)) {
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cr.right, cr.bottom, gw, gh);
+                if (pt.x >= vp.dst_rect.left && pt.x < vp.dst_rect.right &&
+                    pt.y >= vp.dst_rect.top && pt.y < vp.dst_rect.bottom) {
+                    if (!vw->cursor_visible) {
+                        SetCursor(nullptr);
+                    } else if (vw->guest_cursor != nullptr) {
+                        SetCursor(vw->guest_cursor);
+                    } else {
+                        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     rs_viewer_win_t *vw = (rs_viewer_win_t *)(LONG_PTR)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_CREATE) {
@@ -811,135 +1271,24 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     }
     if (vw == nullptr) return DefWindowProcW(hwnd, msg, wp, lp);
     if (msg == WM_DESTROY) {
-        if (!vw->disconnecting) {
-            KillTimer(hwnd, IDT_TB_AUTOHIDE);
-            KillTimer(hwnd, IDT_AUTO_RESIZE);
-            KillTimer(hwnd, IDT_REPRESENT);
-            KillTimer(hwnd, IDT_BLANK);
-            KillTimer(hwnd, IDT_REDRAW);
-            if (vw->power_note != nullptr) {
-                (void)UnregisterPowerSettingNotification(vw->power_note);
-                vw->power_note = nullptr;
-            }
-            if (vw->clip_listening) {
-                (void)RemoveClipboardFormatListener(hwnd);
-                vw->clip_listening = false;
-            }
-            rs_win_info_close();
-            rs_win_guest_help_close();
-            rs_sub_viewers_close_all(vw);
-            rs_viewer_release_capture(vw);
-            rs_viewer_clear_kbd_hook(vw);
-            if (vw->sess != nullptr) {
-                rs_win_session_stop(vw->sess);
-                vw->sess = nullptr;
-            }
-            rs_viewer_teardown_d3d11(vw);
-            if (vw->canvas_hwnd != nullptr) {
-                DestroyWindow(vw->canvas_hwnd);
-                vw->canvas_hwnd = nullptr;
-            }
-            if (vw->bg_brush != nullptr) {
-                DeleteObject(vw->bg_brush);
-                vw->bg_brush = nullptr;
-            }
-            if (vw->status_font != nullptr) {
-                DeleteObject(vw->status_font);
-                vw->status_font = nullptr;
-            }
+        if (!vw->disconnecting) {   /* destroyed from outside: rs_viewer_close_to_list_ex frees `vw` at exit */
+            rs_viewer_teardown(vw);
+            vw->disconnecting = false;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            vw->hwnd = nullptr;
         }
         return 0;
     }
     if (vw->disconnecting) return DefWindowProcW(hwnd, msg, wp, lp);
 
     switch (msg) {
-    case WM_SYSCOMMAND: {
-        UINT sc = (UINT)(wp & 0xFFF0u);
-        switch (sc) {
-        case ID_SYS_INFO: {
-            RECT cr;
-            GetClientRect(hwnd, &cr);
-            rs_win_info_show(
-                vw->app->hinst, hwnd, vw->sess, &vw->app->settings,
-                vw->scale_mode, cr.right - cr.left, cr.bottom - cr.top,
-                rs_win_get_dpi(hwnd), rs_viewer_renderer_name(vw));
-            return 0;
-        }
-        case ID_SYS_MESSAGES:
-            rs_win_log_show(vw->app->hinst, nullptr);
-            return 0;
-        case ID_SYS_SETTINGS: {
-            rs_viewer_modal_enter(vw);
-            bool ok = rs_win_settings_dialog(vw->app->hinst, hwnd, &vw->app->settings);
-            if (!rs_viewer_modal_leave(vw)) return 0;
-            if (ok) {
-                (void)rs_save_config_to_disk(vw->app);
-                rs_viewer_apply_settings_change(vw);
-            }
-            return 0;
-        }
-        case ID_SYS_FULLSCREEN:
-            rs_viewer_set_fullscreen(vw, !vw->fullscreen);
-            return 0;
-        case ID_SYS_CAD:
-            rs_viewer_send_ctrl_alt_del(vw);
-            return 0;
-        case ID_SYS_REDRAW:
-            rs_viewer_redraw_guest(vw);
-            return 0;
-        case ID_SYS_CANCEL_XFER:
-            if (vw->sess != nullptr) rs_win_session_cancel_xfers(vw->sess);
-            return 0;
-        case ID_SYS_GUEST_HELP:
-            rs_win_guest_help_show(vw->app->hinst, nullptr, vw->sess, &vw->app->settings);
-            return 0;
-        case ID_SYS_RECEIVED:
-            (void)rs_viewer_open_received_dir(vw);
-            return 0;
-        case ID_SYS_USB:
-            rs_viewer_modal_enter(vw);
-            rs_win_usb_dialog(vw->app->hinst, hwnd, vw->sess);
-            (void)rs_viewer_modal_leave(vw);
-            return 0;
-        default:
-            break;
-        }
+    case WM_SYSCOMMAND:
+        if (rs_viewer_on_syscommand(vw, (UINT)(wp & 0xFFF0u))) return 0;
         break;
-    }
 
-    case WM_DPICHANGED: {
-        int new_dpi = HIWORD(wp);
-        const RECT *sug = (const RECT *)lp;
-        if (!vw->fullscreen && sug != nullptr) {
-            SetWindowPos(
-                hwnd, nullptr,
-                sug->left, sug->top,
-                sug->right - sug->left, sug->bottom - sug->top,
-                SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        if (vw->tb_slit != nullptr && vw->tb_hwnd != nullptr) {
-            LRESULT dummy = 0;
-            slit_gui_handle_msg(vw->tb_slit, vw->tb_hwnd, WM_DPICHANGED, wp, lp, &dummy);
-        }
-        if (vw->status_font != nullptr) {
-            DeleteObject(vw->status_font);
-            vw->status_font = nullptr;
-        }
-        vw->status_font = rs_win_create_ui_font_pt(new_dpi, 11, false);
-        rs_viewer_layout_toolbar(vw);
-        rs_tb_sync_tooltips(vw);
-        rs_viewer_sync_scrollbars(vw);
-        rs_viewer_sync_info_ctx(vw);
-        vw->cursor_gen = 0u;
-        PostMessageW(hwnd, WM_APP_CURSOR_READY, 0, 0);
-        if (vw->scale_mode == RS_SCALE_AUTO_RESIZE &&
-            !vw->app->settings.force_resolution &&
-            vw->app->settings.hidpi_sync != RS_HIDPI_SYNC_CLIENT_ONLY) {
-            SetTimer(hwnd, IDT_AUTO_RESIZE, 250u, nullptr);
-        }
-        InvalidateRect(hwnd, nullptr, TRUE);
+    case WM_DPICHANGED:
+        rs_viewer_on_dpi_changed(vw, wp, lp);
         return 0;
-    }
 
     case WM_SIZING:
         if (vw != nullptr && rs_viewer_on_sizing(vw, (int)wp, (RECT *)lp)) return TRUE;
@@ -993,228 +1342,16 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         break;
 
     case WM_HSCROLL:
-    case WM_VSCROLL: {
-        bool horiz = (msg == WM_HSCROLL);
-        SCROLLINFO si = { .cbSize = sizeof(si), .fMask = SIF_ALL };
-        if (GetScrollInfo(hwnd, horiz ? SB_HORZ : SB_VERT, &si)) {
-            int pos = si.nPos;
-            int step = rs_win_scale_px(32, rs_win_get_dpi(hwnd));
-            if (step < 1) step = 1;
-            switch (LOWORD(wp)) {
-            case SB_LINELEFT:      pos -= step; break;
-            case SB_LINERIGHT:     pos += step; break;
-            case SB_PAGELEFT:      pos -= (int)si.nPage; break;
-            case SB_PAGERIGHT:     pos += (int)si.nPage; break;
-            case SB_THUMBTRACK:
-            case SB_THUMBPOSITION: pos = si.nTrackPos; break;
-            default: break;
-            }
-            int max_pos = si.nMax - (int)si.nPage + 1;
-            if (max_pos < 0) max_pos = 0;
-            if (pos < 0) pos = 0;
-            if (pos > max_pos) pos = max_pos;
-            if (horiz) vw->scroll_x = pos;
-            else vw->scroll_y = pos;
-            si.fMask = SIF_POS;
-            si.nPos = pos;
-            SetScrollInfo(hwnd, horiz ? SB_HORZ : SB_VERT, &si, TRUE);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        }
+    case WM_VSCROLL:
+        rs_viewer_on_scroll(vw, msg == WM_HSCROLL, LOWORD(wp));
         return 0;
-    }
 
     case WM_ERASEBKGND:
         return 1;
 
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hwnd, &ps);
-        RECT cr;
-        GetClientRect(hwnd, &cr);
-        int cw = cr.right - cr.left;
-        int ch = cr.bottom - cr.top;
-        HBRUSH bg = (vw->bg_brush != nullptr) ? vw->bg_brush : (HBRUSH)GetStockObject(BLACK_BRUSH);
-        if (bg != nullptr) {
-            wchar_t s_msg[384] = L"Waiting for guest display...";
-            rs_win_session_phase_t ph = RS_SESS_CONNECTING;
-            if (vw->sess != nullptr) {
-                ph = rs_win_session_get_status(vw->sess, s_msg, 384u);
-            }
-            uint32_t gw = 0u, gh = 0u;
-            bool has_frame = vw->sess != nullptr && ph != RS_SESS_ERROR && rs_win_session_has_frame(vw->sess);
-            rs_head_state_t head = has_frame ? rs_win_session_head_state(vw->sess, rs_viewer_shown_monitor(vw)) : RS_HEAD_NO_SURFACE;
-            if (has_frame && (int)head != vw->last_head) {
-                static const char *const k_head_names[] = { "no surface", "off", "changing", "shown" };
-                if (vw->last_head >= 0 || head != RS_HEAD_SHOWN) {
-                    rs_win_log_appendf_utf8("INFO", "[Display] Guest monitor 1: %s", k_head_names[(int)head & 3]);
-                }
-                vw->last_head = (int)head;
-            }
-            if (ph != RS_SESS_CONNECTED) vw->last_head = -1;     /* a new connection starts over */
-            if (!has_frame && ph == RS_SESS_CONNECTED && vw->last_head >= 0) {
-                /* A guest whose display sleeps may destroy its screen and make it again later. */
-                wcscpy(s_msg, L"The guest has no screen now (its display may be asleep).\r\n"
-                              L"Press Shift in this window to wake it.");
-            }
-            if (has_frame && head == RS_HEAD_OFF) {
-                wcscpy(s_msg, L"The guest turned its display off (power saving).\r\n"
-                              L"Press Shift in this window to wake it.");
-            } else if (has_frame && head == RS_HEAD_CHANGING) {
-                wcscpy(s_msg, L"The guest display is changing...");
-            }
-            if (vw->sess != nullptr) {
-                uint32_t keeps = rs_win_session_primary_keeps(vw->sess);
-                if (keeps != vw->keeps_seen) {
-                    vw->keeps_seen = keeps;
-                    rs_win_log_append_utf8("INFO", "[Display] The guest made its screen again (often after its "
-                                           "display slept); the last picture is kept. If parts look stale, "
-                                           "use M > Redraw Guest Screen");
-                }
-            }
-            bool blank = has_frame && head == RS_HEAD_SHOWN && rs_win_session_primary_blank(vw->sess);
-            if (blank) {
-                ULONGLONG now = GetTickCount64();
-                if (vw->blank_since == 0u) vw->blank_since = now;
-                ULONGLONG waited = now - vw->blank_since;
-                if (waited < RS_BLANK_NOTE_MS) {
-                    wcscpy(s_msg, L"The guest display is changing...");
-                    SetTimer(hwnd, IDT_BLANK, (UINT)(RS_BLANK_NOTE_MS - waited) + 10u, nullptr);
-                } else {
-                    if (!vw->blank_logged) {
-                        vw->blank_logged = true;
-                        rs_win_log_append_utf8("INFO", "[Display] The guest made a new screen and has not drawn it "
-                                               "(often after its display slept)");
-                    }
-                    wcscpy(s_msg, L"The guest made a new screen (often after its display slept)\r\n"
-                                  L"and has not drawn it yet.\r\n"
-                                  L"If it stays black: M > Redraw Guest Screen.");
-                }
-            } else if (vw->blank_since != 0u && has_frame && head == RS_HEAD_SHOWN) {
-                if (vw->blank_logged) rs_win_log_append_utf8("INFO", "[Display] The guest drew its screen again");
-                vw->blank_since = 0u;
-                vw->blank_logged = false;
-                KillTimer(hwnd, IDT_BLANK);
-            }
-            if (has_frame && head == RS_HEAD_SHOWN && !blank &&
-                rs_viewer_guest_size(vw, &gw, &gh)) {
-                rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cw, ch, gw, gh);
-                RECT dst = { vp.dst_rect.left, vp.dst_rect.top, vp.dst_rect.right, vp.dst_rect.bottom };
-                RECT src = { vp.src_rect.left, vp.src_rect.top, vp.src_rect.right, vp.src_rect.bottom };
-                bool presented_d3d = false;
-                int canvas_y = rs_viewer_top_inset(vw);
-                int canvas_h = ch - canvas_y;
-                if (vw->app->settings.renderer != RS_RENDERER_GDI &&
-                    !vw->d3d_failed && vw->canvas_hwnd != nullptr && cw > 0 && canvas_h > 0) {
-                    if (vw->d3d == nullptr) {
-                        char rdesc[64] = { 0 };
-                        vw->d3d = rs_win_d3d11_create(
-                            vw->canvas_hwnd, vw->app->alloc, rdesc, sizeof(rdesc));
-                        if (vw->d3d != nullptr) {
-                            rs_win_log_appendf_utf8("INFO", "[Renderer] Active backend: %s", rdesc);
-                            rs_viewer_sync_info_ctx(vw);
-                        } else {
-                            vw->d3d_failed = true;
-                            rs_win_log_append_utf8("WARN", "[Renderer] D3D11 unavailable, falling back to GDI");
-                            rs_viewer_sync_info_ctx(vw);
-                        }
-                    }
-                    if (vw->d3d != nullptr) {
-                        rs_viewer_place_canvas(vw, canvas_y, cw, canvas_h);
-                        RECT cdst = {
-                            dst.left, dst.top - canvas_y, dst.right, dst.bottom - canvas_y,
-                        };
-                        presented_d3d = rs_win_session_present_monitor_d3d11(
-                            vw->sess, rs_viewer_shown_monitor(vw), vw->d3d, src, cdst, cw, canvas_h, vp.crisp_nearest);
-                        if (presented_d3d && rs_win_d3d11_occluded(vw->d3d)) {
-                            if (!vw->occluded_logged) {
-                                vw->occluded_logged = true;
-                                rs_win_log_append_utf8("INFO", "[Renderer] Picture not shown (monitor off, locked or "
-                                                       "covered): shown again when visible");
-                            }
-                            SetTimer(hwnd, IDT_REPRESENT, 250u, nullptr);
-                        } else if (presented_d3d) {
-                            vw->d3d_resets = 0u;         /* counts losses in a row, not per session */
-                            if (vw->occluded_logged) {
-                                vw->occluded_logged = false;
-                                rs_win_log_append_utf8("INFO", "[Renderer] Picture shown again");
-                            }
-                        }
-                        if (!presented_d3d) {
-                            bool lost = rs_win_d3d11_lost(vw->d3d);
-                            rs_viewer_teardown_d3d11(vw);
-                            if (lost && vw->d3d_resets < RS_D3D_RESETS_MAX) {
-                                ++vw->d3d_resets;
-                                rs_win_log_appendf_utf8("INFO", "[Renderer] D3D11 device lost (display sleep or "
-                                                        "driver reset): making a new one (%u)", (unsigned)vw->d3d_resets);
-                                InvalidateRect(hwnd, nullptr, FALSE);   /* the next paint creates it */
-                            } else if (rs_win_session_head_state(vw->sess, rs_viewer_shown_monitor(vw)) != RS_HEAD_SHOWN) {
-                                InvalidateRect(hwnd, nullptr, FALSE);   /* the guest changed mode meanwhile */
-                            } else {
-                                vw->d3d_failed = true;
-                                rs_win_log_append_utf8("WARN", "[Renderer] D3D11 present failed, falling back to GDI");
-                                rs_viewer_sync_info_ctx(vw);
-                            }
-                        }
-                    }
-                } else if (vw->canvas_hwnd != nullptr && IsWindowVisible(vw->canvas_hwnd)) {
-                    ShowWindow(vw->canvas_hwnd, SW_HIDE);
-                }
-                if (!presented_d3d) {
-                    RECT r_top = { 0, 0, cw, dst.top };
-                    RECT r_bot = { 0, dst.bottom, cw, ch };
-                    RECT r_l = { 0, dst.top, dst.left, dst.bottom };
-                    RECT r_r = { dst.right, dst.top, cw, dst.bottom };
-                    if (r_top.bottom > r_top.top) FillRect(hdc, &r_top, bg);
-                    if (r_bot.bottom > r_bot.top) FillRect(hdc, &r_bot, bg);
-                    if (r_l.right > r_l.left) FillRect(hdc, &r_l, bg);
-                    if (r_r.right > r_r.left) FillRect(hdc, &r_r, bg);
-                    uint32_t smon = rs_viewer_shown_monitor(vw);
-                    if (smon == 0u) {
-                        (void)rs_win_session_paint_surface_ex(vw->sess, hdc, src, dst, vp.crisp_nearest);
-                    } else {
-                        (void)rs_win_session_paint_monitor(vw->sess, smon, hdc, src, dst, vp.crisp_nearest);
-                    }
-                }
-            } else {
-                if (vw->canvas_hwnd != nullptr && IsWindowVisible(vw->canvas_hwnd)) {
-                    ShowWindow(vw->canvas_hwnd, SW_HIDE);
-                }
-                FillRect(hdc, &cr, bg);
-                int top_pad = rs_viewer_top_inset(vw);
-                int dpi = rs_win_get_dpi(hwnd);
-                int pad_x = rs_win_scale_px(24, dpi);
-                RECT tr = { pad_x, top_pad, cw - pad_x, ch };
-                if (tr.right > tr.left && tr.bottom > tr.top) {
-                    HFONT font = (vw->status_font != nullptr)
-                        ? vw->status_font
-                        : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-                    HGDIOBJ old_f = SelectObject(hdc, font);
-                    SetBkMode(hdc, TRANSPARENT);
-                    SetTextColor(hdc, RGB(230, 232, 238));
-                    wchar_t full_msg[512];
-                    if (ph == RS_SESS_ERROR) {
-                        _snwprintf(full_msg, 512u,
-                                   L"%ls\r\n\r\nSee the Messages & Log window for details.",
-                                   s_msg);
-                    } else {
-                        _snwprintf(full_msg, 512u, L"%ls", s_msg);
-                    }
-                    full_msg[511] = L'\0';
-                    RECT calc = tr;
-                    int th = DrawTextW(hdc, full_msg, -1, &calc, DT_CALCRECT | DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
-                    RECT draw_r = tr;
-                    int avail = tr.bottom - tr.top;
-                    if (th < avail) {
-                        draw_r.top = tr.top + (avail - th) / 2;
-                    }
-                    DrawTextW(hdc, full_msg, -1, &draw_r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
-                    SelectObject(hdc, old_f);
-                }
-            }
-        }
-        EndPaint(hwnd, &ps);
+    case WM_PAINT:
+        rs_viewer_on_paint(vw);
         return 0;
-    }
 
     case WM_APP_FRAME_READY: {
         /* Re-arm first: the notice is edge-triggered, and if only a successful
@@ -1311,153 +1448,24 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_APP_XFER_UPDATE:
         return 0;
 
-    case WM_APP_XFER_ASK: {
-        rs_win_dl_prompt_t pr = { 0 };
-        if (vw->sess != nullptr && rs_win_session_peek_download_prompt(vw->sess, &pr)) {
-            wchar_t wname[RS_PROFILE_CA_CAP] = { 0 };
-            rs_utf8_to_wide(pr.filename, wname, RS_PROFILE_CA_CAP);
-            wchar_t text[512] = { 0 };
-            _snwprintf(
-                text, 512u,
-                L"The remote guest wants to send a file to this computer:\r\n\r\n"
-                L"  File: %ls\r\n"
-                L"  Size: %llu bytes\r\n\r\n"
-                L"Accept and save to your Downloads folder?",
-                wname, (unsigned long long)pr.bytes_total);
-            text[511] = L'\0';
-            rs_viewer_modal_enter(vw);
-            bool yes = rs_win_ask_yes_no(hwnd, L"RubraSpice - Incoming Guest File", text, true);
-            bool still_alive = rs_viewer_modal_leave(vw);
-            if (!still_alive) return 0;
-            if (vw->sess != nullptr) {
-                rs_win_session_respond_download_prompt(vw->sess, pr.id, yes);
-            }
-        }
+    case WM_APP_XFER_ASK:
+        rs_viewer_ask_download(vw);
         return 0;
-    }
 
     case WM_CLIPBOARDUPDATE:
         rs_viewer_handle_clipboard_update(vw);
         return 0;
 
-    case WM_DROPFILES: {
-        HDROP hd = (HDROP)wp;
-        UINT cnt = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0u);
-        UINT queued = 0u;
-        UINT failed = 0u;
-        for (UINT i = 0u; i < cnt; ++i) {
-            wchar_t path[1024] = { 0 };
-            if (DragQueryFileW(hd, i, path, 1024u) == 0u) {
-                ++failed;
-                continue;
-            }
-            DWORD attrs = GetFileAttributesW(path);
-            if (attrs == INVALID_FILE_ATTRIBUTES) {
-                ++failed;
-                rs_win_log_append_utf8("WARN", "[Xfer] Drop skipped: file not accessible");
-            } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
-                ++failed;
-                rs_win_log_append_utf8("WARN", "[Xfer] Drop skipped: folders are not supported (drop files)");
-            } else if (vw->sess != nullptr && !vw->disconnecting &&
-                       rs_win_session_upload_file(vw->sess, path)) {
-                ++queued;
-            } else {
-                ++failed;
-            }
-        }
-        DragFinish(hd);
-        if (queued > 0u) {
-            rs_win_log_appendf_utf8(
-                "INFO", "[Xfer] Drop: %u file(s) queued for upload to the guest", (unsigned)queued);
-        }
-        if (failed > 0u || queued > 0u) {
-            rs_win_log_show(vw->app->hinst, nullptr);
-        }
+    case WM_DROPFILES:
+        rs_viewer_on_drop(vw, (HDROP)wp);
         return 0;
-    }
 
     case WM_TIMER:
-        if (wp == IDT_TB_AUTOHIDE && !vw->tb_pinned && vw->tb_floating_vis && !vw->tb_by_handle &&
-            vw->tb_slit != nullptr) {
-            POINT pt;
-            if (GetCursorPos(&pt)) {
-                ScreenToClient(hwnd, &pt);
-                RECT cr;
-                GetClientRect(hwnd, &cr);
-                int tb_h = 0;
-                rs_viewer_toolbar_band(vw, nullptr, &tb_h, nullptr);
-                int pad_y = rs_win_scale_px(16, rs_win_get_dpi(hwnd));
-                if (pt.x < 0 || pt.x >= cr.right || pt.y < 0 || pt.y > tb_h + pad_y) {
-                    vw->tb_floating_vis = false;
-                    rs_viewer_layout_toolbar(vw);
-                    KillTimer(hwnd, IDT_TB_AUTOHIDE);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-            }
-        } else if (wp == IDT_BLANK) {
-            KillTimer(hwnd, IDT_BLANK);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (wp == IDT_REDRAW) {
-            KillTimer(hwnd, IDT_REDRAW);
-            if (vw->sess != nullptr && vw->redraw_w != 0u) {
-                rs_win_session_send_monitors_config(vw->sess, vw->redraw_w, vw->redraw_h);
-                rs_win_log_appendf_utf8("INFO", "[Display] Redraw Guest Screen: back to %ux%u",
-                                        (unsigned)vw->redraw_w, (unsigned)vw->redraw_h);
-            }
-            vw->redraw_w = vw->redraw_h = 0u;
-        } else if (wp == IDT_REPRESENT) {
-            if (vw->d3d == nullptr || rs_win_d3d11_shown_again(vw->d3d)) {
-                KillTimer(hwnd, IDT_REPRESENT);
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        } else if (wp == IDT_AUTO_RESIZE) {
-            KillTimer(hwnd, IDT_AUTO_RESIZE);
-            if (vw->scale_mode == RS_SCALE_AUTO_RESIZE && !vw->app->settings.force_resolution &&
-                vw->sess != nullptr && rs_viewer_single_monitor(vw)) {
-                RECT cr;
-                GetClientRect(hwnd, &cr);
-                int cw = cr.right - cr.left;
-                int ch = (cr.bottom - cr.top) - rs_viewer_top_inset(vw);
-                if (cw > 0 && ch > 0) {
-                    uint32_t tw = 0u, th = 0u;
-                    rs_compute_guest_target_resolution(
-                        vw->app->settings.hidpi_sync, cw, ch,
-                        (uint32_t)rs_win_get_dpi(hwnd), &tw, &th);
-                    uint32_t gw = 0u, gh = 0u;
-                    if (tw >= RS_FORCED_W_MIN && th >= RS_FORCED_H_MIN &&
-                        (!rs_viewer_guest_size(vw, &gw, &gh) ||
-                         gw != tw || gh != th)) {
-                        rs_win_session_send_monitors_config(vw->sess, tw, th);
-                    }
-                }
-            }
-        }
+        rs_viewer_on_timer(vw, wp);
         return 0;
 
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && vw->sess != nullptr) {
-            POINT pt;
-            if (GetCursorPos(&pt)) {
-                ScreenToClient(hwnd, &pt);
-                uint32_t gw = 0u, gh = 0u;
-                if (rs_viewer_guest_size(vw, &gw, &gh)) {
-                    RECT cr;
-                    GetClientRect(hwnd, &cr);
-                    rs_viewport_layout_t vp = rs_viewer_layout_calc(vw, cr.right, cr.bottom, gw, gh);
-                    if (pt.x >= vp.dst_rect.left && pt.x < vp.dst_rect.right &&
-                        pt.y >= vp.dst_rect.top && pt.y < vp.dst_rect.bottom) {
-                        if (!vw->cursor_visible) {
-                            SetCursor(nullptr);
-                        } else if (vw->guest_cursor != nullptr) {
-                            SetCursor(vw->guest_cursor);
-                        } else {
-                            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
-                        }
-                        return TRUE;
-                    }
-                }
-            }
-        }
+        if (LOWORD(lp) == HTCLIENT && rs_viewer_set_guest_cursor(vw)) return TRUE;
         break;
 
     case WM_INPUT:
@@ -1481,11 +1489,7 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         int cx = (int)(short)LOWORD(lp);
         int cy = (int)(short)HIWORD(lp);
         rs_viewer_forward_mouse_move(vw, cx, cy);
-        uint8_t btn = rs_vk_to_mouse_button(msg, wp);
-        if (vw->sess != nullptr && btn != RS_SPICE_MOUSE_BUTTON_INVALID) {
-            rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_MOUSE_PRESS, .u8 = btn };
-            rs_win_session_enqueue_input(vw->sess, &cmd);
-        }
+        rs_viewer_send_button(vw, hwnd, msg, wp);
         return 0;
     }
 
@@ -1497,25 +1501,13 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             vw->tb_swallow_up = false;
             return 0;
         }
-        uint8_t btn = rs_vk_to_mouse_button(msg, wp);
-        if (vw->sess != nullptr && btn != RS_SPICE_MOUSE_BUTTON_INVALID) {
-            rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_MOUSE_RELEASE, .u8 = btn };
-            rs_win_session_enqueue_input(vw->sess, &cmd);
-        }
+        rs_viewer_send_button(vw, hwnd, msg, wp);
         return 0;
     }
 
-    case WM_MOUSEWHEEL: {
-        int delta = GET_WHEEL_DELTA_WPARAM(wp);
-        if (vw->sess != nullptr && delta != 0) {
-            uint8_t btn = (delta > 0) ? RS_SPICE_MOUSE_BUTTON_UP : RS_SPICE_MOUSE_BUTTON_DOWN;
-            rs_win_input_cmd_t pcmd = { .kind = RS_INP_CMD_MOUSE_PRESS, .u8 = btn };
-            rs_win_input_cmd_t rcmd = { .kind = RS_INP_CMD_MOUSE_RELEASE, .u8 = btn };
-            rs_win_session_enqueue_input(vw->sess, &pcmd);
-            rs_win_session_enqueue_input(vw->sess, &rcmd);
-        }
+    case WM_MOUSEWHEEL:
+        rs_viewer_send_wheel(vw, &vw->wheel_rest, wp);
         return 0;
-    }
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
@@ -1538,26 +1530,14 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         if (msg == WM_SYSKEYDOWN && wp == VK_F4 && !vw->captured && !vw->fullscreen) {
             break; /* Allow normal Alt+F4 close when uncaptured in windowed mode */
         }
-        if (vw->sess != nullptr) {
-            uint32_t sc = rs_win_lparam_to_xt_scancode((uint32_t)wp, (uint32_t)lp);
-            if (sc != 0u) {
-                rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_KEY_DOWN, .u1 = sc };
-                rs_win_session_enqueue_input(vw->sess, &cmd);
-            }
-        }
+        rs_viewer_send_key(vw, true, wp, lp);
         return 0;
     }
 
     case WM_KEYUP:
     case WM_SYSKEYUP: {
         if (msg == WM_SYSKEYUP && wp == VK_F4 && !vw->captured && !vw->fullscreen) break;
-        if (vw->sess != nullptr) {
-            uint32_t sc = rs_win_lparam_to_xt_scancode((uint32_t)wp, (uint32_t)lp);
-            if (sc != 0u) {
-                rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_KEY_UP, .u1 = sc };
-                rs_win_session_enqueue_input(vw->sess, &cmd);
-            }
-        }
+        rs_viewer_send_key(vw, false, wp, lp);
         return 0;
     }
 
@@ -1581,6 +1561,13 @@ static LRESULT CALLBACK rs_viewer_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             rs_viewer_sync_mouse_capture(vw);
         }
         break;
+
+    case WM_APP_CLOSE_PENDING:
+        if (vw->close_pending && vw->modal_depth == 0) {
+            vw->close_pending = false;
+            rs_viewer_close_to_list_ex(vw, vw->close_show_list);
+        }
+        return 0;
 
     case WM_CLOSE:
         rs_viewer_close_to_list(vw);

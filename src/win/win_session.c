@@ -225,7 +225,57 @@ static void rs_sess_apply_mouse_mode(
     }
 }
 
+proven_err_t rs_sess_recv_one(
+    rs_win_session_t *s, rs_spice_channel_t *ch, uint32_t poll_ms, uint32_t body_ms, uint32_t handle_ms,
+    rs_spice_submsg_cb_t cb, void *cb_ctx, rs_spice_msg_hdr_t *hdr) {
+    proven_mem_t body;
+    proven_err_t err = rs_spice_channel_poll_msg(ch, s->alloc, poll_ms, body_ms, hdr, &body);
+    if (!proven_is_ok(err)) {
+        *hdr = (rs_spice_msg_hdr_t){ 0 };
+        return err == PROVEN_ERR_AGAIN ? PROVEN_OK : err;
+    }
+    err = rs_spice_channel_dispatch_msg(
+        ch, hdr, proven_mem_view_from_owned(body), proven_net_deadline_in(handle_ms), cb, cb_ctx);
+    if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
+    return err;
+}
+
+void rs_sess_log_channel_end(
+    rs_win_session_t *s, const char *tag, uint8_t channel_type, const char *stage, const rs_spice_msg_hdr_t *hdr,
+    proven_err_t err) {
+    if (proven_is_ok(err) || InterlockedCompareExchange(&s->stop_req, 0, 0) != 0) return;
+    if (stage == nullptr) stage = hdr->type != 0u ? "handle" : "recv";
+    rs_win_log_appendf_utf8(
+        channel_type == RS_SPICE_CH_MAIN ? "ERROR" : "WARN",
+        "[%s] %s error on %s (msg=%u, size=%u): %s [%s]",
+        tag, stage, rs_spice_msg_name(channel_type, hdr->type), (unsigned)hdr->type, (unsigned)hdr->size,
+        proven_err_message(err), proven_err_name(err));
+}
+
 static uint64_t rs_sess_mono_ms(void) { return (uint64_t)proven_time_monotonic_now() / 1000000u; }
+
+/* The guest agent came or went: transfers end, and what was known or queued for the old one is dropped. */
+static void rs_sess_agent_reset(rs_win_session_t *s, bool connected, uint32_t tokens, const char *why) {
+    HANDLE up_hf = INVALID_HANDLE_VALUE, dn_hf = INVALID_HANDLE_VALUE;
+    wchar_t dn_del[1024] = { 0 };
+    bool n_up = false, n_dn = false;
+    EnterCriticalSection(&s->agent_lock);
+    rs_take_upload_close_locked(s, why, &up_hf, &n_up);
+    rs_take_download_close_locked(s, true, why, &dn_hf, dn_del, &n_dn);
+    rs_agent_clear_tx_locked(s);
+    s->agent_connected = connected;
+    s->agent_started = false;
+    s->have_peer_caps = false;
+    s->agent_peer_caps[0] = 0u;
+    s->agent_peer_caps[1] = 0u;
+    s->agent_server_tokens = tokens;
+    rs_vdagent_rx_reset(&s->agent_rx);
+    LeaveCriticalSection(&s->agent_lock);
+    if (n_up || n_dn) rs_sess_post_ui(s, WM_APP_XFER_UPDATE, 0, 0);
+    if (up_hf != INVALID_HANDLE_VALUE) CloseHandle(up_hf);
+    if (dn_hf != INVALID_HANDLE_VALUE) CloseHandle(dn_hf);
+    if (dn_del[0] != L'\0') DeleteFileW(dn_del);
+}
 
 static proven_err_t rs_main_sub_cb(void *vctx, uint16_t sub_type, proven_mem_view_t sub_body) {
     rs_win_ch_ctx_t *ctx = (rs_win_ch_ctx_t *)vctx;
@@ -250,84 +300,25 @@ static proven_err_t rs_main_sub_cb(void *vctx, uint16_t sub_type, proven_mem_vie
         if (sub_body.size >= 4u) rs_mm_clock_set(&s->mm_clock, rs_get_u32_le(sub_body.ptr), rs_sess_mono_ms());
         break;
 
-    case RS_SPICE_MSG_MAIN_AGENT_CONNECTED: {
-        HANDLE up_hf = INVALID_HANDLE_VALUE;
-        HANDLE dn_hf = INVALID_HANDLE_VALUE;
-        wchar_t dn_del[1024] = { 0 };
-        bool n_up = false, n_dn = false;
-        EnterCriticalSection(&s->agent_lock);
-        rs_take_upload_close_locked(s, "Agent reconnected", &up_hf, &n_up);
-        rs_take_download_close_locked(s, true, "Agent reconnected", &dn_hf, dn_del, &n_dn);
-        rs_agent_clear_tx_locked(s);
-        s->agent_connected = true;
-        s->agent_started = false;
-        s->have_peer_caps = false;
-        s->agent_peer_caps[0] = 0u;
-        s->agent_peer_caps[1] = 0u;
-        s->agent_server_tokens = UINT32_MAX;
-        rs_vdagent_rx_reset(&s->agent_rx);
-        LeaveCriticalSection(&s->agent_lock);
-        if (n_up || n_dn) rs_sess_post_ui(s, WM_APP_XFER_UPDATE, 0, 0);
-        if (up_hf != INVALID_HANDLE_VALUE) CloseHandle(up_hf);
-        if (dn_hf != INVALID_HANDLE_VALUE) CloseHandle(dn_hf);
-        if (dn_del[0] != L'\0') DeleteFileW(dn_del);
+    case RS_SPICE_MSG_MAIN_AGENT_CONNECTED:
+        rs_sess_agent_reset(s, true, UINT32_MAX, "Agent reconnected");
         rs_win_log_append_utf8("INFO", "[vdagent] Connected");
         rs_sess_post_ui(s, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
         break;
-    }
 
     case RS_SPICE_MSG_MAIN_AGENT_CONNECTED_TOKENS: {
-        HANDLE up_hf = INVALID_HANDLE_VALUE;
-        HANDLE dn_hf = INVALID_HANDLE_VALUE;
-        wchar_t dn_del[1024] = { 0 };
-        bool n_up = false, n_dn = false;
         uint32_t toks = (sub_body.size >= 4u) ? rs_get_u32_le(sub_body.ptr) : 0u;
-        EnterCriticalSection(&s->agent_lock);
-        rs_take_upload_close_locked(s, "Agent reconnected", &up_hf, &n_up);
-        rs_take_download_close_locked(s, true, "Agent reconnected", &dn_hf, dn_del, &n_dn);
-        rs_agent_clear_tx_locked(s);
-        s->agent_connected = true;
-        s->agent_started = false;
-        s->have_peer_caps = false;
-        s->agent_peer_caps[0] = 0u;
-        s->agent_peer_caps[1] = 0u;
-        s->agent_server_tokens = toks;
-        rs_vdagent_rx_reset(&s->agent_rx);
-        LeaveCriticalSection(&s->agent_lock);
-        if (n_up || n_dn) rs_sess_post_ui(s, WM_APP_XFER_UPDATE, 0, 0);
-        if (up_hf != INVALID_HANDLE_VALUE) CloseHandle(up_hf);
-        if (dn_hf != INVALID_HANDLE_VALUE) CloseHandle(dn_hf);
-        if (dn_del[0] != L'\0') DeleteFileW(dn_del);
+        rs_sess_agent_reset(s, true, toks, "Agent reconnected");
         rs_win_log_appendf_utf8("INFO", "[vdagent] Connected (tokens=%u)", (unsigned)toks);
         rs_sess_post_ui(s, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
         break;
     }
 
-    case RS_SPICE_MSG_MAIN_AGENT_DISCONNECTED: {
-        HANDLE up_hf = INVALID_HANDLE_VALUE;
-        HANDLE dn_hf = INVALID_HANDLE_VALUE;
-        wchar_t dn_del[1024] = { 0 };
-        bool n_up = false, n_dn = false;
-        EnterCriticalSection(&s->agent_lock);
-        s->agent_connected = false;
-        s->agent_started = false;
-        s->have_peer_caps = false;
-        s->agent_peer_caps[0] = 0u;
-        s->agent_peer_caps[1] = 0u;
-        s->agent_server_tokens = 0u;
-        rs_agent_clear_tx_locked(s);
-        rs_take_upload_close_locked(s, "Agent disconnected", &up_hf, &n_up);
-        rs_take_download_close_locked(s, true, "Agent disconnected", &dn_hf, dn_del, &n_dn);
-        rs_vdagent_rx_reset(&s->agent_rx);
-        LeaveCriticalSection(&s->agent_lock);
-        if (n_up || n_dn) rs_sess_post_ui(s, WM_APP_XFER_UPDATE, 0, 0);
-        if (up_hf != INVALID_HANDLE_VALUE) CloseHandle(up_hf);
-        if (dn_hf != INVALID_HANDLE_VALUE) CloseHandle(dn_hf);
-        if (dn_del[0] != L'\0') DeleteFileW(dn_del);
+    case RS_SPICE_MSG_MAIN_AGENT_DISCONNECTED:
+        rs_sess_agent_reset(s, false, 0u, "Agent disconnected");
         rs_win_log_append_utf8("INFO", "[vdagent] Disconnected");
         rs_sess_post_ui(s, WM_APP_SESSION_STATE, (WPARAM)RS_SESS_CONNECTED, 0);
         break;
-    }
 
     case RS_SPICE_MSG_MAIN_AGENT_TOKEN:
         if (sub_body.size >= 4u) {
@@ -384,7 +375,7 @@ static proven_err_t rs_main_init_sub_cb(void *vctx, uint16_t sub_type, proven_me
     return rs_main_sub_cb(&mctx, sub_type, sub_body);
 }
 
-static void rs_main_cleanup_creds(rs_win_session_t *s, proven_mem_t *ca_pem) {
+static void rs_sess_wipe_creds(rs_win_session_t *s) {
     proven_mem_wipe((proven_mem_mut_t){
         .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username)
     });
@@ -394,6 +385,10 @@ static void rs_main_cleanup_creds(rs_win_session_t *s, proven_mem_t *ca_pem) {
     proven_mem_wipe((proven_mem_mut_t){
         .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw)
     });
+}
+
+static void rs_main_cleanup_creds(rs_win_session_t *s, proven_mem_t *ca_pem) {
+    rs_sess_wipe_creds(s);
     if (ca_pem != nullptr && ca_pem->size > 0u) {
         s->alloc.free_fn(s->alloc.ctx, ca_pem->ptr);
         *ca_pem = (proven_mem_t){ 0 };
@@ -506,22 +501,33 @@ static bool rs_sess_start_tunnel(rs_win_session_t *s) {
     }
     if (why == nullptr) {
         rs_wg_link_options_t o = { .conf = &c, .endpoint = ep[i_ep], .log = rs_tunnel_log };
-        if (!proven_is_ok(rs_wg_link_open(s->alloc, &o, &s->wg_link))) why = "[Tunnel] Could not open a UDP socket for WireGuard";
+        rs_wg_link_t *link = nullptr;
+        proven_err_t oe = rs_wg_link_open(s->alloc, &o, &link);
+        if (proven_is_ok(oe)) {   /* Session Info reads these three from the UI thread */
+            EnterCriticalSection(&s->state_lock);
+            s->wg_link = link;
+            s->wg_addr = c.address.ip;
+            LeaveCriticalSection(&s->state_lock);
+        } else why = "[Tunnel] Could not open a UDP socket for WireGuard";
     }
     bool cancelled = false;
     if (why == nullptr) {
         uint32_t a = c.address.ip;
-        s->wg_addr = a;
         rs_win_log_appendf_utf8("INFO", "[Tunnel] WireGuard handshake (tunnel address %u.%u.%u.%u, MTU %u)",
                                 a >> 24, (a >> 16) & 255u, (a >> 8) & 255u, a & 255u, (unsigned)c.mtu);
         rs_sess_set_status(s, RS_SESS_CONNECTING, L"WireGuard handshake...");
         proven_err_t e = rs_wg_link_handshake(s->wg_link, proven_net_deadline_in(15000u), rs_tunnel_cancelled, s);
+        rs_tunnel_t *tun = nullptr;
         if (e == PROVEN_ERR_CANCELLED) {
             cancelled = true;
         } else if (!proven_is_ok(e)) {
             why = "[Tunnel] No WireGuard handshake response within 15 s: check the endpoint, the keys, and that the peer has this client";
-        } else if (!proven_is_ok(rs_tunnel_start(s->alloc, c.address.ip, c.mtu, rs_wg_link_as_tunnel(s->wg_link), &s->tunnel))) {
+        } else if (!proven_is_ok(rs_tunnel_start(s->alloc, c.address.ip, c.mtu, rs_wg_link_as_tunnel(s->wg_link), &tun))) {
             why = "[Tunnel] Could not start the tunnel";
+        } else {
+            EnterCriticalSection(&s->state_lock);
+            s->tunnel = tun;
+            LeaveCriticalSection(&s->state_lock);
         }
     }
     if (why == nullptr && !cancelled && hip == 0u) {
@@ -546,6 +552,48 @@ static bool rs_sess_start_tunnel(rs_win_session_t *s) {
     }
     if (!cancelled) rs_sess_set_status(s, RS_SESS_CONNECTING, L"Connecting through WireGuard...");
     return !cancelled;
+}
+
+static const char k_no_playback[] = "[Playback] The VM has no SPICE sound device; add one on the host (M > Help: Guest Setup, 3 and 5)";
+static const char k_no_record[] = "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (M > Help: Guest Setup, 3 and 5)";
+static const char k_no_webdav[] = "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (M > Help: Guest Setup, 2 and 5)";
+
+typedef struct {
+    uint8_t     type, id;
+    uint32_t    caps;
+    const char *level;   /* of the message when it fails; null: say nothing */
+    const char *none;    /* said (INFO) when the server has no such channel; "": nothing; null: as any failure */
+} rs_chan_open_t;
+
+/* Connects one more channel of the session; `base` has what is common to all. Sets `up` on success. */
+static bool rs_sess_open_channel(rs_win_session_t *s, const rs_spice_connect_options_t *base, const rs_chan_open_t *co,
+                                 rs_spice_channel_t *ch, volatile LONG *up) {
+    rs_spice_diag_t diag = { 0 };
+    rs_spice_connect_options_t o = *base;
+    o.channel_type = co->type;
+    o.channel_id = co->id;
+    o.channel_caps = co->caps;
+    o.diag = &diag;
+    rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_ERROR;
+    if (proven_is_ok(rs_sess_connect(s->alloc, &o, ch, &lerr))) {
+        InterlockedExchange(up, 1);
+        return true;
+    }
+    if (co->none != nullptr && lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
+        if (co->none[0] != '\0') rs_win_log_append_utf8("INFO", co->none);
+    } else if (co->level != nullptr) {
+        char msg[384];
+        rs_spice_format_diag(&diag, s->profile.host, s->profile.port, msg, sizeof(msg));
+        rs_win_log_append_utf8(co->level, msg);
+    }
+    return false;
+}
+
+static void rs_sess_join(HANDLE *th) {
+    if (*th == nullptr) return;
+    WaitForSingleObject(*th, INFINITE);
+    CloseHandle(*th);
+    *th = nullptr;
 }
 
 static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
@@ -734,16 +782,7 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
            InterlockedCompareExchange(&s->stop_req, 0, 0) == 0 &&
            (GetTickCount64() - disc_start_ms) < 800u) {
         rs_spice_msg_hdr_t ch_hdr;
-        proven_mem_t ch_body;
-        proven_err_t ch_err = rs_spice_channel_poll_msg(
-            &s->main_ch, s->alloc, 50u, 3000u, &ch_hdr, &ch_body);
-        if (ch_err == PROVEN_ERR_AGAIN) continue;
-        if (!proven_is_ok(ch_err)) break;
-        ch_err = rs_spice_channel_dispatch_msg(
-            &s->main_ch, &ch_hdr, proven_mem_view_from_owned(ch_body),
-            proven_net_deadline_in(2000u), rs_main_sub_cb, &pre_ctx);
-        if (ch_body.size > 0u) s->alloc.free_fn(s->alloc.ctx, ch_body.ptr);
-        if (!proven_is_ok(ch_err)) break;
+        if (!proven_is_ok(rs_sess_recv_one(s, &s->main_ch, 50u, 3000u, 2000u, rs_main_sub_cb, &pre_ctx, &ch_hdr))) break;
     }
     uint8_t *extra_disp_ids = disc.extra_disp_ids;
     size_t extra_id_count = disc.extra_id_count;
@@ -771,8 +810,8 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     }
 
     rs_spice_diag_t disp_diag = { 0 };
+    opt.connection_id = minit.session_id;   /* every channel after the main one */
     rs_spice_connect_options_t disp_opt = opt;
-    disp_opt.connection_id = minit.session_id;
     disp_opt.channel_type = RS_SPICE_CH_DISPLAY;
     /* Announce every stream codec this PC can decode (MULTI_CODEC); without
      * it a server assumes MJPEG only. Extra displays copy these options. */
@@ -816,23 +855,14 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     for (size_t ei = 0u;
          ei < extra_id_count && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0;
          ++ei) {
-        rs_spice_diag_t ex_diag = { 0 };
-        rs_spice_connect_options_t ex_opt = disp_opt;
-        ex_opt.channel_id = extra_disp_ids[ei];
-        ex_opt.diag = &ex_diag;
-        rs_spice_link_err_t ex_lerr = RS_SPICE_LINK_ERR_ERROR;
         rs_win_extra_disp_t *ed = &s->extra_disp[ex_n];
-        if (proven_is_ok(rs_sess_connect(s->alloc, &ex_opt, &ed->ch, &ex_lerr))) {
-            ed->parent = s;
-            ed->channel_id = extra_disp_ids[ei];
+        const rs_chan_open_t co = { RS_SPICE_CH_DISPLAY, extra_disp_ids[ei], disp_opt.channel_caps, "WARN", "" };
+        ed->parent = s;                             /* before `up` is set */
+        ed->channel_id = extra_disp_ids[ei];
+        if (rs_sess_open_channel(s, &opt, &co, &ed->ch, &ed->up)) {
             ed->connected = true;
-            InterlockedExchange(&ed->up, 1);
             rs_win_log_appendf_utf8("INFO", "[Display#%u] Connected", (unsigned)ed->channel_id);
             ++ex_n;
-        } else if (ex_lerr != RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            char wmsg[384];
-            rs_spice_format_diag(&ex_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-            rs_win_log_append_utf8("WARN", wmsg);
         }
     }
     EnterCriticalSection(&s->display_lock);
@@ -846,38 +876,14 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         return 0u;
     }
 
-    rs_spice_diag_t cur_diag = { 0 };
-    rs_spice_connect_options_t cur_opt = opt;
-    cur_opt.connection_id = minit.session_id;
-    cur_opt.channel_type = RS_SPICE_CH_CURSOR;
-    cur_opt.channel_caps = 0u;
-    cur_opt.diag = &cur_diag;
-    s->has_cur = proven_is_ok(rs_sess_connect(s->alloc, &cur_opt, &s->cur_ch, &lerr));
-    if (s->has_cur) {
-        InterlockedExchange(&s->cur_up, 1);
-        rs_win_log_append_utf8("INFO", "[Cursor] Connected");
-    } else {
-        char wmsg[384];
-        rs_spice_format_diag(&cur_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-        rs_win_log_append_utf8("WARN", wmsg);
-    }
+    s->has_cur = rs_sess_open_channel(
+        s, &opt, &(rs_chan_open_t){ RS_SPICE_CH_CURSOR, 0u, 0u, "WARN", nullptr }, &s->cur_ch, &s->cur_up);
+    if (s->has_cur) rs_win_log_append_utf8("INFO", "[Cursor] Connected");
 
     if (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_spice_diag_t inp_diag = { 0 };
-        rs_spice_connect_options_t inp_opt = opt;
-        inp_opt.connection_id = minit.session_id;
-        inp_opt.channel_type = RS_SPICE_CH_INPUTS;
-        inp_opt.channel_caps = 0u;
-        inp_opt.diag = &inp_diag;
-        s->has_inp = proven_is_ok(rs_sess_connect(s->alloc, &inp_opt, &s->inp_ch, &lerr));
-        if (s->has_inp) {
-            InterlockedExchange(&s->inp_up, 1);
-            rs_win_log_append_utf8("INFO", "[Inputs] Connected");
-        } else {
-            char wmsg[384];
-            rs_spice_format_diag(&inp_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-            rs_win_log_append_utf8("WARN", wmsg);
-        }
+        s->has_inp = rs_sess_open_channel(
+            s, &opt, &(rs_chan_open_t){ RS_SPICE_CH_INPUTS, 0u, 0u, "WARN", nullptr }, &s->inp_ch, &s->inp_up);
+        if (s->has_inp) rs_win_log_append_utf8("INFO", "[Inputs] Connected");
     }
 
     bool pb_en = false, rec_en = false, wd_en = false, sc_en = false;
@@ -893,133 +899,77 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
     LeaveCriticalSection(&s->agent_lock);
 
     if (pb_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_PLAYBACK)) {
-        rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (M > Help: Guest Setup, 3 and 5)");
+        rs_win_log_append_utf8("INFO", k_no_playback);
         pb_en = false;
     }
     if (rec_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_RECORD)) {
-        rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (M > Help: Guest Setup, 3 and 5)");
+        rs_win_log_append_utf8("INFO", k_no_record);
         rec_en = false;
     }
     if (wd_en && !rs_spice_channel_offered(have_channels_list, chan_mask, RS_SPICE_CH_WEBDAV)) {
-        rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (M > Help: Guest Setup, 2 and 5)");
+        rs_win_log_append_utf8("INFO", k_no_webdav);
         wd_en = false;
     }
     if (pb_en && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
         s->pb_opus_cap = rs_win_audio_probe_opus_decoder();
-        rs_spice_diag_t pb_diag = { 0 };
-        rs_spice_connect_options_t pb_opt = opt;
-        pb_opt.connection_id = minit.session_id;
-        pb_opt.channel_type = RS_SPICE_CH_PLAYBACK;
-        pb_opt.channel_caps = (1u << RS_SPICE_PLAYBACK_CAP_VOLUME) |
-                              (1u << RS_SPICE_PLAYBACK_CAP_LATENCY) |
-                              (s->pb_opus_cap ? (1u << RS_SPICE_PLAYBACK_CAP_OPUS) : 0u);
-        pb_opt.diag = &pb_diag;
-        rs_spice_link_err_t pb_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_pb = proven_is_ok(rs_sess_connect(s->alloc, &pb_opt, &s->pb_ch, &pb_lerr));
+        const rs_chan_open_t co = {
+            RS_SPICE_CH_PLAYBACK, 0u,
+            (1u << RS_SPICE_PLAYBACK_CAP_VOLUME) | (1u << RS_SPICE_PLAYBACK_CAP_LATENCY) |
+                (s->pb_opus_cap ? (1u << RS_SPICE_PLAYBACK_CAP_OPUS) : 0u),
+            "INFO", k_no_playback,
+        };
+        s->has_pb = rs_sess_open_channel(s, &opt, &co, &s->pb_ch, &s->pb_up);
         if (s->has_pb) {
-            InterlockedExchange(&s->pb_up, 1);
             rs_win_log_appendf_utf8(
                 "INFO", "[Playback] Connected (opus_cap=%s)", s->pb_opus_cap ? "on" : "off");
-        } else if (pb_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[Playback] The VM has no SPICE sound device; add one on the host (M > Help: Guest Setup, 3 and 5)");
-        } else {
-            char wmsg[384];
-            rs_spice_format_diag(&pb_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-            rs_win_log_append_utf8("INFO", wmsg);
         }
     }
 
     if (rec_en && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
         s->rec_opus_cap = rs_win_audio_probe_opus_encoder();
-        rs_spice_diag_t rec_diag = { 0 };
-        rs_spice_connect_options_t rec_opt = opt;
-        rec_opt.connection_id = minit.session_id;
-        rec_opt.channel_type = RS_SPICE_CH_RECORD;
-        rec_opt.channel_caps = s->rec_opus_cap ? (1u << RS_SPICE_RECORD_CAP_OPUS) : 0u;
-        rec_opt.diag = &rec_diag;
-        rs_spice_link_err_t rec_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_rec = proven_is_ok(rs_sess_connect(s->alloc, &rec_opt, &s->rec_ch, &rec_lerr));
+        const rs_chan_open_t co = {
+            RS_SPICE_CH_RECORD, 0u, s->rec_opus_cap ? (1u << RS_SPICE_RECORD_CAP_OPUS) : 0u, "INFO", k_no_record,
+        };
+        s->has_rec = rs_sess_open_channel(s, &opt, &co, &s->rec_ch, &s->rec_up);
         if (s->has_rec) {
             bool srv_opus = ((s->rec_ch.channel_caps & (1u << RS_SPICE_RECORD_CAP_OPUS)) != 0u);
-            InterlockedExchange(&s->rec_up, 1);
             rs_win_log_appendf_utf8(
                 "INFO", "[Record] Connected (client_opus=%s, server_opus=%s)",
                 s->rec_opus_cap ? "on" : "off",
                 srv_opus ? "on" : "off");
-        } else if (rec_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[Record] The VM has no SPICE sound input; add a duplex sound device on the host (M > Help: Guest Setup, 3 and 5)");
-        } else {
-            char wmsg[384];
-            rs_spice_format_diag(&rec_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-            rs_win_log_append_utf8("INFO", wmsg);
         }
     }
 
     if (wd_en && wd_dir[0] != '\0' && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_spice_diag_t wd_diag = { 0 };
-        rs_spice_connect_options_t wd_opt = opt;
-        wd_opt.connection_id = minit.session_id;
-        wd_opt.channel_type = RS_SPICE_CH_WEBDAV;
-        wd_opt.channel_caps = 0u;
-        wd_opt.diag = &wd_diag;
-        rs_spice_link_err_t wd_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_webdav = proven_is_ok(rs_sess_connect(s->alloc, &wd_opt, &s->webdav_ch, &wd_lerr));
+        EnterCriticalSection(&s->agent_lock);   /* before webdav_up says that they count */
+        snprintf(s->wd_active_dir, sizeof(s->wd_active_dir), "%s", wd_dir);
+        s->wd_active_ro = wd_ro;
+        LeaveCriticalSection(&s->agent_lock);
+        s->has_webdav = rs_sess_open_channel(
+            s, &opt, &(rs_chan_open_t){ RS_SPICE_CH_WEBDAV, 0u, 0u, "INFO", k_no_webdav }, &s->webdav_ch, &s->webdav_up);
         if (s->has_webdav) {
-            EnterCriticalSection(&s->agent_lock);
-            snprintf(s->wd_active_dir, sizeof(s->wd_active_dir), "%s", wd_dir);
-            s->wd_active_ro = wd_ro;
-            LeaveCriticalSection(&s->agent_lock);
-            InterlockedExchange(&s->webdav_up, 1);
             rs_win_log_appendf_utf8("INFO", "[WebDAV] Connected (ro=%s, dir=%s)",
                                     wd_ro ? "on" : "off", wd_dir);
-        } else if (wd_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[WebDAV] The VM has no org.spice-space.webdav.0 port; add it on the host (M > Help: Guest Setup, 2 and 5)");
-        } else {
-            char wmsg[384];
-            rs_spice_format_diag(&wd_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-            rs_win_log_append_utf8("INFO", wmsg);
         }
     }
 
     if (sc_en && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_spice_diag_t sc_diag = { 0 };
-        rs_spice_connect_options_t sc_opt = opt;
-        sc_opt.connection_id = minit.session_id;
-        sc_opt.channel_type = RS_SPICE_CH_SMARTCARD;
-        sc_opt.channel_caps = 0u;
-        sc_opt.diag = &sc_diag;
-        rs_spice_link_err_t sc_lerr = RS_SPICE_LINK_ERR_ERROR;
-        s->has_scard = proven_is_ok(rs_sess_connect(s->alloc, &sc_opt, &s->scard_ch, &sc_lerr));
-        if (s->has_scard) {
-            InterlockedExchange(&s->scard_up, 1);
-            rs_win_log_append_utf8("INFO", "[Smartcard] Connected");
-        } else if (sc_lerr == RS_SPICE_LINK_ERR_CHANNEL_NOT_AVAILABLE) {
-            rs_win_log_append_utf8("INFO", "[Smartcard] Server has no smartcard channel");
-        } else {
-            char wmsg[384];
-            rs_spice_format_diag(&sc_diag, s->profile.host, s->profile.port, wmsg, sizeof(wmsg));
-            rs_win_log_append_utf8("INFO", wmsg);
-        }
+        s->has_scard = rs_sess_open_channel(
+            s, &opt, &(rs_chan_open_t){ RS_SPICE_CH_SMARTCARD, 0u, 0u, "INFO", "[Smartcard] Server has no smartcard channel" },
+            &s->scard_ch, &s->scard_up);
+        if (s->has_scard) rs_win_log_append_utf8("INFO", "[Smartcard] Connected");
     }
 
     uint32_t usb_n = 0u;
     for (size_t ui = 0u;
          ui < usb_id_count && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0;
          ++ui) {
-        rs_spice_diag_t u_diag = { 0 };
-        rs_spice_connect_options_t u_opt = opt;
-        u_opt.connection_id = minit.session_id;
-        u_opt.channel_type = RS_SPICE_CH_USBREDIR;
-        u_opt.channel_id = usb_ids[ui];
-        u_opt.channel_caps = 0u;
-        u_opt.diag = &u_diag;
-        rs_spice_link_err_t u_lerr = RS_SPICE_LINK_ERR_ERROR;
         rs_win_usb_slot_t *us = &s->usb_slots[usb_n];
-        if (proven_is_ok(rs_sess_connect(s->alloc, &u_opt, &us->ch, &u_lerr))) {
-            us->parent = s;
-            us->channel_id = usb_ids[ui];
+        const rs_chan_open_t co = { RS_SPICE_CH_USBREDIR, usb_ids[ui], 0u, nullptr, nullptr };
+        us->parent = s;                             /* before `up` is set */
+        us->channel_id = usb_ids[ui];
+        if (rs_sess_open_channel(s, &opt, &co, &us->ch, &us->up)) {
             us->connected = true;
-            InterlockedExchange(&us->up, 1);
             ++usb_n;
         }
     }
@@ -1086,17 +1036,14 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         rs_sess_clear_all_worker_up(s);
     }
 
-    bool server_error = false;
     proven_err_t main_err = PROVEN_OK;
-    const char *main_stage = "recv";
-    uint16_t main_msg_type = 0u;
-    uint32_t main_msg_size = 0u;
+    const char *main_stage = nullptr;
+    rs_spice_msg_hdr_t main_hdr = { 0 };
     rs_win_ch_ctx_t main_ctx = { .s = s };
     while (InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        err = rs_main_service_agent_tx(s);
-        if (!proven_is_ok(err)) {
-            server_error = true;
-            main_err = err;
+        main_err = rs_main_service_agent_tx(s);
+        if (!proven_is_ok(main_err)) {
+            main_hdr = (rs_spice_msg_hdr_t){ 0 };
             main_stage = "send";
             break;
         }
@@ -1107,69 +1054,27 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
                           (s->dn_prompt_pending && s->dn_prompt_decided));
         LeaveCriticalSection(&s->agent_lock);
 
-        rs_spice_msg_hdr_t hdr;
-        proven_mem_t body;
-        err = rs_spice_channel_poll_msg(
-            &s->main_ch, s->alloc, fast_poll ? 5u : 25u, 3000u, &hdr, &body);
-        if (err == PROVEN_ERR_AGAIN) continue;
-        if (!proven_is_ok(err)) {
-            server_error = true;
-            main_err = err;
-            main_stage = "recv";
-            break;
-        }
-        err = rs_spice_channel_dispatch_msg(
-            &s->main_ch, &hdr, proven_mem_view_from_owned(body),
-            proven_net_deadline_in(2000u), rs_main_sub_cb, &main_ctx);
-        if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
-        if (!proven_is_ok(err)) {
-            server_error = true;
-            main_err = err;
-            main_stage = "handle";
-            main_msg_type = hdr.type;
-            main_msg_size = hdr.size;
-            break;
-        }
+        main_err = rs_sess_recv_one(
+            s, &s->main_ch, fast_poll ? 5u : 25u, 3000u, 2000u, rs_main_sub_cb, &main_ctx, &main_hdr);
+        if (!proven_is_ok(main_err)) break;
     }
-
-    if (server_error && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        rs_win_log_appendf_utf8(
-            "ERROR",
-            "[Main] %s error on %s (msg=%u, size=%u): %s [%s]",
-            main_stage,
-            rs_spice_msg_name(RS_SPICE_CH_MAIN, main_msg_type),
-            (unsigned)main_msg_type,
-            (unsigned)main_msg_size,
-            proven_err_message(main_err),
-            proven_err_name(main_err));
-    }
+    const bool server_error = !proven_is_ok(main_err);
+    rs_sess_log_channel_end(s, "Main", RS_SPICE_CH_MAIN, main_stage, &main_hdr, main_err);
 
     InterlockedExchange(&s->stop_req, 1);
     rs_sess_shutdown_all_io(s, false);
     InterlockedExchange(&s->main_up, 0);
     if (s->input_event != nullptr) SetEvent(s->input_event);
 
-    if (s->disp_th != nullptr) { WaitForSingleObject(s->disp_th, INFINITE); CloseHandle(s->disp_th); s->disp_th = nullptr; }
-    for (uint32_t ek = 0u; ek < RS_WIN_MAX_MONITORS - 1u; ++ek) {
-        if (s->extra_disp[ek].th != nullptr) {
-            WaitForSingleObject(s->extra_disp[ek].th, INFINITE);
-            CloseHandle(s->extra_disp[ek].th);
-            s->extra_disp[ek].th = nullptr;
-        }
-    }
-    if (s->cur_th != nullptr) { WaitForSingleObject(s->cur_th, INFINITE); CloseHandle(s->cur_th); s->cur_th = nullptr; }
-    if (s->inp_th != nullptr) { WaitForSingleObject(s->inp_th, INFINITE); CloseHandle(s->inp_th); s->inp_th = nullptr; }
-    if (s->pb_th != nullptr) { WaitForSingleObject(s->pb_th, INFINITE); CloseHandle(s->pb_th); s->pb_th = nullptr; }
-    if (s->rec_th != nullptr) { WaitForSingleObject(s->rec_th, INFINITE); CloseHandle(s->rec_th); s->rec_th = nullptr; }
-    if (s->webdav_th != nullptr) { WaitForSingleObject(s->webdav_th, INFINITE); CloseHandle(s->webdav_th); s->webdav_th = nullptr; }
-    if (s->scard_th != nullptr) { WaitForSingleObject(s->scard_th, INFINITE); CloseHandle(s->scard_th); s->scard_th = nullptr; }
-    for (uint32_t uk = 0u; uk < RS_WIN_MAX_USB_SLOTS; ++uk) {
-        if (s->usb_slots[uk].th != nullptr) {
-            WaitForSingleObject(s->usb_slots[uk].th, INFINITE);
-            CloseHandle(s->usb_slots[uk].th);
-            s->usb_slots[uk].th = nullptr;
-        }
-    }
+    rs_sess_join(&s->disp_th);
+    for (uint32_t ek = 0u; ek < RS_WIN_MAX_MONITORS - 1u; ++ek) rs_sess_join(&s->extra_disp[ek].th);
+    rs_sess_join(&s->cur_th);
+    rs_sess_join(&s->inp_th);
+    rs_sess_join(&s->pb_th);
+    rs_sess_join(&s->rec_th);
+    rs_sess_join(&s->webdav_th);
+    rs_sess_join(&s->scard_th);
+    for (uint32_t uk = 0u; uk < RS_WIN_MAX_USB_SLOTS; ++uk) rs_sess_join(&s->usb_slots[uk].th);
 
     EnterCriticalSection(&s->state_lock);
     bool keep_err = (s->phase == RS_SESS_ERROR);
@@ -1243,9 +1148,7 @@ proven_err_t rs_win_session_start(
     proven_result_mem_mut_t tx_mem = alloc.alloc_fn(
         alloc.ctx, sizeof(rs_agent_chunk_node_t) * RS_WIN_AGENT_TX_CAP, 16u);
     if (!proven_is_ok(tx_mem.err)) {
-        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username) });
-        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
-        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw) });
+        rs_sess_wipe_creds(s);
         alloc.free_fn(alloc.ctx, s);
         return tx_mem.err;
     }
@@ -1268,35 +1171,17 @@ proven_err_t rs_win_session_start(
     InitializeCriticalSection(&s->input_lock);
     InitializeCriticalSection(&s->agent_lock);
     InitializeCriticalSection(&s->audio_lock);
-    s->input_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (s->input_event == nullptr) {
-        for (uint32_t uk = 0u; uk < RS_WIN_MAX_USB_SLOTS; ++uk) {
-            DeleteCriticalSection(&s->usb_slots[uk].lock);
-        }
-        for (uint32_t ek = 0u; ek < RS_WIN_MAX_MONITORS - 1u; ++ek) {
-            rs_display_destroy(&s->extra_disp[ek].disp);
-            DeleteCriticalSection(&s->extra_disp[ek].lock);
-        }
-        DeleteCriticalSection(&s->audio_lock);
-        DeleteCriticalSection(&s->agent_lock);
-        DeleteCriticalSection(&s->input_lock);
-        DeleteCriticalSection(&s->cursor_lock);
-        DeleteCriticalSection(&s->display_lock);
-        DeleteCriticalSection(&s->state_lock);
-        alloc.free_fn(alloc.ctx, s->tx_q);
-        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username) });
-        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password) });
-        proven_mem_wipe((proven_mem_mut_t){ .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw) });
-        alloc.free_fn(alloc.ctx, s);
-        return PROVEN_ERR_NOMEM;
-    }
-
     rs_display_init(&s->disp, alloc, RS_DISPLAY_DEFAULT_QUOTA);
     rs_cursor_init(&s->cursor, alloc);
     rs_vdagent_rx_init(&s->agent_rx, alloc, RS_VD_AGENT_MAX_MSG_BYTES);
     rs_audio_playback_init(&s->pb_st);
     rs_audio_record_init(&s->rec_st);
 
+    s->input_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (s->input_event == nullptr) {
+        rs_win_session_stop(s);
+        return PROVEN_ERR_NOMEM;
+    }
     s->main_th = CreateThread(nullptr, 0u, rs_main_thread_fn, s, 0u, nullptr);
     if (s->main_th == nullptr) {
         rs_win_session_stop(s);
@@ -1316,11 +1201,7 @@ void rs_win_session_stop(rs_win_session_t *s) {
     if (s->input_event != nullptr) SetEvent(s->input_event);
     rs_sess_shutdown_all_io(s, true);
 
-    if (s->main_th != nullptr) {
-        WaitForSingleObject(s->main_th, INFINITE);
-        CloseHandle(s->main_th);
-        s->main_th = nullptr;
-    }
+    rs_sess_join(&s->main_th);
 
     for (uint32_t uk = 0u; uk < RS_WIN_MAX_USB_SLOTS; ++uk) {
         if (s->usb_slots[uk].connected) {
@@ -1398,15 +1279,7 @@ void rs_win_session_stop(rs_win_session_t *s) {
     DeleteCriticalSection(&s->display_lock);
     DeleteCriticalSection(&s->state_lock);
 
-    proven_mem_wipe((proven_mem_mut_t){
-        .ptr = (proven_byte_t *)s->temp_username, .size = sizeof(s->temp_username)
-    });
-    proven_mem_wipe((proven_mem_mut_t){
-        .ptr = (proven_byte_t *)s->temp_password, .size = sizeof(s->temp_password)
-    });
-    proven_mem_wipe((proven_mem_mut_t){
-        .ptr = (proven_byte_t *)s->temp_tunnel_pw, .size = sizeof(s->temp_tunnel_pw)
-    });
+    rs_sess_wipe_creds(s);
     proven_allocator_t alloc = s->alloc;
     alloc.free_fn(alloc.ctx, s);
 }
@@ -1463,10 +1336,13 @@ void rs_win_session_enqueue_input(rs_win_session_t *s, const rs_win_input_cmd_t 
         size_t tail = (s->inp_head + s->inp_count) % RS_WIN_INP_Q_CAP;
         s->inp_q[tail] = *cmd;
         ++s->inp_count;
-    } else if (cmd->kind == RS_INP_CMD_RELEASE_ALL) {
+    } else if (cmd->kind == RS_INP_CMD_RELEASE_ALL || cmd->kind == RS_INP_CMD_KEY_UP ||
+               cmd->kind == RS_INP_CMD_MOUSE_RELEASE) {
+        /* Full: the server takes nothing now. A release that is lost would leave a key or button down
+         * in the guest, so everything waiting gives way to a release of all. */
         s->inp_head = 0u;
         s->inp_count = 1u;
-        s->inp_q[0] = *cmd;
+        s->inp_q[0] = (rs_win_input_cmd_t){ .kind = RS_INP_CMD_RELEASE_ALL };
     }
     LeaveCriticalSection(&s->input_lock);
     if (s->input_event != nullptr) SetEvent(s->input_event);
@@ -1595,6 +1471,9 @@ void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
     EnterCriticalSection(&s->state_lock);
     out->phase = s->phase;
     out->session_id = s->session_id;
+    rs_wg_link_t *wg_link = s->wg_link;      /* freed only in rs_win_session_stop, on this thread */
+    rs_tunnel_t *tunnel = s->tunnel;
+    uint32_t wg_addr = s->wg_addr;
     LeaveCriticalSection(&s->state_lock);
 
     out->main_connected = (InterlockedCompareExchange(&s->main_up, 0, 0) != 0);
@@ -1615,17 +1494,17 @@ void rs_win_session_get_info(rs_win_session_t *s, rs_win_session_info_t *out) {
     out->scard_readers    = (uint32_t)InterlockedCompareExchange(&s->scard_readers, 0, 0);
     out->usb_slot_count   = (uint32_t)InterlockedCompareExchange(&s->usb_slot_count, 0, 0);
 
-    if (s->wg_link == nullptr) {
+    if (wg_link == nullptr) {
         snprintf(out->tunnel, sizeof(out->tunnel), "none (direct)");
     } else {
         rs_wg_link_stats_t ws;
-        rs_wg_link_stats(s->wg_link, &ws);
+        rs_wg_link_stats(wg_link, &ws);
         rs_utcp_stats_t ts = { 0 };
-        if (s->tunnel != nullptr) rs_tunnel_stats(s->tunnel, &ts);
+        if (tunnel != nullptr) rs_tunnel_stats(tunnel, &ts);
         uint64_t drops = 0u;
         for (int i = 0; i < RS_WG_DROP__COUNT; ++i) drops += ws.wg.drops[i];
         int64_t ago = ws.wg.last_handshake ? ((int64_t)proven_time_monotonic_now() - ws.wg.last_handshake) / RS_WG_SEC : -1;
-        uint32_t a = s->wg_addr;
+        uint32_t a = wg_addr;
         snprintf(out->tunnel, sizeof(out->tunnel),
                  "WireGuard %u.%u.%u.%u %s, handshakes %llu (last %llds ago, RTT %ums), packets out %llu in %llu, "
                  "drops %llu (auth %llu, replay %llu, foreign %llu), TCP retransmits %llu",

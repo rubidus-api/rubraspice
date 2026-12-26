@@ -136,6 +136,10 @@ proven_err_t rs_inputs_send_ctrl_alt_del(
     rs_spice_channel_t *ch,
     proven_net_deadline_t until);
 
+/* Wheel notches (up: positive) in a Windows wheel message of `delta`; 120 is one. A fine wheel or a
+ * touchpad sends less at a time: `rest` keeps the part that is not a notch yet. At most 16. */
+int rs_wheel_steps(int *rest, int delta);
+
 void rs_input_tracker_init(rs_input_tracker_t *t);
 void rs_input_tracker_on_key(rs_input_tracker_t *t, uint32_t make_scancode, bool down);
 void rs_input_tracker_on_mouse_button(rs_input_tracker_t *t, uint8_t button, bool down);

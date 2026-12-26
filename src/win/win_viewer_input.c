@@ -4,6 +4,7 @@
 #include "win_ui_internal.h"
 
 #include <imm.h>
+#include <stdlib.h>
 #include <string.h>
 
 static rs_viewer_win_t *g_hook_viewer = nullptr;
@@ -124,8 +125,7 @@ void rs_viewer_sync_kbd_hook(rs_viewer_win_t *vw) {
 
 void rs_viewer_send_ctrl_alt_del(rs_viewer_win_t *vw) {
     if (vw == nullptr || vw->sess == nullptr) return;
-    rs_win_input_cmd_t rel = { .kind = RS_INP_CMD_RELEASE_ALL };
-    rs_win_session_enqueue_input(vw->sess, &rel);
+    rs_viewer_send_release_all(vw);
     rs_win_input_cmd_t cad = { .kind = RS_INP_CMD_CTRL_ALT_DEL };
     rs_win_session_enqueue_input(vw->sess, &cad);
 }
@@ -197,17 +197,12 @@ void rs_viewer_release_capture(rs_viewer_win_t *vw) {
     vw->captured = false;
     vw->have_last_pt = false;
     rs_viewer_sync_mouse_capture(vw);
+    if (GetCapture() == vw->hwnd) ReleaseCapture();
     if (was_captured) {
-        if (GetCapture() == vw->hwnd) {
-            ReleaseCapture();
-        }
         if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
     }
     rs_viewer_sync_kbd_hook(vw);
-    if (vw->sess != nullptr) {
-        rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_RELEASE_ALL };
-        rs_win_session_enqueue_input(vw->sess, &cmd);
-    }
+    rs_viewer_send_release_all(vw);
 }
 
 void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable) {
@@ -224,7 +219,7 @@ void rs_viewer_update_capture(rs_viewer_win_t *vw, bool enable) {
     if (vw->tb_slit != nullptr) (void)slit_gui_invalidate(vw->tb_slit);
 }
 
-uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp) {
+static uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp) {
     switch (msg) {
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP: return RS_SPICE_MOUSE_BUTTON_LEFT;
@@ -238,6 +233,44 @@ uint8_t rs_vk_to_mouse_button(UINT msg, WPARAM wp) {
     default:
         return RS_SPICE_MOUSE_BUTTON_INVALID;
     }
+}
+
+void rs_viewer_send_button(rs_viewer_win_t *vw, HWND hwnd, UINT msg, WPARAM wp) {
+    uint8_t btn = rs_vk_to_mouse_button(msg, wp);
+    if (btn == RS_SPICE_MOUSE_BUTTON_INVALID) return;
+    bool down = msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_XBUTTONDOWN;
+    bool any = (LOWORD(wp) & (MK_LBUTTON | MK_MBUTTON | MK_RBUTTON | MK_XBUTTON1 | MK_XBUTTON2)) != 0;
+    if (down) SetCapture(hwnd);
+    else if (!any && GetCapture() == hwnd) ReleaseCapture();
+    if (vw->sess == nullptr) return;
+    rs_win_input_cmd_t cmd = { .kind = down ? RS_INP_CMD_MOUSE_PRESS : RS_INP_CMD_MOUSE_RELEASE, .u8 = btn };
+    rs_win_session_enqueue_input(vw->sess, &cmd);
+}
+
+void rs_viewer_send_wheel(rs_viewer_win_t *vw, int *rest, WPARAM wp) {
+    int steps = rs_wheel_steps(rest, GET_WHEEL_DELTA_WPARAM(wp));
+    if (vw->sess == nullptr) return;
+    uint8_t btn = (steps > 0) ? RS_SPICE_MOUSE_BUTTON_UP : RS_SPICE_MOUSE_BUTTON_DOWN;
+    for (int n = abs(steps); n > 0; --n) {
+        rs_win_input_cmd_t pcmd = { .kind = RS_INP_CMD_MOUSE_PRESS, .u8 = btn };
+        rs_win_input_cmd_t rcmd = { .kind = RS_INP_CMD_MOUSE_RELEASE, .u8 = btn };
+        rs_win_session_enqueue_input(vw->sess, &pcmd);
+        rs_win_session_enqueue_input(vw->sess, &rcmd);
+    }
+}
+
+void rs_viewer_send_key(rs_viewer_win_t *vw, bool down, WPARAM wp, LPARAM lp) {
+    if (vw->sess == nullptr) return;
+    uint32_t sc = rs_win_lparam_to_xt_scancode((uint32_t)wp, (uint32_t)lp);
+    if (sc == 0u) return;
+    rs_win_input_cmd_t cmd = { .kind = down ? RS_INP_CMD_KEY_DOWN : RS_INP_CMD_KEY_UP, .u1 = sc };
+    rs_win_session_enqueue_input(vw->sess, &cmd);
+}
+
+void rs_viewer_send_release_all(rs_viewer_win_t *vw) {
+    if (vw->sess == nullptr) return;
+    rs_win_input_cmd_t cmd = { .kind = RS_INP_CMD_RELEASE_ALL };
+    rs_win_session_enqueue_input(vw->sess, &cmd);
 }
 
 void rs_viewer_forward_mouse_move(rs_viewer_win_t *vw, int cx, int cy) {

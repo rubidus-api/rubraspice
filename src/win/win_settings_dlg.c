@@ -398,7 +398,9 @@ bool rs_win_settings_dialog(
         EnableWindow(owner, TRUE);
         SetActiveWindow(owner);
     }
-    if (st.win != nullptr) (void)slit_gui_close(st.win);
+    /* The loop ended without the window closing (the app quits). slit_gui_close only posts, and `st`,
+     * which the window uses, ends here. */
+    if (st.win != nullptr) DestroyWindow(slit_gui_hwnd(st.win));
     return st.accepted;
 }
 

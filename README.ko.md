@@ -1,4 +1,4 @@
-**한국어** | [English](README.md) — **RubraSpice v0.2.21** — [Pages](https://rubidus-api.github.io/rubraspice/) — [EXE(x64)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.21/rubraspice-0.2.21-win-x64.exe) · [CLI(x64)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.21/rubraspice-cli-0.2.21-win-x64.exe) · [Linux(x64)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.21/rubraspice-cli-0.2.21-linux-x86_64) · [PDF(en)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.21/rubraspice-manual-0.2.21-en.pdf) · [PDF(ko)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.21/rubraspice-manual-0.2.21-ko.pdf)
+**한국어** | [English](README.md) — **RubraSpice v0.2.22** — [Pages](https://rubidus-api.github.io/rubraspice/) — [EXE(x64)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.22/rubraspice-0.2.22-win-x64.exe) · [CLI(x64)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.22/rubraspice-cli-0.2.22-win-x64.exe) · [Linux(x64)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.22/rubraspice-cli-0.2.22-linux-x86_64) · [PDF(en)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.22/rubraspice-manual-0.2.22-en.pdf) · [PDF(ko)](https://github.com/rubidus-api/rubraspice/releases/download/v0.2.22/rubraspice-manual-0.2.22-ko.pdf)
 
 # RubraSpice
 
@@ -19,8 +19,8 @@
 
 ## 다운로드 및 사용 방법
 
-[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.2.21-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다. USB 리디렉션을 사용하려면 오픈소스 [`daynix/UsbDk`](https://github.com/daynix/UsbDk)(Apache-2.0) 드라이버가 필요하며, [`UsbDk_1.0.22_x64.msi`](https://github.com/daynix/UsbDk/releases/download/v1.00-22/UsbDk_1.0.22_x64.msi)를 직접 내려받아 실행하세요. **USB Devices...** 창의 **Get UsbDk...** 버튼은 설치 순서와 링크, 주소 복사 버튼을 보여 줍니다.
-스크립트·자동화용 명령줄 실행기는 같은 페이지에서 따로 내려받습니다. Windows용(10 1903 이후, 11)은 `rubraspice-cli-0.2.21-win-x64.exe`, Linux용(x86-64, glibc 2.34 이상)은 `rubraspice-cli-0.2.21-linux-x86_64`입니다. 각각 실행 파일 하나이며 압축 파일에 들어 있지 않습니다. [매뉴얼 6장](docs/manual/ko/guide/06-command-line-runner.md)을 보세요.
+[GitHub 릴리즈](https://github.com/rubidus-api/rubraspice/releases/latest)에서 단일 실행 파일(`rubraspice-0.2.22-win-x64.exe`)을 내려받아 압축 해제나 설치 없이 바로 실행하세요. 저장된 접속 목록과 전역 설정(`[settings]`)은 실행 파일과 같은 폴더의 `rubraspice.ini`에 저장됩니다. USB 리디렉션을 사용하려면 오픈소스 [`daynix/UsbDk`](https://github.com/daynix/UsbDk)(Apache-2.0) 드라이버가 필요하며, [`UsbDk_1.0.22_x64.msi`](https://github.com/daynix/UsbDk/releases/download/v1.00-22/UsbDk_1.0.22_x64.msi)를 직접 내려받아 실행하세요. **USB Devices...** 창의 **Get UsbDk...** 버튼은 설치 순서와 링크, 주소 복사 버튼을 보여 줍니다.
+스크립트·자동화용 명령줄 실행기는 같은 페이지에서 따로 내려받습니다. Windows용(10 1903 이후, 11)은 `rubraspice-cli-0.2.22-win-x64.exe`, Linux용(x86-64, glibc 2.34 이상)은 `rubraspice-cli-0.2.22-linux-x86_64`입니다. 각각 실행 파일 하나이며 압축 파일에 들어 있지 않습니다. [매뉴얼 6장](docs/manual/ko/guide/06-command-line-runner.md)을 보세요.
 
 
 ![RubraSpice 접속 목록 창](screenshots/connections-panel.png)
@@ -32,13 +32,13 @@
 
 ## 현재 지원 범위
 
-- **지원 (`v0.2.21`)**: SPICE 티켓 비밀번호(`AUTH_SPICE`) 및 SASL(`AUTH_SASL`: SSPI Kerberos `GSSAPI` + TLS 위 `PLAIN`) 인증, 검증 TLS 및 명시적 평문 TCP, Direct3D 11 / DXGI 하드웨어 출력(`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) 및 GDI 폴백, Main / Display(최대 4모니터) / Cursor / Inputs 채널, `vdagent` 클립보드·파일 전송·HiDPI/`MONITORS_CONFIG` 해상도 제어, 오디오(`Playback`/`Record`), WebDAV 공유 폴더(`spice-webdavd`), 스마트카드(PC/SC), USB 리디렉션(`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG 디코딩, 실시간 대역폭/코덱 진단 및 별도 **Messages & Log** 창.
+- **지원 (`v0.2.22`)**: SPICE 티켓 비밀번호(`AUTH_SPICE`) 및 SASL(`AUTH_SASL`: SSPI Kerberos `GSSAPI` + TLS 위 `PLAIN`) 인증, 검증 TLS 및 명시적 평문 TCP, Direct3D 11 / DXGI 하드웨어 출력(`auto`/`d3d11`/`gdi`, GPU `NV12 -> BGRA`) 및 GDI 폴백, Main / Display(최대 4모니터) / Cursor / Inputs 채널, `vdagent` 클립보드·파일 전송·HiDPI/`MONITORS_CONFIG` 해상도 제어, 오디오(`Playback`/`Record`), WebDAV 공유 폴더(`spice-webdavd`), 스마트카드(PC/SC), USB 리디렉션(`UsbDkHelper.dll`), `BITMAP` / `LZ_RGB` / `LZ_PLT` / `GLZ` / `LZ4` / `QUIC` / WIC JPEG 디코딩, 실시간 대역폭/코덱 진단 및 별도 **Messages & Log** 창.
 - **추후/계획 항목**: 정적 `libopus` 폴백, Virgl 3D(`GL` 스캔아웃).
 
 ## 구조
 
 - **코어 (`src/core/`)**: 이식 가능한 C23 SPICE 프로토콜, RedLink/RSA-OAEP-SHA1/TLS 전송·대역폭 계측(`rs_spice_conn`), SASL/RFC 4422 SSF 엔진(`rs_sasl`), Display 상태·픽스맵 캐시(`rs_display`), Inputs·뷰포트 스케일링(`rs_inputs`), Cursor 상태(`rs_cursor`), Audio/WebDAV/Smartcard/USBRedir 코덱(`rs_audio`, `rs_webdav`, `rs_smartcard`, `rs_usbredir`), INI 프로필·전역 설정(`rs_profiles`, `rs_settings`), `vdagent` 프레이밍(`rs_vdagent`) — Linux ASan/UBSan 및 Windows 11 x64 네이티브 11개 시험군 검증.
-- **소프트웨어 디코더 (`src/codec/`)**: 클린룸 BITMAP/LZ/GLZ/QUIC 디코더 및 코덱 라우팅(`rs_codec.h`).
+- **소프트웨어 디코더 (`src/codec/`)**: 클린룸 BITMAP/LZ/GLZ/QUIC 디코더.
 - **Windows 프론트엔드 (`src/win/`)**: Direct3D 11 / DXGI 출력(`win_d3d11.c`), Per-Monitor v2 DPI 뷰어·멀티모니터 창(`win_viewer_sub.c`), SSPI Kerberos/SASL 공급자(`win_sasl.c`), WIC/MF/D3D11 디코더(`win_codec.c`), WASAPI + MF Opus 오디오(`win_audio.c`), WebDAV 재일 서버(`win_webdav.c`), PC/SC 스마트카드(`win_smartcard.c`), 동적 `UsbDkHelper.dll` USB 리디렉션(`win_usbdk.c`, `win_usb_dlg.c`), 워커 엔진(`win_session.c`), **Res.** / **Settings** / **Info** / **Messages & Log** 창, 컴팩트 SlitGUI 인터페이스(`win_ui.c`).
 - **기반 라이브러리 (`vendor/proven/`, `vendor/slit/`)**: `proven_c_lib` `v0.150.0` (`4e12f79a`) 및 `slit_gui_lib` `v0.0.16` (`19e3ca9`).
 

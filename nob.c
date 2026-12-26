@@ -55,7 +55,7 @@ static void common_flags(Cmd *cmd, const Target *t) {
         cmd_append(cmd, "-O1", "-fsanitize=address,undefined",
                    "-fno-omit-frame-pointer", "-fno-sanitize-recover=all");
     } else {
-        cmd_append(cmd, "-O2");
+        cmd_append(cmd, "-O2", "-fstack-protector-strong", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=2");
     }
     if (t->windows) {
         cmd_append(cmd, "-D_WIN32_WINNT=0x0A00", "-DUNICODE", "-D_UNICODE");
@@ -233,7 +233,7 @@ static bool build(const Target *t, const char **test_exe_out) {
         return false;
     }
     if (!t->windows) {   /* the runner's session, against a mock server (test_ws.c), and its recording (test_rec.c) */
-        const char *names[] = { "rs_cli_sess", "rs_cli_rec", "rs_cli_enc_posix" };
+        const char *names[] = { "rs_cli_sess", "rs_cli_rec", "rs_cli_enc_posix", "rs_cli_file" };
         for (size_t i = 0; i < ARRAY_LEN(names); ++i) {
             const char *obj = temp_sprintf("%s/tests/%s.c.o", t->out, names[i]);
             if (!compile_one(t, temp_sprintf("src/cli/%s.c", names[i]), obj, test_deps)) return false;

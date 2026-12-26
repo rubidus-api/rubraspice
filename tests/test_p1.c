@@ -743,7 +743,7 @@ static int test_tls_verify_and_negative_cases(void) {
     /* Remove temp files immediately before running TLS tests */
     char rm_cmd[600];
     snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf %s", tmpdir);
-    (void)system(rm_cmd);
+    if (system(rm_cmd) != 0) fprintf(stderr, "cleanup failed\n");
 
     proven_tls_options_t srv_opts = {
         .alloc = alloc,

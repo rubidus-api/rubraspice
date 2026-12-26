@@ -69,7 +69,7 @@ void rs_fill_rect_clipped(
     uint32_t color,
     uint16_t rop,
     bool src_is_brush);
-void rs_blit_clipped(
+[[nodiscard]] proven_err_t rs_blit_clipped(
     rs_display_state_t *st,
     rs_surface_t *dst,
     rs_spice_rect_t box,
@@ -108,19 +108,7 @@ proven_err_t rs_decode_spice_image(
     uint32_t *out_h,
     bool *out_owned,
     bool *out_has_alpha);
-proven_err_t rs_handle_draw_copy_like(
-    rs_display_state_t *st,
-    proven_mem_view_t msg,
-    bool has_brush);
-proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg);
-proven_err_t rs_handle_draw_alpha_blend(rs_display_state_t *st, proven_mem_view_t msg);
-proven_err_t rs_handle_draw_transparent(rs_display_state_t *st, proven_mem_view_t msg);
-proven_err_t rs_handle_draw_fill(rs_display_state_t *st, proven_mem_view_t msg);
-proven_err_t rs_handle_draw_rop_only(
-    rs_display_state_t *st,
-    proven_mem_view_t msg,
-    uint16_t msg_type);
-proven_err_t rs_handle_copy_bits(rs_display_state_t *st, proven_mem_view_t msg);
+proven_err_t rs_handle_draw(rs_display_state_t *st, uint16_t msg_type, proven_mem_view_t msg);
 
 /* rs_display_stream.c */
 void rs_stream_frame_buf_free(rs_display_state_t *st);

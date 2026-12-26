@@ -17,7 +17,7 @@ enum {
 
 typedef struct rs_rec_item {
     struct rs_rec_item *next;
-    uint64_t count;            /* a picture: how many times */
+    uint64_t count;            /* how many times: a picture, or a block of silence */
     size_t   size;
     bool     video;
     uint8_t  data[];
@@ -55,9 +55,8 @@ static void rs_rec_fail(rs_cli_rec_t *r, const char *why) {   /* locked */
 }
 
 static bool rs_rec_write(rs_cli_rec_t *r, const rs_rec_item_t *it) {
-    if (!it->video) return rs_cli_enc_audio(r->enc, it->data, it->size);
     for (uint64_t i = 0u; i < it->count; ++i) {
-        if (!rs_cli_enc_video(r->enc, it->data, it->size)) return false;
+        if (!(it->video ? rs_cli_enc_video : rs_cli_enc_audio)(r->enc, it->data, it->size)) return false;
     }
     return true;
 }
@@ -215,14 +214,16 @@ static rs_rec_item_t *rs_rec_item(rs_cli_rec_t *r, bool video, size_t size) {
 }
 
 static void rs_rec_push_silence(rs_cli_rec_t *r, uint64_t frames) {
-    uint64_t left = frames * RS_REC_CHANNELS * 2u;
-    while (left > 0u) {
-        size_t n = left < RS_REC_SILENCE ? (size_t)left : RS_REC_SILENCE;
-        rs_rec_item_t *it = rs_rec_item(r, false, n);
+    /* Whole blocks as one item: a long gap (a suspended computer) takes no more of the queue. */
+    const uint64_t bytes = frames * RS_REC_CHANNELS * 2u;
+    const uint64_t part[2][2] = { { RS_REC_SILENCE, bytes / RS_REC_SILENCE }, { bytes % RS_REC_SILENCE, 1u } };
+    for (size_t i = 0u; i < 2u; ++i) {
+        if (part[i][0] == 0u || part[i][1] == 0u) continue;
+        rs_rec_item_t *it = rs_rec_item(r, false, (size_t)part[i][0]);
         if (it == nullptr) return;
-        memset(it->data, 0, n);
+        memset(it->data, 0, it->size);
+        it->count = part[i][1];
         rs_rec_push(r, it);
-        left -= n;
     }
 }
 

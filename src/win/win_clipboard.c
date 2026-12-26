@@ -49,6 +49,9 @@ void rs_viewer_handle_clipboard_update(rs_viewer_win_t *vw) {
                         SecureZeroMemory(buf.value.ptr, (size_t)need);
                         vw->app->alloc.free_fn(vw->app->alloc.ctx, buf.value.ptr);
                     }
+                } else if (need > 0) {   /* the guest must not go on pasting the text before it */
+                    rs_win_session_clear_host_clipboard(vw->sess);
+                    rs_win_log_append_utf8("WARN", "[Clipboard] The copied text is over 2 MiB: not given to the guest");
                 }
             }
         }

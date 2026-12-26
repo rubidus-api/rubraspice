@@ -46,6 +46,9 @@ static proven_err_t rs_map_win_err(DWORD we) {
         return PROVEN_ERR_PERMISSION;
     case ERROR_DIR_NOT_EMPTY:
         return PROVEN_ERR_BUSY;
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+        return PROVEN_ERR_NO_SPACE;
     default:
         return PROVEN_ERR_IO;
     }
@@ -176,7 +179,10 @@ static proven_err_t rs_win_wd_list_dir(
     do {
         if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;
-        if (n >= cap) break;
+        if (n >= cap) {
+            FindClose(hf);
+            return PROVEN_ERR_OUT_OF_BOUNDS;
+        }
         int u8n = WideCharToMultiByte(
             CP_UTF8, 0, fd.cFileName, -1, out[n].name, (int)sizeof(out[n].name), nullptr, nullptr);
         if (u8n <= 0) continue;
@@ -189,51 +195,6 @@ static proven_err_t rs_win_wd_list_dir(
     } while (FindNextFileW(hf, &fd));
     FindClose(hf);
     *out_count = n;
-    return PROVEN_OK;
-}
-
-static proven_err_t rs_win_wd_read_range(
-    void *vctx,
-    const char *rel_path,
-    uint64_t offset,
-    uint8_t *buf,
-    size_t want,
-    size_t *out_read) {
-    const rs_win_webdav_fs_t *ctx = (const rs_win_webdav_fs_t *)vctx;
-    if (buf == nullptr || out_read == nullptr) return PROVEN_ERR_INVALID_ARG;
-    *out_read = 0u;
-
-    wchar_t path_w[RS_WIN_WD_PATH_CAP];
-    proven_err_t err = rs_resolve_rel_path(ctx, rel_path, path_w, RS_WIN_WD_PATH_CAP);
-    if (!proven_is_ok(err)) return err;
-
-    HANDLE hf = CreateFileW(
-        path_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (hf == INVALID_HANDLE_VALUE) return rs_map_win_err(GetLastError());
-
-    BY_HANDLE_FILE_INFORMATION info = { 0 };
-    if (!GetFileInformationByHandle(hf, &info) ||
-        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0u) {
-        CloseHandle(hf);
-        return PROVEN_ERR_PERMISSION;
-    }
-
-    LARGE_INTEGER li;
-    li.QuadPart = (LONGLONG)offset;
-    if (!SetFilePointerEx(hf, li, nullptr, FILE_BEGIN)) {
-        DWORD we = GetLastError();
-        CloseHandle(hf);
-        return rs_map_win_err(we);
-    }
-
-    DWORD to_read = (want > 0x7fffffffu) ? 0x7fffffffu : (DWORD)want;
-    DWORD got = 0u;
-    BOOL ok = ReadFile(hf, buf, to_read, &got, nullptr);
-    DWORD we = GetLastError();
-    CloseHandle(hf);
-    if (!ok) return rs_map_win_err(we);
-    *out_read = (size_t)got;
     return PROVEN_OK;
 }
 
@@ -607,7 +568,6 @@ bool rs_win_webdav_fs_open(
     out_vtable->ctx = ctx;
     out_vtable->stat = rs_win_wd_stat;
     out_vtable->list_dir = rs_win_wd_list_dir;
-    out_vtable->read_range = rs_win_wd_read_range;
     out_vtable->get_open = rs_win_wd_get_open;
     out_vtable->get_read = rs_win_wd_get_read;
     out_vtable->get_close = rs_win_wd_get_close;

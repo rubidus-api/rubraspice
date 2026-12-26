@@ -236,9 +236,38 @@ static int test_rec_program(void) {
 }
 #endif
 
+#ifndef _WIN32
+#include "rs_cli_file.h"
+
+/* RFC-0006 M-06: a directory and a file over the limit are errors; a pipe is read to its end. */
+static int test_cli_read_file(void) {
+    char dir[] = "/tmp/rubraspice_file_XXXXXX";
+    RT_ASSERT(mkdtemp(dir) != nullptr);
+    char path[64], cmd[256];
+    snprintf(path, sizeof(path), "%s/f", dir);
+    rs_cli_buf_t b = { 0 };
+    bool ok = !rs_cli_read_file(dir, 1000u, &b) && b.ptr == nullptr && !rs_cli_read_file(path, 1000u, &b);
+    static const size_t k[] = { 0u, 1u, 65535u, 65536u, 65537u, 200000u };
+    for (size_t i = 0u; ok && i < sizeof(k) / sizeof(k[0]); ++i) {
+        snprintf(cmd, sizeof(cmd), "head -c %zu /dev/zero > %s", k[i], path);
+        ok = system(cmd) == 0 && rs_cli_read_file(path, 200000u, &b) && b.size == k[i];
+        rs_cli_free(&b);
+    }
+    ok = ok && !rs_cli_read_file(path, 199999u, &b) && b.ptr == nullptr;
+    snprintf(cmd, sizeof(cmd), "rm %s && mkfifo %s && (head -c 100000 /dev/zero > %s &)", path, path, path);
+    ok = ok && system(cmd) == 0 && rs_cli_read_file(path, 200000u, &b) && b.size == 100000u;
+    rs_cli_free(&b);
+    unlink(path);
+    rmdir(dir);
+    RT_ASSERT(ok);
+    return 0;
+}
+#endif
+
 int test_rec_run_all(void) {
     if (test_rec_logic()) return 1;
 #ifndef _WIN32
+    if (test_cli_read_file()) return 1;
     if (test_rec_program()) return 1;
     if (system("ffmpeg -hide_banner -version >/dev/null 2>&1") != 0) {
         printf("rubraspice test_rec: SKIPPED recording to a file: no ffmpeg program\n");

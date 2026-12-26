@@ -43,12 +43,36 @@ static proven_err_t rs_usb_send_pkt(
     return err;
 }
 
-static uint8_t *rs_usb_alloc_zero(proven_allocator_t alloc, size_t size) {
-    if (size == 0u || !proven_alloc_is_valid(alloc)) return nullptr;
-    proven_result_mem_mut_t m = alloc.alloc_fn(alloc.ctx, size, 16u);
-    if (!proven_is_ok(m.err)) return nullptr;
-    memset(m.value.ptr, 0, size);
-    return (uint8_t *)m.value.ptr;
+/* A packet whose whole content is `ptr`. */
+static proven_err_t rs_usb_reply(rs_win_usb_slot_t *slot, uint32_t type, uint64_t id, const uint8_t *ptr, size_t size) {
+    return rs_usb_send_pkt(
+        slot, type, id, (proven_mem_view_t){ .ptr = ptr, .size = size }, (proven_mem_view_t){ 0 });
+}
+
+/* The buffer of a transfer: zeroed for one from the device, with the guest's bytes for one to it. False when
+ * the guest sent too few or there is no memory. `*buf` is null for a transfer without data. */
+static bool rs_usb_xfer_buf(proven_allocator_t alloc, bool is_in, size_t len, proven_mem_view_t data, uint8_t **buf) {
+    *buf = nullptr;
+    if (len == 0u) return true;
+    if (!proven_alloc_is_valid(alloc) || (!is_in && data.size < len)) return false;
+    proven_result_mem_mut_t m = alloc.alloc_fn(alloc.ctx, len, 16u);
+    if (!proven_is_ok(m.err)) return false;
+    *buf = (uint8_t *)m.value.ptr;
+    if (is_in) memset(*buf, 0, len);
+    else memcpy(*buf, data.ptr, len);
+    return true;
+}
+
+/* Answers a transfer with its header, and the data when it came from the device; frees `buf`. */
+static proven_err_t rs_usb_xfer_reply(
+    rs_win_usb_slot_t *slot, uint32_t type, uint64_t id, const uint8_t *hdr, size_t hdr_len,
+    bool is_in, uint8_t *buf, size_t len) {
+    proven_mem_view_t data = { 0 };
+    if (is_in && buf != nullptr && len > 0u) data = (proven_mem_view_t){ .ptr = buf, .size = len };
+    proven_err_t err = rs_usb_send_pkt(slot, type, id, (proven_mem_view_t){ .ptr = hdr, .size = hdr_len }, data);
+    proven_allocator_t alloc = slot->parent->alloc;
+    if (buf != nullptr) alloc.free_fn(alloc.ctx, buf);
+    return err;
 }
 
 static proven_err_t rs_usb_pkt_cb(
@@ -74,124 +98,70 @@ static proven_err_t rs_usb_pkt_cb(
         break;
     }
     case RS_USB_REDIR_CONTROL_PACKET: {
-        rs_usb_control_hdr_t ch = { 0 };
+        rs_usb_control_hdr_t h = { 0 };
         proven_mem_view_t data = { 0 };
-        if (!proven_is_ok(rs_usb_parse_control_hdr(body, &ch, &data))) break;
-        bool is_in = ((ch.requesttype & 0x80u) != 0u);
-        uint16_t xfer_len = 0u;
+        if (!proven_is_ok(rs_usb_parse_control_hdr(body, &h, &data))) break;
+        bool is_in = ((h.requesttype & 0x80u) != 0u);
+        uint16_t got = 0u;
         uint8_t status = RS_USB_REDIR_INVAL;
-        uint8_t *dbuf = nullptr;
-        if (!is_in && ch.length > 0u && data.size < ch.length) {
-            status = RS_USB_REDIR_INVAL;
-        } else {
-            dbuf = rs_usb_alloc_zero(alloc, ch.length);
-            if (uc->dk != nullptr && (ch.length == 0u || dbuf != nullptr)) {
-                if (!is_in && ch.length > 0u) {
-                    memcpy(dbuf, data.ptr, ch.length);
-                }
-                status = rs_win_usbdk_control(
-                    uc->dk, ch.endpoint, ch.requesttype, ch.request,
-                    ch.value, ch.index, dbuf, ch.length, &xfer_len);
-            }
+        uint8_t *buf = nullptr;
+        if (uc->dk != nullptr && rs_usb_xfer_buf(alloc, is_in, h.length, data, &buf)) {
+            status = rs_win_usbdk_control(
+                uc->dk, h.endpoint, h.requesttype, h.request, h.value, h.index, buf, h.length, &got);
         }
-        rs_usb_control_hdr_t rh = ch;
-        rh.status = status;
-        rh.length = (status == RS_USB_REDIR_SUCCESS) ? xfer_len : 0u;
-        uint8_t rhb[10];
-        (void)rs_usb_encode_control_hdr(&rh, rhb);
-        proven_mem_view_t rdata = (is_in && rh.length > 0u && dbuf != nullptr)
-            ? (proven_mem_view_t){ .ptr = dbuf, .size = rh.length }
-            : (proven_mem_view_t){ .ptr = nullptr, .size = 0u };
-        proven_err_t werr = rs_usb_send_pkt(
-            slot, RS_USB_REDIR_CONTROL_PACKET, pkt_id,
-            (proven_mem_view_t){ .ptr = rhb, .size = sizeof(rhb) }, rdata);
-        if (dbuf != nullptr) alloc.free_fn(alloc.ctx, dbuf);
-        return werr;
+        h.status = status;
+        h.length = (status == RS_USB_REDIR_SUCCESS) ? got : 0u;
+        uint8_t hb[10];
+        (void)rs_usb_encode_control_hdr(&h, hb);
+        return rs_usb_xfer_reply(slot, pkt_type, pkt_id, hb, sizeof(hb), is_in, buf, h.length);
     }
     case RS_USB_REDIR_BULK_PACKET: {
-        rs_usb_bulk_hdr_t bh = { 0 };
+        rs_usb_bulk_hdr_t h = { 0 };
         proven_mem_view_t data = { 0 };
-        if (!proven_is_ok(rs_usb_parse_bulk_hdr(body, with_32len, &bh, &data))) break;
-        bool is_in = ((bh.endpoint & 0x80u) != 0u);
-        uint32_t xfer_len = 0u;
+        if (!proven_is_ok(rs_usb_parse_bulk_hdr(body, with_32len, &h, &data))) break;
+        bool is_in = ((h.endpoint & 0x80u) != 0u);
+        uint32_t got = 0u;
         uint8_t status = RS_USB_REDIR_INVAL;
-        uint8_t *dbuf = nullptr;
-        if (bh.length <= RS_USB_MAX_PKT_BYTES - 32u &&
-            (is_in || bh.length == 0u || data.size >= bh.length)) {
-            dbuf = rs_usb_alloc_zero(alloc, bh.length);
-            if (uc->dk != nullptr && (bh.length == 0u || dbuf != nullptr)) {
-                if (!is_in && bh.length > 0u) {
-                    memcpy(dbuf, data.ptr, bh.length);
-                }
-                status = rs_win_usbdk_pipe_xfer(
-                    uc->dk, bh.endpoint, RS_USB_EP_TYPE_BULK, dbuf, bh.length, &xfer_len);
-            }
+        uint8_t *buf = nullptr;
+        if (uc->dk != nullptr && h.length <= RS_USB_MAX_PKT_BYTES - 32u &&
+            rs_usb_xfer_buf(alloc, is_in, h.length, data, &buf)) {
+            status = rs_win_usbdk_pipe_xfer(uc->dk, h.endpoint, RS_USB_EP_TYPE_BULK, buf, h.length, &got);
         }
-        rs_usb_bulk_hdr_t rh = bh;
-        rh.status = status;
-        rh.length = (status == RS_USB_REDIR_SUCCESS) ? xfer_len : 0u;
-        uint8_t rhb[10];
-        size_t rhlen = 0u;
-        (void)rs_usb_encode_bulk_hdr(&rh, with_32len, rhb, sizeof(rhb), &rhlen);
-        proven_mem_view_t rdata = (is_in && rh.length > 0u && dbuf != nullptr)
-            ? (proven_mem_view_t){ .ptr = dbuf, .size = rh.length }
-            : (proven_mem_view_t){ .ptr = nullptr, .size = 0u };
-        proven_err_t werr = rs_usb_send_pkt(
-            slot, RS_USB_REDIR_BULK_PACKET, pkt_id,
-            (proven_mem_view_t){ .ptr = rhb, .size = rhlen }, rdata);
-        if (dbuf != nullptr) alloc.free_fn(alloc.ctx, dbuf);
-        return werr;
+        h.status = status;
+        h.length = (status == RS_USB_REDIR_SUCCESS) ? got : 0u;
+        uint8_t hb[10];
+        size_t hb_len = 0u;
+        (void)rs_usb_encode_bulk_hdr(&h, with_32len, hb, sizeof(hb), &hb_len);
+        return rs_usb_xfer_reply(slot, pkt_type, pkt_id, hb, hb_len, is_in, buf, h.length);
     }
     case RS_USB_REDIR_INTERRUPT_PACKET: {
-        rs_usb_interrupt_hdr_t ih = { 0 };
+        rs_usb_interrupt_hdr_t h = { 0 };
         proven_mem_view_t data = { 0 };
-        if (!proven_is_ok(rs_usb_parse_interrupt_hdr(body, &ih, &data))) break;
-        bool is_in = ((ih.endpoint & 0x80u) != 0u);
-        uint32_t xfer_len = 0u;
+        if (!proven_is_ok(rs_usb_parse_interrupt_hdr(body, &h, &data))) break;
+        bool is_in = ((h.endpoint & 0x80u) != 0u);
+        uint32_t got = 0u;
         uint8_t status = RS_USB_REDIR_INVAL;
-        uint8_t *dbuf = nullptr;
-        if (is_in || ih.length == 0u || data.size >= ih.length) {
-            dbuf = rs_usb_alloc_zero(alloc, ih.length);
-            if (uc->dk != nullptr && (ih.length == 0u || dbuf != nullptr)) {
-                if (!is_in && ih.length > 0u) {
-                    memcpy(dbuf, data.ptr, ih.length);
-                }
-                status = rs_win_usbdk_pipe_xfer(
-                    uc->dk, ih.endpoint, RS_USB_EP_TYPE_INTERRUPT, dbuf, ih.length, &xfer_len);
-            }
+        uint8_t *buf = nullptr;
+        if (uc->dk != nullptr && rs_usb_xfer_buf(alloc, is_in, h.length, data, &buf)) {
+            status = rs_win_usbdk_pipe_xfer(uc->dk, h.endpoint, RS_USB_EP_TYPE_INTERRUPT, buf, h.length, &got);
         }
-        rs_usb_interrupt_hdr_t rh = ih;
-        rh.status = status;
-        rh.length = (status == RS_USB_REDIR_SUCCESS && xfer_len <= UINT16_MAX)
-            ? (uint16_t)xfer_len : 0u;
-        uint8_t rhb[4];
-        (void)rs_usb_encode_interrupt_hdr(&rh, rhb);
-        proven_mem_view_t rdata = (is_in && rh.length > 0u && dbuf != nullptr)
-            ? (proven_mem_view_t){ .ptr = dbuf, .size = rh.length }
-            : (proven_mem_view_t){ .ptr = nullptr, .size = 0u };
-        proven_err_t werr = rs_usb_send_pkt(
-            slot, RS_USB_REDIR_INTERRUPT_PACKET, pkt_id,
-            (proven_mem_view_t){ .ptr = rhb, .size = sizeof(rhb) }, rdata);
-        if (dbuf != nullptr) alloc.free_fn(alloc.ctx, dbuf);
-        return werr;
+        h.status = status;
+        h.length = (status == RS_USB_REDIR_SUCCESS && got <= UINT16_MAX) ? (uint16_t)got : 0u;
+        uint8_t hb[4];
+        (void)rs_usb_encode_interrupt_hdr(&h, hb);
+        return rs_usb_xfer_reply(slot, pkt_type, pkt_id, hb, sizeof(hb), is_in, buf, h.length);
     }
     case RS_USB_REDIR_START_INT_RECV:
     case RS_USB_REDIR_STOP_INT_RECV: {
         uint8_t ep = (body.size >= 1u) ? body.ptr[0] : 0u;
         uint8_t st[2] = { ep, (pkt_type == RS_USB_REDIR_STOP_INT_RECV) ? RS_USB_REDIR_SUCCESS : RS_USB_REDIR_INVAL };
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_INT_RECV_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = st, .size = sizeof(st) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_INT_RECV_STATUS, pkt_id, st, sizeof(st));
     }
     case RS_USB_REDIR_START_ISO_STREAM:
     case RS_USB_REDIR_STOP_ISO_STREAM: {
         uint8_t ep = (body.size >= 1u) ? body.ptr[0] : 0u;
         uint8_t st[2] = { ep, (pkt_type == RS_USB_REDIR_STOP_ISO_STREAM) ? RS_USB_REDIR_SUCCESS : RS_USB_REDIR_INVAL };
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_ISO_STREAM_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = st, .size = sizeof(st) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_ISO_STREAM_STATUS, pkt_id, st, sizeof(st));
     }
     case RS_USB_REDIR_ALLOC_BULK_STREAMS:
     case RS_USB_REDIR_FREE_BULK_STREAMS: {
@@ -202,10 +172,7 @@ static proven_err_t rs_usb_pkt_cb(
         rs_put_u32_le(st + 0u, eps);
         rs_put_u32_le(st + 4u, nstr);
         st[8] = (pkt_type == RS_USB_REDIR_FREE_BULK_STREAMS) ? RS_USB_REDIR_SUCCESS : RS_USB_REDIR_INVAL;
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_BULK_STREAMS_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = st, .size = sizeof(st) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_BULK_STREAMS_STATUS, pkt_id, st, sizeof(st));
     }
     case RS_USB_REDIR_START_BULK_RECV:
     case RS_USB_REDIR_STOP_BULK_RECV: {
@@ -216,10 +183,7 @@ static proven_err_t rs_usb_pkt_cb(
         rs_put_u32_le(st + 0u, sid);
         st[4] = ep;
         st[5] = (pkt_type == RS_USB_REDIR_STOP_BULK_RECV) ? RS_USB_REDIR_SUCCESS : RS_USB_REDIR_INVAL;
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_BULK_RECV_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = st, .size = sizeof(st) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_BULK_RECV_STATUS, pkt_id, st, sizeof(st));
     }
     case RS_USB_REDIR_SET_CONFIGURATION: {
         uint8_t cfg = (body.size >= 1u) ? body.ptr[0] : 0u;
@@ -229,10 +193,7 @@ static proven_err_t rs_usb_pkt_cb(
             : RS_USB_REDIR_INVAL;
         uint8_t cs[2];
         (void)rs_usb_encode_config_status(st, cfg, cs);
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_CONFIGURATION_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = cs, .size = sizeof(cs) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_CONFIGURATION_STATUS, pkt_id, cs, sizeof(cs));
     }
     case RS_USB_REDIR_GET_CONFIGURATION: {
         uint8_t cfg = 0u;
@@ -242,10 +203,7 @@ static proven_err_t rs_usb_pkt_cb(
             : RS_USB_REDIR_INVAL;
         uint8_t cs[2];
         (void)rs_usb_encode_config_status(st, cfg, cs);
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_CONFIGURATION_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = cs, .size = sizeof(cs) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_CONFIGURATION_STATUS, pkt_id, cs, sizeof(cs));
     }
     case RS_USB_REDIR_SET_ALT_SETTING: {
         uint8_t iface = (body.size >= 1u) ? body.ptr[0] : 0u;
@@ -254,10 +212,7 @@ static proven_err_t rs_usb_pkt_cb(
             ? RS_USB_REDIR_SUCCESS : RS_USB_REDIR_IOERROR;
         uint8_t as[3];
         (void)rs_usb_encode_alt_status(st, iface, alt, as);
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_ALT_SETTING_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = as, .size = sizeof(as) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_ALT_SETTING_STATUS, pkt_id, as, sizeof(as));
     }
     case RS_USB_REDIR_GET_ALT_SETTING: {
         uint8_t iface = (body.size >= 1u) ? body.ptr[0] : 0u;
@@ -268,10 +223,7 @@ static proven_err_t rs_usb_pkt_cb(
             : RS_USB_REDIR_INVAL;
         uint8_t as[3];
         (void)rs_usb_encode_alt_status(st, iface, alt, as);
-        return rs_usb_send_pkt(
-            slot, RS_USB_REDIR_ALT_SETTING_STATUS, pkt_id,
-            (proven_mem_view_t){ .ptr = as, .size = sizeof(as) },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        return rs_usb_reply(slot, RS_USB_REDIR_ALT_SETTING_STATUS, pkt_id, as, sizeof(as));
     }
     case RS_USB_REDIR_RESET:
         if (uc->dk != nullptr) (void)rs_win_usbdk_reset(uc->dk);
@@ -312,10 +264,7 @@ DWORD WINAPI rs_usb_slot_thread_fn(LPVOID param) {
     size_t hlen = 0u;
     proven_err_t usb_err = PROVEN_OK;
     if (proven_is_ok(rs_usb_encode_hello("rubraspice 0.2", our_caps, hbuf, sizeof(hbuf), &hlen))) {
-        usb_err = rs_usb_send_pkt(
-            slot, RS_USB_REDIR_HELLO, 0u,
-            (proven_mem_view_t){ .ptr = hbuf, .size = hlen },
-            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+        usb_err = rs_usb_reply(slot, RS_USB_REDIR_HELLO, 0u, hbuf, hlen);
     }
 
     while (proven_is_ok(usb_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
@@ -334,10 +283,7 @@ DWORD WINAPI rs_usb_slot_thread_fn(LPVOID param) {
         LeaveCriticalSection(&slot->lock);
 
         if ((do_detach || do_attach) && uctx.dk != nullptr) {
-            proven_err_t derr = rs_usb_send_pkt(
-                slot, RS_USB_REDIR_DEVICE_DISCONNECT, 0u,
-                (proven_mem_view_t){ .ptr = nullptr, .size = 0u },
-                (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+            proven_err_t derr = rs_usb_reply(slot, RS_USB_REDIR_DEVICE_DISCONNECT, 0u, nullptr, 0u);
             rs_win_usbdk_close(uctx.dk);
             uctx.dk = nullptr;
             EnterCriticalSection(&slot->lock);
@@ -367,18 +313,12 @@ DWORD WINAPI rs_usb_slot_thread_fn(LPVOID param) {
                 size_t ilen = 0u, elen = 0u, clen = 0u;
                 proven_err_t werr = PROVEN_OK;
                 if (proven_is_ok(rs_usb_encode_interface_info(&ifaces, ibuf, sizeof(ibuf), &ilen))) {
-                    werr = rs_usb_send_pkt(
-                        slot, RS_USB_REDIR_INTERFACE_INFO, 0u,
-                        (proven_mem_view_t){ .ptr = ibuf, .size = ilen },
-                        (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+                    werr = rs_usb_reply(slot, RS_USB_REDIR_INTERFACE_INFO, 0u, ibuf, ilen);
                 }
                 if (proven_is_ok(werr)) {
                     bool with_mps = ((uctx.peer_caps & (1u << RS_USB_CAP_EP_INFO_MAX_PACKET_SIZE)) != 0u);
                     if (proven_is_ok(rs_usb_encode_ep_info(&eps, with_mps, ebuf, sizeof(ebuf), &elen))) {
-                        werr = rs_usb_send_pkt(
-                            slot, RS_USB_REDIR_EP_INFO, 0u,
-                            (proven_mem_view_t){ .ptr = ebuf, .size = elen },
-                            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+                        werr = rs_usb_reply(slot, RS_USB_REDIR_EP_INFO, 0u, ebuf, elen);
                     }
                 }
                 if (proven_is_ok(werr)) {
@@ -393,10 +333,7 @@ DWORD WINAPI rs_usb_slot_thread_fn(LPVOID param) {
                     };
                     bool with_bcd = ((uctx.peer_caps & (1u << RS_USB_CAP_CONNECT_DEVICE_VERSION)) != 0u);
                     if (proven_is_ok(rs_usb_encode_device_connect(&dc, with_bcd, cbuf, sizeof(cbuf), &clen))) {
-                        werr = rs_usb_send_pkt(
-                            slot, RS_USB_REDIR_DEVICE_CONNECT, 0u,
-                            (proven_mem_view_t){ .ptr = cbuf, .size = clen },
-                            (proven_mem_view_t){ .ptr = nullptr, .size = 0u });
+                        werr = rs_usb_reply(slot, RS_USB_REDIR_DEVICE_CONNECT, 0u, cbuf, clen);
                     }
                 }
                 if (!proven_is_ok(werr)) {
@@ -420,23 +357,8 @@ DWORD WINAPI rs_usb_slot_thread_fn(LPVOID param) {
         }
 
         rs_spice_msg_hdr_t hdr;
-        proven_mem_t body;
-        proven_err_t err = rs_spice_channel_poll_msg(
-            &slot->ch, s->alloc, 25u, 15000u, &hdr, &body);
-        if (err == PROVEN_ERR_AGAIN) continue;
-        if (!proven_is_ok(err)) {
-            usb_err = err;
-            break;
-        }
         rs_usb_msg_ctx_t umsg_ctx = { .parser = &parser, .uctx = &uctx };
-        err = rs_spice_channel_dispatch_msg(
-            &slot->ch, &hdr, proven_mem_view_from_owned(body),
-            proven_net_deadline_in(3000u), rs_usb_sub_cb, &umsg_ctx);
-        if (body.size > 0u) s->alloc.free_fn(s->alloc.ctx, body.ptr);
-        if (!proven_is_ok(err)) {
-            usb_err = err;
-            break;
-        }
+        usb_err = rs_sess_recv_one(s, &slot->ch, 25u, 15000u, 3000u, rs_usb_sub_cb, &umsg_ctx, &hdr);
     }
 
     if (!proven_is_ok(usb_err) && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {

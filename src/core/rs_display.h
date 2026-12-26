@@ -13,6 +13,7 @@
 
 #define RS_DISPLAY_INIT_SURFACES      16u
 #define RS_DISPLAY_MAX_SURFACES       512u
+#define RS_DISPLAY_TOTAL_SURFACES     8u    /* all surfaces together: this many of the largest */
 #define RS_DISPLAY_INIT_CACHE_ITEMS   2048u
 #define RS_DISPLAY_MAX_CACHE_ITEMS    16384u
 #define RS_DISPLAY_CACHE_HASH_MIN     4096u

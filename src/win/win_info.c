@@ -402,7 +402,7 @@ static LRESULT CALLBACK rs_info_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             DeleteObject(g_info_ui_font);
             g_info_ui_font = nullptr;
         }
-        return 0;
+        break;
 
     default:
         break;

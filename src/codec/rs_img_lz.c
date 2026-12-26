@@ -155,7 +155,9 @@ static bool rs_glz_dict_ensure_cap(
     return true;
 }
 
-static void rs_glz_dict_insert(
+/* An image over the dictionary's limit is left out; running out of memory is an error, as later
+ * images are made from this one. */
+[[nodiscard]] static proven_err_t rs_glz_dict_insert(
     proven_allocator_t alloc,
     rs_glz_dict_t *dict,
     uint64_t id,
@@ -165,7 +167,7 @@ static void rs_glz_dict_insert(
     uint32_t h) {
     if (dict == nullptr || bgra == nullptr || size == 0u || size > dict->max_bytes ||
         !proven_alloc_is_valid(alloc)) {
-        return;
+        return PROVEN_OK;
     }
 
     /* Replace existing entry if same image ID already occupies a slot */
@@ -202,10 +204,10 @@ static void rs_glz_dict_insert(
     while (need_cap < (dict->count + 1u) * 2u && need_cap < RS_GLZ_HIST_TABLE_MAX) {
         need_cap *= 2u;
     }
-    if (!rs_glz_dict_ensure_cap(alloc, dict, need_cap)) return;
+    if (!rs_glz_dict_ensure_cap(alloc, dict, need_cap)) return PROVEN_ERR_NOMEM;
 
     proven_result_mem_mut_t mem = alloc.alloc_fn(alloc.ctx, size, 16u);
-    if (!proven_is_ok(mem.err)) return;
+    if (!proven_is_ok(mem.err)) return mem.err;
     memcpy(mem.value.ptr, bgra, size);
 
     uint32_t mask = dict->cap - 1u;
@@ -220,6 +222,66 @@ static void rs_glz_dict_insert(
     dict->entries[slot].height = h;
     dict->total_bytes += size;
     ++dict->count;
+    return PROVEN_OK;
+}
+
+static void rs_put_555(uint8_t *dst, uint16_t v) {
+    uint32_t b = v & 0x1fu, g = (v >> 5) & 0x1fu, r = (v >> 10) & 0x1fu;
+    dst[0] = (uint8_t)((b << 3) | (b >> 2));
+    dst[1] = (uint8_t)((g << 3) | (g >> 2));
+    dst[2] = (uint8_t)((r << 3) | (r >> 2));
+    dst[3] = 0xffu;
+}
+
+/* A BGRA image of w x h must fit in out_size. */
+static proven_err_t rs_lz_check_out(uint32_t w, uint32_t h, size_t out_size, size_t *needed) {
+    if (w > (uint32_t)(INT32_MAX / 4) || h > (uint32_t)INT32_MAX) return PROVEN_ERR_OVERFLOW;
+    rs_surface_spec_t spec = { .width = w, .height = h, .stride = (int32_t)(w * 4u), .bytes_per_pixel = 4u };
+    return rs_surface_validate(&spec, out_size, needed);
+}
+
+typedef struct { uint32_t type, w, h, stride, top_down; } rs_lz_hdr_t;
+
+/* The 28-byte "  ZL" header (big-endian after the magic) of an image of the expected size. */
+static proven_err_t rs_lz_read_hdr(proven_mem_view_t blob, uint32_t expected_w, uint32_t expected_h, rs_lz_hdr_t *hd) {
+    if (blob.ptr == nullptr || blob.size < 28u) return PROVEN_ERR_INVALID_FORMAT;
+    *hd = (rs_lz_hdr_t){
+        .type = rs_get_u32_be(blob.ptr + 8), .w = rs_get_u32_be(blob.ptr + 12), .h = rs_get_u32_be(blob.ptr + 16),
+        .stride = rs_get_u32_be(blob.ptr + 20), .top_down = rs_get_u32_be(blob.ptr + 24),
+    };
+    bool ok = rs_get_u32_le(blob.ptr) == RS_LZ_MAGIC_LE && (rs_get_u32_be(blob.ptr + 4) >> 16) == 1u &&
+              hd->w == expected_w && hd->h == expected_h;
+    return ok ? PROVEN_OK : PROVEN_ERR_INVALID_FORMAT;
+}
+
+/* A match length: 7 goes on in the bytes that follow; `bias` is what the pixel format adds. */
+static proven_err_t rs_lz_read_len(const uint8_t *src, size_t src_len, size_t *pos, size_t bias, size_t *len) {
+    if (*len == 7u) {
+        uint8_t extra = 0;
+        do {
+            if (*pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
+            extra = src[(*pos)++];
+            if (PROVEN_CKD_ADD(len, *len, (size_t)extra)) return PROVEN_ERR_OVERFLOW;
+        } while (extra == 255u);
+    }
+    return PROVEN_CKD_ADD(len, *len, bias) ? PROVEN_ERR_OVERFLOW : PROVEN_OK;
+}
+
+/* An LZ (not GLZ) match: `ofs` is how far back it starts, at least 1. */
+static proven_err_t rs_lz_read_match(
+    const uint8_t *src, size_t src_len, size_t *pos, uint8_t ctrl, size_t bias, size_t *len, size_t *ofs) {
+    *len = (size_t)(ctrl >> 5);
+    proven_err_t err = rs_lz_read_len(src, src_len, pos, bias, len);
+    if (!proven_is_ok(err)) return err;
+    if (*pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
+    *ofs = ((size_t)(ctrl & 0x1fu) << 8) + src[(*pos)++];
+    if (*ofs == ((31u << 8) | 255u)) {
+        if (src_len - *pos < 2u) return PROVEN_ERR_INVALID_FORMAT;
+        *ofs += (size_t)rs_get_u16_be(src + *pos);
+        *pos += 2u;
+    }
+    *ofs += 1u;
+    return PROVEN_OK;
 }
 
 static proven_err_t rs_lz_decode_rgb_stream(
@@ -253,15 +315,8 @@ static proven_err_t rs_lz_decode_rgb_stream(
             for (size_t i = 0; i < run; ++i) {
                 uint8_t *dst = out_bgra + (px_out + i) * 4u;
                 if (lz_type == RS_LZ_TYPE_RGB16) {
-                    uint16_t v = rs_get_u16_be(src + pos);
+                    rs_put_555(dst, rs_get_u16_be(src + pos));
                     pos += 2u;
-                    uint32_t b = (v & 0x1fu);
-                    uint32_t g = ((v >> 5) & 0x1fu);
-                    uint32_t r = ((v >> 10) & 0x1fu);
-                    dst[0] = (uint8_t)((b << 3) | (b >> 2));
-                    dst[1] = (uint8_t)((g << 3) | (g >> 2));
-                    dst[2] = (uint8_t)((r << 3) | (r >> 2));
-                    dst[3] = 0xffu;
                 } else {
                     dst[0] = src[pos + 0u];
                     dst[1] = src[pos + 1u];
@@ -272,38 +327,11 @@ static proven_err_t rs_lz_decode_rgb_stream(
             }
             px_out += run;
         } else {
-            size_t len = (size_t)(ctrl >> 5);
-            size_t ofs = (size_t)(ctrl & 0x1fu) << 8;
-            if (len == 7u) {
-                uint8_t extra = 0;
-                do {
-                    if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
-                    extra = src[pos++];
-                    if (PROVEN_CKD_ADD(&len, len, (size_t)extra)) {
-                        return PROVEN_ERR_OVERFLOW;
-                    }
-                } while (extra == 255u);
-            }
-            if (lz_type == RS_LZ_TYPE_RGB16) {
-                if (PROVEN_CKD_ADD(&len, len, 1u)) {
-                    return PROVEN_ERR_OVERFLOW;
-                }
-            }
-
-            if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
-            uint8_t ofs_lo = src[pos++];
-            ofs += (size_t)ofs_lo;
-
-            if (ofs == ((31u << 8) | 255u)) {
-                if (src_len - pos < 2u) return PROVEN_ERR_INVALID_FORMAT;
-                ofs += (size_t)rs_get_u16_be(src + pos);
-                pos += 2u;
-            }
-            ofs += 1u;
-
-            if (ofs == 0 || ofs > px_out || len > total_px - px_out) {
-                return PROVEN_ERR_INVALID_FORMAT;
-            }
+            size_t len = 0u, ofs = 0u;
+            proven_err_t err = rs_lz_read_match(
+                src, src_len, &pos, ctrl, (lz_type == RS_LZ_TYPE_RGB16) ? 1u : 0u, &len, &ofs);
+            if (!proven_is_ok(err)) return err;
+            if (ofs > px_out || len > total_px - px_out) return PROVEN_ERR_INVALID_FORMAT;
             for (size_t i = 0; i < len; ++i) {
                 const uint8_t *ref = out_bgra + (px_out + i - ofs) * 4u;
                 uint8_t *dst = out_bgra + (px_out + i) * 4u;
@@ -359,15 +387,8 @@ static proven_err_t rs_glz_decode_stream(
                 if (is_alpha) {
                     dst[3] = src[pos++];
                 } else if (lz_type == RS_LZ_TYPE_RGB16) {
-                    uint16_t v = rs_get_u16_be(src + pos);
+                    rs_put_555(dst, rs_get_u16_be(src + pos));
                     pos += 2u;
-                    uint32_t b = (v & 0x1fu);
-                    uint32_t g = ((v >> 5) & 0x1fu);
-                    uint32_t r = ((v >> 10) & 0x1fu);
-                    dst[0] = (uint8_t)((b << 3) | (b >> 2));
-                    dst[1] = (uint8_t)((g << 3) | (g >> 2));
-                    dst[2] = (uint8_t)((r << 3) | (r >> 2));
-                    dst[3] = 0xffu;
                 } else {
                     dst[0] = src[pos + 0u];
                     dst[1] = src[pos + 1u];
@@ -382,25 +403,9 @@ static proven_err_t rs_glz_decode_stream(
             uint8_t pixel_flag = (ctrl >> 4) & 0x01u;
             uint32_t pixel_ofs = (uint32_t)(ctrl & 0x0fu);
 
-            if (len == 7u) {
-                uint8_t extra = 0;
-                do {
-                    if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
-                    extra = src[pos++];
-                    if (PROVEN_CKD_ADD(&len, len, (size_t)extra)) {
-                        return PROVEN_ERR_OVERFLOW;
-                    }
-                } while (extra == 255u);
-            }
-            if (is_alpha) {
-                if (PROVEN_CKD_ADD(&len, len, 2u)) {
-                    return PROVEN_ERR_OVERFLOW;
-                }
-            } else if (lz_type == RS_LZ_TYPE_RGB16) {
-                if (PROVEN_CKD_ADD(&len, len, 1u)) {
-                    return PROVEN_ERR_OVERFLOW;
-                }
-            }
+            proven_err_t err = rs_lz_read_len(
+                src, src_len, &pos, is_alpha ? 2u : ((lz_type == RS_LZ_TYPE_RGB16) ? 1u : 0u), &len);
+            if (!proven_is_ok(err)) return err;
 
             if (src_len - pos < 2u) return PROVEN_ERR_INVALID_FORMAT;
             uint8_t code = src[pos++];
@@ -486,9 +491,7 @@ static proven_err_t rs_glz_decode_stream(
     return PROVEN_OK;
 }
 
-/* Decode SPICE ONE_BYTE LZ stream (A8 alpha or PLT byte stream): min match len = 2 + 1?
- * Wait: in spice-common lz_compress/decompress for ONE_BYTE (A8/PLT8), match len = (ctrl >> 5) + 2
- * when bytes are copied 1-byte-at-a-time. */
+/* The one-byte LZ stream (A8 alpha, or palette indexes); a match is 2 longer than its code. */
 static proven_err_t rs_lz_decode_byte_stream(
     const uint8_t *src,
     size_t src_len,
@@ -512,34 +515,10 @@ static proven_err_t rs_lz_decode_byte_stream(
             pos += run;
             elem_out += run;
         } else {
-            size_t len = (size_t)(ctrl >> 5);
-            size_t ofs = (size_t)(ctrl & 0x1fu) << 8;
-            if (len == 7u) {
-                uint8_t extra = 0;
-                do {
-                    if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
-                    extra = src[pos++];
-                    if (PROVEN_CKD_ADD(&len, len, (size_t)extra)) {
-                        return PROVEN_ERR_OVERFLOW;
-                    }
-                } while (extra == 255u);
-            }
-            if (PROVEN_CKD_ADD(&len, len, 2u)) {
-                return PROVEN_ERR_OVERFLOW;
-            }
-
-            if (pos >= src_len) return PROVEN_ERR_INVALID_FORMAT;
-            ofs += (size_t)src[pos++];
-            if (ofs == ((31u << 8) | 255u)) {
-                if (src_len - pos < 2u) return PROVEN_ERR_INVALID_FORMAT;
-                ofs += (size_t)rs_get_u16_be(src + pos);
-                pos += 2u;
-            }
-            ofs += 1u;
-
-            if (ofs == 0u || ofs > elem_out || len > total_elems - elem_out) {
-                return PROVEN_ERR_INVALID_FORMAT;
-            }
+            size_t len = 0u, ofs = 0u;
+            proven_err_t err = rs_lz_read_match(src, src_len, &pos, ctrl, 2u, &len, &ofs);
+            if (!proven_is_ok(err)) return err;
+            if (ofs > elem_out || len > total_elems - elem_out) return PROVEN_ERR_INVALID_FORMAT;
             for (size_t i = 0; i < len; ++i) {
                 out_buf[(elem_out + i) * out_step + out_offset] =
                     out_buf[(elem_out + i - ofs) * out_step + out_offset];
@@ -549,8 +528,6 @@ static proven_err_t rs_lz_decode_byte_stream(
     }
     return PROVEN_OK;
 }
-
-/* Placeholder removed: rs_flip_bgra_top_down moved above rs_lz_decode_rgb_stream */
 
 static proven_err_t rs_decode_lz_plt_payload(
     proven_allocator_t alloc,
@@ -609,31 +586,15 @@ static proven_err_t rs_decode_lz_plt_payload(
     if (rem - cur < (size_t)data_size) return PROVEN_ERR_INVALID_FORMAT;
 
     const uint8_t *blob = p + cur;
-    if (data_size < 28u) return PROVEN_ERR_INVALID_FORMAT;
-    uint32_t magic = rs_get_u32_le(blob + 0);
-    uint32_t ver = rs_get_u32_be(blob + 4);
-    uint32_t lz_type_u32 = rs_get_u32_be(blob + 8);
-    uint32_t w = rs_get_u32_be(blob + 12);
-    uint32_t h = rs_get_u32_be(blob + 16);
-    uint32_t stride = rs_get_u32_be(blob + 20);
-    uint32_t top_down = rs_get_u32_be(blob + 24);
-    if (magic != RS_LZ_MAGIC_LE || (ver >> 16) != 1u || w != expected_w || h != expected_h || stride == 0u) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
-    if (expected_w == 0u || expected_h == 0u ||
-        expected_w > (uint32_t)(INT32_MAX / 4) || expected_h > (uint32_t)INT32_MAX) {
-        return PROVEN_ERR_OVERFLOW;
-    }
-
-    rs_surface_spec_t spec = {
-        .width = expected_w,
-        .height = expected_h,
-        .stride = (int32_t)(expected_w * 4u),
-        .bytes_per_pixel = 4u,
-    };
-    size_t needed_out = 0;
-    proven_err_t err = rs_surface_validate(&spec, out_size, &needed_out);
+    rs_lz_hdr_t hd;
+    proven_err_t err = rs_lz_read_hdr((proven_mem_view_t){ .ptr = blob, .size = data_size }, expected_w, expected_h, &hd);
     if (!proven_is_ok(err)) return err;
+    if (hd.stride == 0u) return PROVEN_ERR_INVALID_FORMAT;
+    if (expected_w == 0u || expected_h == 0u) return PROVEN_ERR_OVERFLOW;
+    size_t needed_out = 0;
+    err = rs_lz_check_out(expected_w, expected_h, out_size, &needed_out);
+    if (!proven_is_ok(err)) return err;
+    const uint32_t lz_type_u32 = hd.type, w = hd.w, h = hd.h, stride = hd.stride, top_down = hd.top_down;
 
     size_t min_row = 0u;
     switch (lz_type_u32) {
@@ -702,61 +663,35 @@ static proven_err_t rs_decode_lz_blob(
     uint8_t *out_bgra,
     size_t out_size,
     bool *out_has_alpha) {
-    size_t hdr_min = is_glz ? 33u : 28u;
-    if (blob.ptr == nullptr || blob.size < hdr_min) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
-
-    uint32_t magic = rs_get_u32_le(blob.ptr + 0);
-    uint32_t ver = rs_get_u32_be(blob.ptr + 4);
-    uint8_t lz_type = 0u;
-    uint32_t w = 0u;
-    uint32_t h = 0u;
-    uint32_t stride = 0u;
-    uint32_t top_down = 0u;
+    rs_lz_hdr_t hd = { 0 };
+    proven_err_t err = PROVEN_OK;
     uint64_t glz_id = image_id;
     uint32_t win_head_dist = 0u;
-    size_t pos = 0u;
+    size_t pos = is_glz ? 33u : 28u;
+    if (blob.ptr == nullptr || blob.size < pos) return PROVEN_ERR_INVALID_FORMAT;
 
     if (is_glz) {
         uint8_t type_byte = blob.ptr[8];
-        lz_type = type_byte & 0x0fu;
-        top_down = (type_byte >> 4) & 0x01u;
-        w = rs_get_u32_be(blob.ptr + 9);
-        h = rs_get_u32_be(blob.ptr + 13);
-        stride = rs_get_u32_be(blob.ptr + 17);
+        hd.type = type_byte & 0x0fu;
+        hd.top_down = (type_byte >> 4) & 0x01u;
+        hd.w = rs_get_u32_be(blob.ptr + 9);
+        hd.h = rs_get_u32_be(blob.ptr + 13);
         glz_id = rs_get_u64_be(blob.ptr + 21);
         win_head_dist = rs_get_u32_be(blob.ptr + 29);
-        pos = 33u;
-    } else {
-        uint32_t lz_type_u32 = rs_get_u32_be(blob.ptr + 8);
-        if (lz_type_u32 > 0xffu) {
-            return PROVEN_ERR_UNSUPPORTED;
+        if (rs_get_u32_le(blob.ptr) != RS_LZ_MAGIC_LE || (rs_get_u32_be(blob.ptr + 4) >> 16) != 1u ||
+            hd.w != expected_w || hd.h != expected_h) {
+            return PROVEN_ERR_INVALID_FORMAT;
         }
-        lz_type = (uint8_t)lz_type_u32;
-        w = rs_get_u32_be(blob.ptr + 12);
-        h = rs_get_u32_be(blob.ptr + 16);
-        stride = rs_get_u32_be(blob.ptr + 20);
-        top_down = rs_get_u32_be(blob.ptr + 24);
-        pos = 28u;
+    } else {
+        err = rs_lz_read_hdr(blob, expected_w, expected_h, &hd);
+        if (!proven_is_ok(err)) return err;
+        if (hd.type > 0xffu) return PROVEN_ERR_UNSUPPORTED;
     }
-    (void)stride;
+    const uint8_t lz_type = (uint8_t)hd.type;
+    const uint32_t w = hd.w, h = hd.h, top_down = hd.top_down;
 
-    if (magic != RS_LZ_MAGIC_LE || (ver >> 16) != 1u || w != expected_w || h != expected_h) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
-
-    if (expected_w > (uint32_t)(INT32_MAX / 4)) {
-        return PROVEN_ERR_OVERFLOW;
-    }
-    rs_surface_spec_t spec = {
-        .width = expected_w,
-        .height = expected_h,
-        .stride = (int32_t)(expected_w * 4u),
-        .bytes_per_pixel = 4u,
-    };
     size_t needed_out = 0;
-    proven_err_t err = rs_surface_validate(&spec, out_size, &needed_out);
+    err = rs_lz_check_out(expected_w, expected_h, out_size, &needed_out);
     if (!proven_is_ok(err)) return err;
 
     if (lz_type != RS_LZ_TYPE_RGB32 &&
@@ -807,7 +742,8 @@ static proven_err_t rs_decode_lz_blob(
                 ? (glz_id - (uint64_t)win_head_dist)
                 : 0u;
             rs_glz_dict_evict_window(alloc, glz_dict, min_keep);
-            rs_glz_dict_insert(alloc, glz_dict, glz_id, out_bgra, needed_out, w, h);
+            err = rs_glz_dict_insert(alloc, glz_dict, glz_id, out_bgra, needed_out, w, h);
+            if (!proven_is_ok(err)) return err;
         }
         if (top_down == 0u) {
             rs_flip_bgra_top_down(out_bgra, w, h);
@@ -1030,17 +966,8 @@ proven_err_t rs_decode_lz4_ex(
     if (payload.ptr == nullptr || out_bgra == nullptr || expected_w == 0u || expected_h == 0u) {
         return PROVEN_ERR_INVALID_ARG;
     }
-    if (expected_w > (uint32_t)(INT32_MAX / 4) || expected_h > (uint32_t)INT32_MAX) {
-        return PROVEN_ERR_OVERFLOW;
-    }
-    rs_surface_spec_t spec = {
-        .width = expected_w,
-        .height = expected_h,
-        .stride = (int32_t)(expected_w * 4u),
-        .bytes_per_pixel = 4u,
-    };
     size_t needed_out = 0;
-    proven_err_t err = rs_surface_validate(&spec, out_size, &needed_out);
+    proven_err_t err = rs_lz_check_out(expected_w, expected_h, out_size, &needed_out);
     if (!proven_is_ok(err)) return err;
 
     /* SPICE LZ4 payload: top_down(1) + spice_format(1) + [blk_size(4 BE) + block]... */
@@ -1140,14 +1067,7 @@ proven_err_t rs_decode_lz4_ex(
                         dst[2] = src[2];
                         dst[3] = 0xffu;
                     } else {
-                        uint16_t v = rs_get_u16_le(srow + (size_t)x * 2u);
-                        uint32_t b = (v & 0x1fu);
-                        uint32_t g = ((v >> 5) & 0x1fu);
-                        uint32_t r = ((v >> 10) & 0x1fu);
-                        dst[0] = (uint8_t)((b << 3) | (b >> 2));
-                        dst[1] = (uint8_t)((g << 3) | (g >> 2));
-                        dst[2] = (uint8_t)((r << 3) | (r >> 2));
-                        dst[3] = 0xffu;
+                        rs_put_555(dst, rs_get_u16_le(srow + (size_t)x * 2u));
                     }
                 }
             }
@@ -1180,37 +1100,16 @@ proven_err_t rs_decode_lz_alpha(
     if (alpha_lz.ptr == nullptr || out_bgra == nullptr || expected_w == 0u || expected_h == 0u) {
         return PROVEN_ERR_INVALID_ARG;
     }
-    if (expected_w > (uint32_t)(INT32_MAX / 4) || expected_h > (uint32_t)INT32_MAX) {
-        return PROVEN_ERR_OVERFLOW;
-    }
-    rs_surface_spec_t spec = {
-        .width = expected_w,
-        .height = expected_h,
-        .stride = (int32_t)(expected_w * 4u),
-        .bytes_per_pixel = 4u,
-    };
     size_t needed_out = 0u;
-    proven_err_t err = rs_surface_validate(&spec, out_size, &needed_out);
+    proven_err_t err = rs_lz_check_out(expected_w, expected_h, out_size, &needed_out);
     if (!proven_is_ok(err)) return err;
 
     /* SPICE JPEG_ALPHA tail carries a 28-byte "  ZL" header ahead of the compressed alpha stream */
-    if (alpha_lz.size < 28u) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
-    uint32_t magic = rs_get_u32_le(alpha_lz.ptr + 0u);
-    uint32_t ver = rs_get_u32_be(alpha_lz.ptr + 4u);
-    uint32_t lz_type = rs_get_u32_be(alpha_lz.ptr + 8u);
-    uint32_t w = rs_get_u32_be(alpha_lz.ptr + 12u);
-    uint32_t h = rs_get_u32_be(alpha_lz.ptr + 16u);
-    uint32_t stride = rs_get_u32_be(alpha_lz.ptr + 20u);
-    uint32_t lz_top_down = rs_get_u32_be(alpha_lz.ptr + 24u);
-
-    if (magic != RS_LZ_MAGIC_LE || (ver >> 16) != 1u || w != expected_w || h != expected_h) {
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
-    if (lz_type != RS_LZ_TYPE_XXXA && lz_type != RS_LZ_TYPE_A8) {
-        return PROVEN_ERR_UNSUPPORTED;
-    }
+    rs_lz_hdr_t hd;
+    err = rs_lz_read_hdr(alpha_lz, expected_w, expected_h, &hd);
+    if (!proven_is_ok(err)) return err;
+    const uint32_t lz_type = hd.type, stride = hd.stride, lz_top_down = hd.top_down;
+    if (lz_type != RS_LZ_TYPE_XXXA && lz_type != RS_LZ_TYPE_A8) return PROVEN_ERR_UNSUPPORTED;
     size_t min_stride = (lz_type == RS_LZ_TYPE_XXXA)
         ? ((size_t)expected_w * 4u)
         : (size_t)expected_w;

@@ -13,6 +13,7 @@
 #include <mftransform.h>
 
 #include "win_audio.h"
+#include "win_log.h"
 #include "rs_audio.h"
 
 #include <math.h>
@@ -640,6 +641,8 @@ static void rs_aud_f32_to_s16(
     }
 }
 
+enum { RS_AUDIO_OUT_RETRY_MS = 1000 };
+
 typedef struct {
     proven_allocator_t   alloc;
     IMMDeviceEnumerator *enumerator;
@@ -655,6 +658,8 @@ typedef struct {
     uint32_t             dev_channels;
     UINT32               buf_frames;
     rs_audio_out_queue_t queue;
+    uint32_t             want_channels, want_frequency;   /* playing since START; 0: stopped */
+    ULONGLONG            retry_at;                        /* GetTickCount64 of the next try after the device was lost */
     float                cached_vol;
     bool                 cached_mute;
     rs_win_opus_mft_t    opus_dec;
@@ -676,9 +681,7 @@ void rs_win_audio_out_init(rs_win_audio_out_t *out, proven_allocator_t alloc) {
     out->impl = im;
 }
 
-void rs_win_audio_out_stop(rs_win_audio_out_t *out) {
-    if (out == nullptr || out->impl == nullptr) return;
-    rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)out->impl;
+static void rs_audio_out_close(rs_audio_out_impl_t *im) {
     if (im->client != nullptr) (void)IAudioClient_Stop(im->client);
     if (im->vol != nullptr) { ISimpleAudioVolume_Release(im->vol); im->vol = nullptr; }
     if (im->render != nullptr) { IAudioRenderClient_Release(im->render); im->render = nullptr; }
@@ -690,6 +693,14 @@ void rs_win_audio_out_stop(rs_win_audio_out_t *out) {
     im->channels = 0u;
     im->frequency = 0u;
     im->buf_frames = 0u;
+}
+
+void rs_win_audio_out_stop(rs_win_audio_out_t *out) {
+    if (out == nullptr || out->impl == nullptr) return;
+    rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)out->impl;
+    rs_audio_out_close(im);
+    im->want_channels = 0u;
+    im->want_frequency = 0u;
 }
 
 void rs_win_audio_out_destroy(rs_win_audio_out_t *out) {
@@ -716,11 +727,15 @@ bool rs_win_audio_out_start(
     }
     rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)out->impl;
     im->mode = mode;
-    if (im->active && im->channels == channels && im->frequency == frequency) {
+    UINT32 pad = 0u;
+    if (im->active && im->channels == channels && im->frequency == frequency &&
+        SUCCEEDED(IAudioClient_GetCurrentPadding(im->client, &pad))) {   /* fails when the device is gone */
         return true;
     }
-    rs_win_audio_out_stop(out);
-    im->mode = mode;
+    rs_audio_out_close(im);
+    im->want_channels = channels;
+    im->want_frequency = frequency;
+    im->retry_at = GetTickCount64() + RS_AUDIO_OUT_RETRY_MS;
 
     HRESULT hr = CoCreateInstance(
         &k_clsid_mmdev_enum, nullptr, CLSCTX_ALL, &k_iid_mmdev_enum, (void **)&im->enumerator);
@@ -787,7 +802,7 @@ bool rs_win_audio_out_start(
     return true;
 
 fail:
-    rs_win_audio_out_stop(out);
+    rs_audio_out_close(im);
     return false;
 }
 
@@ -839,8 +854,11 @@ void rs_win_audio_out_write(
         return;
     }
     rs_audio_out_impl_t *im = (rs_audio_out_impl_t *)out->impl;
-    if (!im->active || im->client == nullptr || im->render == nullptr || im->channels == 0u) {
-        return;
+    if (!im->active) {
+        /* No device at START, or it went away (unplugged, another default): try again now and then. */
+        if (im->want_channels == 0u || GetTickCount64() < im->retry_at) return;
+        if (!rs_win_audio_out_start(out, im->want_channels, im->want_frequency, mode)) return;
+        rs_win_log_append_utf8("INFO", "[Playback] Sound output opened again");
     }
 
     const uint8_t *pcm_ptr = payload.ptr;
@@ -873,7 +891,12 @@ void rs_win_audio_out_write(
     size_t total_frames = pcm_len / frame_bytes;
 
     UINT32 pad = 0u;
-    if (FAILED(IAudioClient_GetCurrentPadding(im->client, &pad))) return;
+    if (FAILED(IAudioClient_GetCurrentPadding(im->client, &pad))) {
+        rs_win_log_append_utf8("INFO", "[Playback] The sound output is gone; trying to open the default one");
+        rs_audio_out_close(im);
+        im->retry_at = 0u;
+        return;
+    }
     rs_audio_out_plan_t plan = rs_audio_plan_out(&im->queue, pad, im->buf_frames, im->frequency, total_frames);
     if (plan.silence > 0u) {
         BYTE *quiet = nullptr;

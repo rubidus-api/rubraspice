@@ -99,7 +99,9 @@ static void emit(rs_wg_link_t *l, const events_t *ev) {
 
 static proven_result_size_t link_recv(void *ctx, uint8_t *buf, size_t cap, proven_net_deadline_t until) {
     rs_wg_link_t *l = ctx;
+    uint32_t failed = 0;                            /* receives in a row that failed at once */
     for (;;) {
+        if (failed > 8u) proven_time_sleep(5u);     /* a socket that only fails must not take the CPU */
         proven_mutex_lock(&l->mu);
         flush_locked(l);
         proven_mutex_unlock(&l->mu);
@@ -109,13 +111,15 @@ static proven_result_size_t link_recv(void *ctx, uint8_t *buf, size_t cap, prove
         proven_net_addr_t from;
         proven_result_size_t r = proven_net_udp_recv_from(&l->udp, (proven_mem_mut_t){ .ptr = l->rx, .size = sizeof l->rx },
                                                           &from, dl);
-        if (r.err == PROVEN_ERR_TIMEOUT) continue;
+        if (r.err == PROVEN_ERR_TIMEOUT) { failed = 0; continue; }
         if (!proven_is_ok(r.err)) {                 /* e.g. ICMP unreachable on Windows; oversize */
             proven_mutex_lock(&l->mu);
             l->udp_errors++;
             proven_mutex_unlock(&l->mu);
+            failed++;
             continue;
         }
+        failed = 0;
         proven_mutex_lock(&l->mu);
         if (!proven_net_addr_eq(&from, &l->ep)) {
             l->foreign++;

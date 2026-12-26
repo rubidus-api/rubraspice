@@ -4,7 +4,6 @@
 #include "proven_crypto.h"
 #include "proven_net.h"
 
-#include "rs_codec.h"
 #include "rs_core.h"
 #include "rs_spice_conn.h"
 #include "rs_spice_proto.h"
@@ -45,13 +44,13 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.21")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.22")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.21")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.22")) == 1);
     proven_u8str_destroy(alloc, &s);
 
     /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */
@@ -154,19 +153,6 @@ static int test_surface_validate(void) {
     };
     ASSERT_TRUE(rs_surface_validate(&huge_total, quota, &total) == PROVEN_ERR_OVERFLOW);
 
-    return 0;
-}
-
-static int test_codec_backend_selection(void) {
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_H264) == RS_CODEC_BACKEND_WIN_MF);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_VP8) == RS_CODEC_BACKEND_WIN_MF);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_VP9) == RS_CODEC_BACKEND_WIN_MF);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_JPEG) == RS_CODEC_BACKEND_WIN_WIC);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_MJPEG) == RS_CODEC_BACKEND_WIN_WIC);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_RAW) == RS_CODEC_BACKEND_BUILTIN_SW);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_QUIC) == RS_CODEC_BACKEND_BUILTIN_SW);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_LZ) == RS_CODEC_BACKEND_BUILTIN_SW);
-    ASSERT_TRUE(rs_codec_preferred_backend(RS_CODEC_GLZ) == RS_CODEC_BACKEND_BUILTIN_SW);
     return 0;
 }
 
@@ -342,7 +328,6 @@ int main(int argc, char **argv) {
     if (test_wg_conf_run_all() != 0) return 1;
     if (test_wg_run_all() != 0) return 1;
     if (test_surface_validate() != 0) return 1;
-    if (test_codec_backend_selection() != 0) return 1;
     if (test_proven_crypto_smoke() != 0) return 1;
     if (test_p1_run_all() != 0) return 1;
     if (test_p2_run_all() != 0) return 1;

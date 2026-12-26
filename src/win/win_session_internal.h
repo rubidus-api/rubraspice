@@ -230,6 +230,16 @@ bool rs_sess_post_ui(rs_win_session_t *s, UINT msg, WPARAM wp, LPARAM lp);
 void rs_sess_set_status(rs_win_session_t *s, rs_win_session_phase_t phase, const wchar_t *msg);
 void rs_sess_set_utf8_status(rs_win_session_t *s, rs_win_session_phase_t phase, const char *utf8_msg);
 
+/* Waits up to poll_ms for one message of `ch` and gives it to `cb`. hdr->type is 0 when none came,
+ * also on a receive error; after an error of `cb` it is the message's type. */
+proven_err_t rs_sess_recv_one(
+    rs_win_session_t *s, rs_spice_channel_t *ch, uint32_t poll_ms, uint32_t body_ms, uint32_t handle_ms,
+    rs_spice_submsg_cb_t cb, void *cb_ctx, rs_spice_msg_hdr_t *hdr);
+/* Logs why a channel ended, unless the session is stopping. `stage`: "send", or null for receive/handle. */
+void rs_sess_log_channel_end(
+    rs_win_session_t *s, const char *tag, uint8_t channel_type, const char *stage, const rs_spice_msg_hdr_t *hdr,
+    proven_err_t err);
+
 /* win_vdagent.c */
 proven_err_t rs_agent_queue_msg_locked(
     rs_win_session_t *s,

@@ -310,6 +310,11 @@ void rs_win_usbdk_close(rs_win_usbdk_handle_t *h) {
     free(h);
 }
 
+/* What the driver says it moved, never more than the buffer it was given. */
+static uint32_t rs_usbdk_count(uint64_t bytes, const rs_usbdk_xfer_req_t *req) {
+    return (uint32_t)(bytes < req->BufferLength ? bytes : req->BufferLength);
+}
+
 static uint8_t rs_run_sync_pipe(
     rs_win_usbdk_handle_t *h,
     bool is_read,
@@ -333,7 +338,7 @@ static uint8_t rs_run_sync_pipe(
     if (st == RS_USBDK_XFER_SUCCESS) {
         redir_st = rs_map_usbd_status((uint32_t)req->Result.GenResult.UsbdStatus);
         if (redir_st == RS_USB_REDIR_SUCCESS && out_bytes != nullptr) {
-            *out_bytes = (uint32_t)req->Result.GenResult.BytesTransferred;
+            *out_bytes = rs_usbdk_count(req->Result.GenResult.BytesTransferred, req);
         }
     } else if (st == RS_USBDK_XFER_ASYNC) {
         DWORD wr = WaitForSingleObject(ov.hEvent, 5000u);
@@ -344,7 +349,7 @@ static uint8_t rs_run_sync_pipe(
                 if (redir_st == RS_USB_REDIR_SUCCESS && out_bytes != nullptr) {
                     uint64_t bt = req->Result.GenResult.BytesTransferred;
                     if (bt == 0u && xfer > 0u) bt = xfer;
-                    *out_bytes = (uint32_t)bt;
+                    *out_bytes = rs_usbdk_count(bt, req);
                 }
             } else if (req->Result.GenResult.UsbdStatus != 0u) {
                 uint8_t mapped = rs_map_usbd_status((uint32_t)req->Result.GenResult.UsbdStatus);

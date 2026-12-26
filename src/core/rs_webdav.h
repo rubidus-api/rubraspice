@@ -16,8 +16,12 @@ enum {
     RS_WEBDAV_MUX_MAX_PAYLOAD = 65535u,
     RS_WEBDAV_TX_CHUNK        = 32768u,
     RS_WEBDAV_MAX_CLIENTS     = 8u,
+    RS_WEBDAV_CLIENT_SLOTS    = 40u,       /* with the answered ones whose body still comes */
+    RS_WEBDAV_REFUSED_IDS     = 64u,
     RS_WEBDAV_HDR_MAX         = 16384u,
-    RS_WEBDAV_LIST_CAP        = 4096u,
+    RS_WEBDAV_IO_CHUNK        = 16384u,
+    RS_WEBDAV_LIST_CAP        = 4096u,     /* the first try; doubled up to RS_WEBDAV_LIST_MAX */
+    RS_WEBDAV_LIST_MAX        = 65536u,
     RS_WEBDAV_MAX_PUT_BYTES   = (2u * 1024u * 1024u * 1024u - 1u),
 };
 
@@ -92,8 +96,8 @@ typedef struct {
 typedef struct {
     void *ctx;
     proven_err_t (*stat)(void *ctx, const char *rel_path, rs_webdav_entry_t *out);
+    /* PROVEN_ERR_OUT_OF_BOUNDS when the folder has more than `cap` entries: never a short list. */
     proven_err_t (*list_dir)(void *ctx, const char *rel_path, rs_webdav_entry_t *out, size_t cap, size_t *out_count);
-    proven_err_t (*read_range)(void *ctx, const char *rel_path, uint64_t offset, uint8_t *buf, size_t want, size_t *out_read);
     proven_err_t (*get_open)(void *ctx, const char *rel_path, void **out_handle, rs_webdav_entry_t *out_stat);
     proven_err_t (*get_read)(void *ctx, void *handle, uint64_t offset, uint8_t *buf, size_t want, size_t *out_read);
     void         (*get_close)(void *ctx, void *handle);
@@ -113,6 +117,9 @@ typedef struct {
     int64_t  client_id;
     uint8_t *hdr_buf;
     size_t   hdr_len;
+    bool     is_head;
+    bool     answered;    /* the response went out: the rest of the body is dropped, never read as a request */
+    uint64_t body_left;   /* body bytes still to come; UINT64_MAX: unknown, until the guest closes */
     bool     in_put;
     bool     put_existed;
     bool     put_chunked;
@@ -137,7 +144,11 @@ typedef struct {
     uint64_t           req_count;
     uint8_t           *tx_buf;
     uint8_t           *io_buf;
-    rs_webdav_client_t clients[RS_WEBDAV_MAX_CLIENTS];
+    rs_webdav_client_t clients[RS_WEBDAV_CLIENT_SLOTS];
+    /* Refused while every slot was taken: the rest they send is not a request. The oldest is
+     * forgotten first. */
+    struct { bool used; int64_t id; } refused[RS_WEBDAV_REFUSED_IDS];
+    uint32_t           refused_next;
 } rs_webdav_server_t;
 
 void rs_webdav_server_init(

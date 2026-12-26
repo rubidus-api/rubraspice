@@ -282,6 +282,18 @@ proven_err_t rs_inputs_send_ctrl_alt_del(
     return PROVEN_OK;
 }
 
+int rs_wheel_steps(int *rest, int delta) {
+    enum { NOTCH = 120, MAX_STEPS = 16 };
+    if (rest == nullptr || delta == 0) return 0;
+    if ((delta > 0) != (*rest > 0)) *rest = 0;      /* turned back: the part of a notch is void */
+    int64_t sum = (int64_t)*rest + delta;
+    int64_t steps = sum / NOTCH;
+    *rest = (int)(sum % NOTCH);
+    if (steps > MAX_STEPS) steps = MAX_STEPS;
+    if (steps < -MAX_STEPS) steps = -MAX_STEPS;
+    return (int)steps;
+}
+
 void rs_input_tracker_init(rs_input_tracker_t *t) {
     if (t == nullptr) return;
     memset(t, 0, sizeof(*t));
@@ -377,6 +389,20 @@ size_t rs_input_tracker_drain(
     return count;
 }
 
+/* Releases the keys of one word of the down-bits (`ext`: the 0xe0 ones). */
+static proven_err_t rs_release_keys(
+    rs_spice_channel_t *ch, uint64_t *bits, uint32_t word, bool ext, proven_net_deadline_t until) {
+    for (uint32_t bit = 0u; *bits != 0u && bit < 64u; ++bit) {
+        uint64_t bm = (uint64_t)1u << bit;
+        if ((*bits & bm) == 0u) continue;
+        uint32_t sc = (word << 6) | bit;
+        proven_err_t err = rs_inputs_send_key_up(ch, ext ? 0xe0u | (sc << 8) : sc, until);
+        if (!proven_is_ok(err)) return err;
+        *bits &= ~bm;
+    }
+    return PROVEN_OK;
+}
+
 proven_err_t rs_input_tracker_release_all(
     rs_input_tracker_t *t,
     rs_spice_channel_t *ch,
@@ -387,7 +413,8 @@ proven_err_t rs_input_tracker_release_all(
         return PROVEN_OK;
     }
 
-    proven_err_t first_err = PROVEN_OK;
+    /* The first failed write ends it: a message cut short leaves the channel out of step, and
+     * what is still down stays marked. */
     static const struct { uint32_t mask; uint8_t btn; } k_btns[] = {
         { RS_SPICE_MOUSE_BUTTON_MASK_LEFT,   RS_SPICE_MOUSE_BUTTON_LEFT },
         { RS_SPICE_MOUSE_BUTTON_MASK_MIDDLE, RS_SPICE_MOUSE_BUTTON_MIDDLE },
@@ -398,54 +425,23 @@ proven_err_t rs_input_tracker_release_all(
         { RS_SPICE_MOUSE_BUTTON_MASK_EXTRA,  RS_SPICE_MOUSE_BUTTON_EXTRA },
     };
     for (size_t i = 0; i < sizeof(k_btns) / sizeof(k_btns[0]); ++i) {
-        if ((t->mouse_buttons_mask & k_btns[i].mask) != 0u) {
-            uint32_t next_mask = t->mouse_buttons_mask & ~k_btns[i].mask;
-            proven_err_t err = rs_inputs_send_mouse_release(ch, k_btns[i].btn, next_mask, until);
-            if (proven_is_ok(err)) {
-                t->mouse_buttons_mask = next_mask;
-            } else if (proven_is_ok(first_err)) {
-                first_err = err;
-            }
-        }
+        if ((t->mouse_buttons_mask & k_btns[i].mask) == 0u) continue;
+        uint32_t next_mask = t->mouse_buttons_mask & ~k_btns[i].mask;
+        proven_err_t err = rs_inputs_send_mouse_release(ch, k_btns[i].btn, next_mask, until);
+        if (!proven_is_ok(err)) return err;
+        t->mouse_buttons_mask = next_mask;
     }
-
     for (uint32_t word = 0u; word < 4u; ++word) {
-        uint64_t nb = t->normal_bits[word];
-        for (uint32_t bit = 0u; nb != 0u && bit < 64u; ++bit) {
-            uint64_t bm = (uint64_t)1u << bit;
-            if ((nb & bm) != 0u) {
-                uint32_t sc = (word << 6) | bit;
-                proven_err_t err = rs_inputs_send_key_up(ch, sc, until);
-                if (proven_is_ok(err)) {
-                    t->normal_bits[word] &= ~bm;
-                } else if (proven_is_ok(first_err)) {
-                    first_err = err;
-                }
-            }
-        }
-        uint64_t eb = t->ext_bits[word];
-        for (uint32_t bit = 0u; eb != 0u && bit < 64u; ++bit) {
-            uint64_t bm = (uint64_t)1u << bit;
-            if ((eb & bm) != 0u) {
-                uint32_t sc = 0xe0u | (((word << 6) | bit) << 8);
-                proven_err_t err = rs_inputs_send_key_up(ch, sc, until);
-                if (proven_is_ok(err)) {
-                    t->ext_bits[word] &= ~bm;
-                } else if (proven_is_ok(first_err)) {
-                    first_err = err;
-                }
-            }
-        }
+        proven_err_t err = rs_release_keys(ch, &t->normal_bits[word], word, false, until);
+        if (proven_is_ok(err)) err = rs_release_keys(ch, &t->ext_bits[word], word, true, until);
+        if (!proven_is_ok(err)) return err;
     }
     if (t->pause_down) {
         proven_err_t err = rs_inputs_send_key_up(ch, 0x451de1u, until);
-        if (proven_is_ok(err)) {
-            t->pause_down = false;
-        } else if (proven_is_ok(first_err)) {
-            first_err = err;
-        }
+        if (!proven_is_ok(err)) return err;
+        t->pause_down = false;
     }
-    return first_err;
+    return PROVEN_OK;
 }
 
 static int32_t rs_clamp_i64_i32(int64_t v) {

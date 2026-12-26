@@ -562,7 +562,7 @@ static int run_tls_session(void) {
     snprintf(path, sizeof path, "%s/srv.pem", dir); ok = ok && slurp(path, &cert);
     snprintf(path, sizeof path, "%s/srv.key", dir); ok = ok && slurp(path, &key);
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    (void)system(cmd);
+    if (system(cmd) != 0) fprintf(stderr, "cleanup failed\n");
     TT_ASSERT(ok);
     proven_tls_options_t so = {
         .alloc = proven_heap_allocator(),
@@ -717,7 +717,44 @@ static int test_dns_in_tunnel(void) {
     return 0;
 }
 
+typedef struct { rs_tunnel_t *tun; bool resolve; atomic_bool started; proven_err_t err; } dial_t;
+static void dial_thread(void *ctx) {
+    dial_t *d = ctx;
+    atomic_store(&d->started, true);
+    if (d->resolve) {
+        uint32_t server[2] = { SERVER_IP, SERVER_IP + 1u }, ips[2];
+        size_t n = 0;
+        d->err = rs_tunnel_resolve(d->tun, server, 2, SPORT, PROVEN_LIT("vm1.lan"), nullptr, nullptr, ips, 2, &n);
+    } else {
+        proven_transport_t t;
+        d->err = rs_tunnel_dial(d->tun, SERVER_IP, SPORT, proven_net_deadline_in(20000), &t);
+        if (proven_is_ok(d->err)) (void)proven_transport_close(t);
+    }
+}
+
+/* RFC-0006 M-05: rs_tunnel_stop while another thread waits in a dial that nobody answers. The
+ * tunnel's memory must last until that call is back (AddressSanitizer tells). */
+static int test_stop_while_dialing(void) {
+    for (int k = 0; k < 2; ++k) {
+        rig_t *r = rig_up(100);                                  /* every packet is lost */
+        TT_ASSERT(r != nullptr);
+        dial_t d = { .tun = r->tun, .resolve = k == 1 };
+        proven_thread_t th = { 0 };
+        TT_ASSERT(proven_is_ok(proven_thread_create(&th, nullptr, dial_thread, &d)));
+        while (!atomic_load(&d.started)) proven_thread_yield();
+        proven_time_sleep(50u);
+        uint64_t t0 = ms_now();
+        rs_tunnel_stop(r->tun);
+        r->tun = nullptr;
+        TT_ASSERT(proven_is_ok(proven_thread_join(&th)));
+        TT_ASSERT(d.err == PROVEN_ERR_INVALID_STATE && ms_now() - t0 < 3000);
+        rig_down(r);
+    }
+    return 0;
+}
+
 int test_tunnel_run_all(void) {
+    if (test_stop_while_dialing()) return 1;
     if (test_dns_messages()) return 1;
     if (test_dns_in_tunnel()) return 1;
     if (run_session(0, nullptr)) return 1;

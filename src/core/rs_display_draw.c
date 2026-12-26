@@ -422,7 +422,7 @@ void rs_blit_put(
     }
 }
 
-void rs_blit_clipped(
+proven_err_t rs_blit_clipped(
     rs_display_state_t *st,
     rs_surface_t *dst,
     rs_spice_rect_t box,
@@ -441,29 +441,28 @@ void rs_blit_clipped(
     uint32_t transparent_rgb) {
     rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
     rs_spice_rect_t base_r = rs_intersect_rect(box, surf_r);
-    if (base_r.left >= base_r.right || base_r.top >= base_r.bottom) return;
+    if (base_r.left >= base_r.right || base_r.top >= base_r.bottom) return PROVEN_OK;
 
     int64_t box_w = (int64_t)box.right - (int64_t)box.left;
     int64_t box_h = (int64_t)box.bottom - (int64_t)box.top;
     int64_t sa_w = (int64_t)src_area.right - (int64_t)src_area.left;
     int64_t sa_h = (int64_t)src_area.bottom - (int64_t)src_area.top;
-    if (box_w <= 0 || box_h <= 0 || sa_w <= 0 || sa_h <= 0) return;
+    if (box_w <= 0 || box_h <= 0 || sa_w <= 0 || sa_h <= 0) return PROVEN_OK;
 
     size_t src_total_bytes = 0u;
     if (PROVEN_CKD_MUL(&src_total_bytes, (size_t)src_w, (size_t)src_h) ||
         PROVEN_CKD_MUL(&src_total_bytes, src_total_bytes, 4u)) {
-        return;
+        return PROVEN_ERR_OVERFLOW;
     }
     const uint8_t *src_view = src_bgra;
     uint8_t *snap = nullptr;
-    if (!proven_is_ok(rs_snapshot_if_aliased(st, &src_view, src_total_bytes, dst->pixels, &snap))) {
-        return;
-    }
+    proven_err_t err = rs_snapshot_if_aliased(st, &src_view, src_total_bytes, dst->pixels, &snap);
+    if (!proven_is_ok(err)) return err;
 
     if (rop == RS_SPICE_ROPD_OP_PUT && !alpha_blend && !has_colorkey && (mask == nullptr || !mask->active)) {
         rs_blit_put(st, dst, box, clip, src_view, src_w, src_h, src_area, false);
         if (snap != nullptr) st->alloc.free_fn(st->alloc.ctx, snap);
-        return;
+        return PROVEN_OK;
     }
 
     uint32_t key_rgb = transparent_rgb & 0x00ffffffu;
@@ -546,6 +545,7 @@ void rs_blit_clipped(
     if (snap != nullptr) {
         st->alloc.free_fn(st->alloc.ctx, snap);
     }
+    return PROVEN_OK;
 }
 
 proven_err_t rs_decode_spice_image(
@@ -753,104 +753,80 @@ proven_err_t rs_decode_spice_image(
     return PROVEN_OK;
 }
 
-proven_err_t rs_handle_draw_copy_like(
-    rs_display_state_t *st,
-    proven_mem_view_t msg,
-    bool has_brush) {
-    (void)has_brush;
-    size_t pos = 0;
+/* What every draw message starts with. */
+typedef struct {
     rs_display_base_t base;
-    proven_err_t err = rs_parse_display_base(st->alloc, msg, &pos, &base);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
+    rs_surface_t     *dst;
+    size_t            pos;       /* the message's own fields */
+    rs_decoded_mask_t mask;
+} rs_draw_t;
 
-    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-    if (dst == nullptr) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_NOT_FOUND;
-    }
+typedef proven_err_t (*rs_draw_fn_t)(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_t *d);
 
-    if (msg.size - pos < 20u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
+/* Reads the common part, runs `fn` and frees the clip list and the mask however it ends. An image
+ * this client cannot decode is counted and passed over. */
+static proven_err_t rs_draw_with(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_fn_t fn) {
+    rs_draw_t d = { 0 };
+    proven_err_t err = rs_parse_display_base(st->alloc, msg, &d.pos, &d.base);
+    if (proven_is_ok(err)) {
+        d.dst = rs_find_surface_mut(st, d.base.surface_id);
+        err = (d.dst != nullptr) ? fn(st, msg, type, &d) : PROVEN_ERR_NOT_FOUND;
+        rs_decoded_mask_destroy(st, &d.mask);
+        if (err == PROVEN_ERR_UNSUPPORTED) {
+            ++st->stats.unhandled_msgs;
+            err = PROVEN_OK;
+        }
     }
+    rs_clip_list_destroy(st->alloc, &d.base.clip);
+    return err;
+}
+
+static proven_err_t rs_draw_copy(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_t *d) {
+    (void)type;
+    rs_surface_t *const dst = d->dst;
+    size_t pos = d->pos;
+    proven_err_t err = PROVEN_OK;
+
+    if (msg.size - pos < 20u) return PROVEN_ERR_INVALID_FORMAT;
     uint32_t src_bitmap_off = rs_get_u32_le(msg.ptr + pos);
     pos += 4u;
     rs_spice_rect_t src_area = rs_read_rect(msg.ptr + pos);
     pos += 16u;
 
-    if (msg.size - pos < 3u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (msg.size - pos < 3u) return PROVEN_ERR_INVALID_FORMAT;
     uint16_t rop = rs_get_u16_le(msg.ptr + pos);
     pos += 3u; /* rop_descriptor(2) + scale_mode(1) */
 
     rs_qmask_t qmask;
     err = rs_parse_qmask(msg, &pos, &qmask);
-    if (!proven_is_ok(err) || src_bitmap_off == 0u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (!proven_is_ok(err) || src_bitmap_off == 0u) return PROVEN_ERR_INVALID_FORMAT;
 
-    rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, &mask);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    err = rs_decode_qmask(st, msg, &qmask, &d->mask);
+    if (!proven_is_ok(err)) return err;
 
     uint8_t *src_px = nullptr;
     size_t src_sz = 0;
     uint32_t sw = 0, sh = 0;
     bool owned = false;
     err = rs_decode_spice_image(st, msg, src_bitmap_off, &src_px, &src_sz, &sw, &sh, &owned, nullptr);
-    if (!proven_is_ok(err)) {
-        rs_decoded_mask_destroy(st, &mask);
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    if (!proven_is_ok(err)) return err;
 
-    rs_blit_clipped(
-        st, dst, base.box, &base.clip, &mask, src_px, sw, sh, src_area, rop,
+    err = rs_blit_clipped(
+        st, dst, d->base.box, &d->base.clip, &d->mask, src_px, sw, sh, src_area, rop,
         false, false, false, 255u, false, 0u);
     if (owned && src_px != nullptr) {
         st->alloc.free_fn(st->alloc.ctx, src_px);
     }
-    rs_decoded_mask_destroy(st, &mask);
-    rs_clip_list_destroy(st->alloc, &base.clip);
-    return PROVEN_OK;
+    return err;
 }
 
-proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg) {
-    size_t pos = 0u;
-    rs_display_base_t base;
-    proven_err_t err = rs_parse_display_base(st->alloc, msg, &pos, &base);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
+static proven_err_t rs_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_t *d) {
+    (void)type;
+    rs_surface_t *const dst = d->dst;
+    size_t pos = d->pos;
+    proven_err_t err = PROVEN_OK;
 
-    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-    if (dst == nullptr) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_NOT_FOUND;
-    }
-
-    if (msg.size - pos < 20u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (msg.size - pos < 20u) return PROVEN_ERR_INVALID_FORMAT;
     uint32_t src_bitmap_off = rs_get_u32_le(msg.ptr + pos);
     pos += 4u;
     rs_spice_rect_t src_area = rs_read_rect(msg.ptr + pos);
@@ -858,55 +834,29 @@ proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg
 
     rs_brush_t brush;
     err = rs_parse_brush(msg, &pos, &brush);
-    if (!proven_is_ok(err) || msg.size - pos < 3u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (!proven_is_ok(err) || msg.size - pos < 3u) return PROVEN_ERR_INVALID_FORMAT;
     uint16_t rop = rs_get_u16_le(msg.ptr + pos);
     pos += 3u; /* rop_descriptor(2) + scale_mode(1) */
 
     rs_qmask_t qmask;
     err = rs_parse_qmask(msg, &pos, &qmask);
-    if (!proven_is_ok(err) || src_bitmap_off == 0u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (!proven_is_ok(err) || src_bitmap_off == 0u) return PROVEN_ERR_INVALID_FORMAT;
 
-    rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, &mask);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    err = rs_decode_qmask(st, msg, &qmask, &d->mask);
+    if (!proven_is_ok(err)) return err;
 
     uint8_t *src_px = nullptr;
     size_t src_sz = 0u;
     uint32_t sw = 0u, sh = 0u;
     bool src_owned = false;
     err = rs_decode_spice_image(st, msg, src_bitmap_off, &src_px, &src_sz, &sw, &sh, &src_owned, nullptr);
-    if (!proven_is_ok(err)) {
-        rs_decoded_mask_destroy(st, &mask);
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    if (!proven_is_ok(err)) return err;
 
     if (!src_owned && brush.type == RS_SPICE_BRUSH_PATTERN && brush.pat_off != 0u) {
         const uint8_t *src_borrowed = src_px;
         uint8_t *src_copy = nullptr;
         err = rs_snapshot(st, &src_borrowed, src_sz, &src_copy);
-        if (!proven_is_ok(err)) {
-            rs_decoded_mask_destroy(st, &mask);
-            rs_clip_list_destroy(st->alloc, &base.clip);
-            return err;
-        }
+        if (!proven_is_ok(err)) return err;
         if (src_copy != nullptr) {
             src_px = src_copy;
             src_owned = true;
@@ -921,12 +871,6 @@ proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg
         err = rs_decode_spice_image(st, msg, brush.pat_off, &pat_px, &pat_sz, &pw, &ph, &pat_owned, nullptr);
         if (!proven_is_ok(err)) {
             if (src_owned && src_px != nullptr) st->alloc.free_fn(st->alloc.ctx, src_px);
-            rs_decoded_mask_destroy(st, &mask);
-            rs_clip_list_destroy(st->alloc, &base.clip);
-            if (err == PROVEN_ERR_UNSUPPORTED) {
-                ++st->stats.unhandled_msgs;
-                return PROVEN_OK;
-            }
             return err;
         }
     }
@@ -940,20 +884,20 @@ proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg
         err = rs_snapshot_if_aliased(st, &pat_view, pat_sz, dst->pixels, &pat_snap);
     }
 
-    int64_t box_w = (int64_t)base.box.right - (int64_t)base.box.left;
-    int64_t box_h = (int64_t)base.box.bottom - (int64_t)base.box.top;
+    int64_t box_w = (int64_t)d->base.box.right - (int64_t)d->base.box.left;
+    int64_t box_h = (int64_t)d->base.box.bottom - (int64_t)d->base.box.top;
     int64_t sa_w = (int64_t)src_area.right - (int64_t)src_area.left;
     int64_t sa_h = (int64_t)src_area.bottom - (int64_t)src_area.top;
     if (proven_is_ok(err) && box_w > 0 && box_h > 0 && sa_w > 0 && sa_h > 0 && sw > 0u && sh > 0u) {
         rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
-        rs_spice_rect_t base_r = rs_intersect_rect(base.box, surf_r);
-        const rs_spice_rect_t *crects = rs_clip_rects(&base.clip);
-        size_t n_clips = base.clip.has_clip ? base.clip.count : 1u;
+        rs_spice_rect_t base_r = rs_intersect_rect(d->base.box, surf_r);
+        const rs_spice_rect_t *crects = rs_clip_rects(&d->base.clip);
+        size_t n_clips = d->base.clip.has_clip ? d->base.clip.count : 1u;
         for (size_t ci = 0u; ci < n_clips; ++ci) {
-            rs_spice_rect_t cr = base.clip.has_clip ? rs_intersect_rect(base_r, crects[ci]) : base_r;
+            rs_spice_rect_t cr = d->base.clip.has_clip ? rs_intersect_rect(base_r, crects[ci]) : base_r;
             if (cr.left >= cr.right || cr.top >= cr.bottom) continue;
             for (int32_t y = cr.top; y < cr.bottom; ++y) {
-                int64_t dy = (int64_t)y - (int64_t)base.box.top;
+                int64_t dy = (int64_t)y - (int64_t)d->base.box.top;
                 if (dy < 0) continue;
                 int64_t sy = (int64_t)src_area.top + (int64_t)(((uint64_t)dy * (uint64_t)sa_h) / (uint64_t)box_h);
                 if (sy < 0 || sy >= (int64_t)sh) continue;
@@ -968,8 +912,8 @@ proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg
                 }
 
                 for (int32_t x = cr.left; x < cr.right; ++x) {
-                    if (!rs_mask_allows(&mask, base.box, x, y)) continue;
-                    int64_t dx = (int64_t)x - (int64_t)base.box.left;
+                    if (!rs_mask_allows(&d->mask, d->base.box, x, y)) continue;
+                    int64_t dx = (int64_t)x - (int64_t)d->base.box.left;
                     if (dx < 0) continue;
                     int64_t sx = (int64_t)src_area.left + (int64_t)(((uint64_t)dx * (uint64_t)sa_w) / (uint64_t)box_w);
                     if (sx < 0 || sx >= (int64_t)sw) continue;
@@ -993,38 +937,21 @@ proven_err_t rs_handle_draw_opaque(rs_display_state_t *st, proven_mem_view_t msg
     if (src_snap != nullptr) st->alloc.free_fn(st->alloc.ctx, src_snap);
     if (pat_owned && pat_px != nullptr) st->alloc.free_fn(st->alloc.ctx, pat_px);
     if (src_owned && src_px != nullptr) st->alloc.free_fn(st->alloc.ctx, src_px);
-    rs_decoded_mask_destroy(st, &mask);
-    rs_clip_list_destroy(st->alloc, &base.clip);
     return err;
 }
 
-proven_err_t rs_handle_draw_alpha_blend(rs_display_state_t *st, proven_mem_view_t msg) {
-    size_t pos = 0;
-    rs_display_base_t base;
-    proven_err_t err = rs_parse_display_base(st->alloc, msg, &pos, &base);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
+static proven_err_t rs_draw_alpha_blend(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_t *d) {
+    (void)type;
+    rs_surface_t *const dst = d->dst;
+    size_t pos = d->pos;
+    proven_err_t err = PROVEN_OK;
 
-    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-    if (dst == nullptr) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_NOT_FOUND;
-    }
-
-    if (msg.size - pos < 22u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (msg.size - pos < 22u) return PROVEN_ERR_INVALID_FORMAT;
     uint8_t alpha_flags = msg.ptr[pos];
     uint8_t alpha = msg.ptr[pos + 1u];
     uint32_t src_bitmap_off = rs_get_u32_le(msg.ptr + pos + 2u);
     rs_spice_rect_t src_area = rs_read_rect(msg.ptr + pos + 6u);
-    if (src_bitmap_off == 0u || (size_t)src_bitmap_off + 18u > msg.size) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (src_bitmap_off == 0u || (size_t)src_bitmap_off + 18u > msg.size) return PROVEN_ERR_INVALID_FORMAT;
 
     uint8_t img_type = msg.ptr[(size_t)src_bitmap_off + 8u];
     uint8_t *src_px = nullptr;
@@ -1034,14 +961,7 @@ proven_err_t rs_handle_draw_alpha_blend(rs_display_state_t *st, proven_mem_view_
     bool img_has_alpha = false;
     err = rs_decode_spice_image(
         st, msg, src_bitmap_off, &src_px, &src_sz, &sw, &sh, &owned, &img_has_alpha);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    if (!proven_is_ok(err)) return err;
 
     if (alpha > 0u) {
         bool src_has_alpha = (img_type == RS_SPICE_IMAGE_TYPE_SURFACE)
@@ -1049,138 +969,84 @@ proven_err_t rs_handle_draw_alpha_blend(rs_display_state_t *st, proven_mem_view_
             : img_has_alpha;
         bool dest_has_alpha = (alpha_flags & RS_SPICE_ALPHA_FLAG_DEST_HAS_ALPHA) != 0u &&
                               (dst->format == RS_SPICE_SURFACE_FMT_32_ARGB);
-        rs_blit_clipped(
-            st, dst, base.box, &base.clip, nullptr, src_px, sw, sh, src_area, 0u,
+        err = rs_blit_clipped(
+            st, dst, d->base.box, &d->base.clip, nullptr, src_px, sw, sh, src_area, 0u,
             true, src_has_alpha, dest_has_alpha, alpha, false, 0u);
     }
     if (owned && src_px != nullptr) {
         st->alloc.free_fn(st->alloc.ctx, src_px);
     }
-    rs_clip_list_destroy(st->alloc, &base.clip);
-    return PROVEN_OK;
+    return err;
 }
 
-proven_err_t rs_handle_draw_transparent(rs_display_state_t *st, proven_mem_view_t msg) {
-    size_t pos = 0;
-    rs_display_base_t base;
-    proven_err_t err = rs_parse_display_base(st->alloc, msg, &pos, &base);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
-
-    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-    if (dst == nullptr) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_NOT_FOUND;
-    }
+static proven_err_t rs_draw_transparent(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_t *d) {
+    (void)type;
+    rs_surface_t *const dst = d->dst;
+    size_t pos = d->pos;
+    proven_err_t err = PROVEN_OK;
 
     /* src_bitmap(4) + src_area(16) + src_color(4) + true_color(4) = 28 bytes */
-    if (msg.size - pos < 28u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (msg.size - pos < 28u) return PROVEN_ERR_INVALID_FORMAT;
     uint32_t src_bitmap_off = rs_get_u32_le(msg.ptr + pos);
     rs_spice_rect_t src_area = rs_read_rect(msg.ptr + pos + 4u);
     uint32_t true_color = rs_get_u32_le(msg.ptr + pos + 24u);
-    if (src_bitmap_off == 0u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (src_bitmap_off == 0u) return PROVEN_ERR_INVALID_FORMAT;
 
     uint8_t *src_px = nullptr;
     size_t src_sz = 0;
     uint32_t sw = 0, sh = 0;
     bool owned = false;
     err = rs_decode_spice_image(st, msg, src_bitmap_off, &src_px, &src_sz, &sw, &sh, &owned, nullptr);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    if (!proven_is_ok(err)) return err;
 
-    rs_blit_clipped(
-        st, dst, base.box, &base.clip, nullptr, src_px, sw, sh, src_area,
+    err = rs_blit_clipped(
+        st, dst, d->base.box, &d->base.clip, nullptr, src_px, sw, sh, src_area,
         RS_SPICE_ROPD_OP_PUT, false, false, false, 255u, true, true_color);
     if (owned && src_px != nullptr) {
         st->alloc.free_fn(st->alloc.ctx, src_px);
     }
-    rs_clip_list_destroy(st->alloc, &base.clip);
-    return PROVEN_OK;
+    return err;
 }
 
-proven_err_t rs_handle_draw_fill(rs_display_state_t *st, proven_mem_view_t msg) {
-    size_t pos = 0;
-    rs_display_base_t base;
-    proven_err_t err = rs_parse_display_base(st->alloc, msg, &pos, &base);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
-    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-    if (dst == nullptr) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_NOT_FOUND;
-    }
+static proven_err_t rs_draw_fill(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_t *d) {
+    (void)type;
+    rs_surface_t *const dst = d->dst;
+    size_t pos = d->pos;
+    proven_err_t err = PROVEN_OK;
 
     rs_brush_t brush;
     err = rs_parse_brush(msg, &pos, &brush);
-    if (!proven_is_ok(err) || msg.size - pos < 2u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+    if (!proven_is_ok(err) || msg.size - pos < 2u) return PROVEN_ERR_INVALID_FORMAT;
     uint16_t rop = rs_get_u16_le(msg.ptr + pos);
     pos += 2u;
 
     rs_qmask_t qmask;
     err = rs_parse_qmask(msg, &pos, &qmask);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
+    if (!proven_is_ok(err)) return err;
 
-    rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, &mask);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    err = rs_decode_qmask(st, msg, &qmask, &d->mask);
+    if (!proven_is_ok(err)) return err;
 
     if (brush.type == RS_SPICE_BRUSH_SOLID || brush.type == RS_SPICE_BRUSH_NONE) {
         uint32_t col = (brush.type == RS_SPICE_BRUSH_SOLID) ? brush.color : 0u;
-        rs_fill_rect_clipped(st, dst, base.box, &base.clip, &mask, col, rop, true);
+        rs_fill_rect_clipped(st, dst, d->base.box, &d->base.clip, &d->mask, col, rop, true);
     } else if (brush.type == RS_SPICE_BRUSH_PATTERN && brush.pat_off != 0u) {
         uint8_t *pat_px = nullptr;
         size_t pat_sz = 0;
         uint32_t pw = 0, ph = 0;
         bool owned = false;
         err = rs_decode_spice_image(st, msg, brush.pat_off, &pat_px, &pat_sz, &pw, &ph, &owned, nullptr);
-        if (!proven_is_ok(err)) {
-            rs_decoded_mask_destroy(st, &mask);
-            rs_clip_list_destroy(st->alloc, &base.clip);
-            if (err == PROVEN_ERR_UNSUPPORTED) {
-                ++st->stats.unhandled_msgs;
-                return PROVEN_OK;
-            }
-            return err;
-        }
+        if (!proven_is_ok(err)) return err;
         const uint8_t *pat_view = pat_px;
         uint8_t *pat_snap = nullptr;
         err = rs_snapshot_if_aliased(st, &pat_view, pat_sz, dst->pixels, &pat_snap);
         if (proven_is_ok(err) && pw > 0 && ph > 0) {
             rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
-            rs_spice_rect_t base_r = rs_intersect_rect(base.box, surf_r);
-            const rs_spice_rect_t *crects = rs_clip_rects(&base.clip);
-            size_t n_clips = base.clip.has_clip ? base.clip.count : 1u;
+            rs_spice_rect_t base_r = rs_intersect_rect(d->base.box, surf_r);
+            const rs_spice_rect_t *crects = rs_clip_rects(&d->base.clip);
+            size_t n_clips = d->base.clip.has_clip ? d->base.clip.count : 1u;
             for (size_t ci = 0; ci < n_clips; ++ci) {
-                rs_spice_rect_t cr = base.clip.has_clip
+                rs_spice_rect_t cr = d->base.clip.has_clip
                     ? rs_intersect_rect(base_r, crects[ci])
                     : base_r;
                 if (cr.left >= cr.right || cr.top >= cr.bottom) continue;
@@ -1191,13 +1057,13 @@ proven_err_t rs_handle_draw_fill(rs_display_state_t *st, proven_mem_view_t msg) 
                     uint8_t *drow = dst->pixels + (size_t)y * (size_t)dst->width * 4u;
                     const uint8_t *prow = pat_view + (size_t)py * (size_t)pw * 4u;
                     for (int32_t x = cr.left; x < cr.right; ++x) {
-                        if (!rs_mask_allows(&mask, base.box, x, y)) continue;
+                        if (!rs_mask_allows(&d->mask, d->base.box, x, y)) continue;
                         int64_t px_s = ((int64_t)x - (int64_t)brush.pat_x) % (int64_t)pw;
                         if (px_s < 0) px_s += (int64_t)pw;
                         uint32_t px = (uint32_t)px_s;
                         uint32_t c = rs_get_u32_le(prow + (size_t)px * 4u);
-                        uint32_t d = rs_get_u32_le(drow + (size_t)x * 4u);
-                        rs_put_u32_le(drow + (size_t)x * 4u, rs_apply_rop_px(d, c, rop, true));
+                        uint32_t under = rs_get_u32_le(drow + (size_t)x * 4u);
+                        rs_put_u32_le(drow + (size_t)x * 4u, rs_apply_rop_px(under, c, rop, true));
                     }
                 }
                 rs_mark_dirty(st, dst, cr);
@@ -1205,89 +1071,44 @@ proven_err_t rs_handle_draw_fill(rs_display_state_t *st, proven_mem_view_t msg) 
         }
         if (pat_snap != nullptr) st->alloc.free_fn(st->alloc.ctx, pat_snap);
         if (owned && pat_px != nullptr) st->alloc.free_fn(st->alloc.ctx, pat_px);
-        if (!proven_is_ok(err)) {
-            rs_decoded_mask_destroy(st, &mask);
-            rs_clip_list_destroy(st->alloc, &base.clip);
-            return err;
-        }
+        if (!proven_is_ok(err)) return err;
     }
-    rs_decoded_mask_destroy(st, &mask);
-    rs_clip_list_destroy(st->alloc, &base.clip);
     ++st->stats.draw_fill;
     return PROVEN_OK;
 }
 
-proven_err_t rs_handle_draw_rop_only(
-    rs_display_state_t *st,
-    proven_mem_view_t msg,
-    uint16_t msg_type) {
-    size_t pos = 0u;
-    rs_display_base_t base;
-    proven_err_t err = rs_parse_display_base(st->alloc, msg, &pos, &base);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
-    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-    if (dst == nullptr) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_NOT_FOUND;
-    }
+static proven_err_t rs_draw_rop_only(rs_display_state_t *st, proven_mem_view_t msg, uint16_t msg_type, rs_draw_t *d) {
+    rs_surface_t *const dst = d->dst;
+    size_t pos = d->pos;
+    proven_err_t err = PROVEN_OK;
     rs_qmask_t qmask;
     err = rs_parse_qmask(msg, &pos, &qmask);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
-    rs_decoded_mask_t mask = { 0 };
-    err = rs_decode_qmask(st, msg, &qmask, &mask);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        if (err == PROVEN_ERR_UNSUPPORTED) {
-            ++st->stats.unhandled_msgs;
-            return PROVEN_OK;
-        }
-        return err;
-    }
+    if (!proven_is_ok(err)) return err;
+    err = rs_decode_qmask(st, msg, &qmask, &d->mask);
+    if (!proven_is_ok(err)) return err;
     uint16_t rop = RS_SPICE_ROPD_OP_BLACKNESS;
     if (msg_type == RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS) rop = RS_SPICE_ROPD_OP_WHITENESS;
     if (msg_type == RS_SPICE_MSG_DISPLAY_DRAW_INVERS) rop = RS_SPICE_ROPD_OP_INVERS;
-    rs_fill_rect_clipped(st, dst, base.box, &base.clip, &mask, 0u, rop, false);
-    rs_decoded_mask_destroy(st, &mask);
-    rs_clip_list_destroy(st->alloc, &base.clip);
+    rs_fill_rect_clipped(st, dst, d->base.box, &d->base.clip, &d->mask, 0u, rop, false);
     return PROVEN_OK;
 }
 
-proven_err_t rs_handle_copy_bits(rs_display_state_t *st, proven_mem_view_t msg) {
-    size_t pos = 0;
-    rs_display_base_t base;
-    proven_err_t err = rs_parse_display_base(st->alloc, msg, &pos, &base);
-    if (!proven_is_ok(err)) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return err;
-    }
-    rs_surface_t *dst = rs_find_surface_mut(st, base.surface_id);
-    if (dst == nullptr) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_NOT_FOUND;
-    }
-    if (msg.size - pos < 8u) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_ERR_INVALID_FORMAT;
-    }
+static proven_err_t rs_copy_bits(rs_display_state_t *st, proven_mem_view_t msg, uint16_t type, rs_draw_t *d) {
+    (void)type;
+    rs_surface_t *const dst = d->dst;
+    size_t pos = d->pos;
+    proven_err_t err = PROVEN_OK;
+    if (msg.size - pos < 8u) return PROVEN_ERR_INVALID_FORMAT;
 
     int32_t src_x = rs_get_i32_le(msg.ptr + pos);
     int32_t src_y = rs_get_i32_le(msg.ptr + pos + 4u);
 
     rs_spice_rect_t surf_r = { 0, 0, (int32_t)dst->height, (int32_t)dst->width };
-    rs_spice_rect_t r = rs_intersect_rect(base.box, surf_r);
-    if (r.left >= r.right || r.top >= r.bottom) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_OK;
-    }
+    rs_spice_rect_t r = rs_intersect_rect(d->base.box, surf_r);
+    if (r.left >= r.right || r.top >= r.bottom) return PROVEN_OK;
 
-    int64_t dx = (int64_t)base.box.left - (int64_t)src_x;
-    int64_t dy = (int64_t)base.box.top - (int64_t)src_y;
+    int64_t dx = (int64_t)d->base.box.left - (int64_t)src_x;
+    int64_t dy = (int64_t)d->base.box.top - (int64_t)src_y;
 
     int64_t dl = (int64_t)r.left;
     int64_t dt = (int64_t)r.top;
@@ -1306,30 +1127,24 @@ proven_err_t rs_handle_copy_bits(rs_display_state_t *st, proven_mem_view_t msg) 
     if (dt < 0) dt = 0;
     if (dr > (int64_t)dst->width) dr = (int64_t)dst->width;
     if (db > (int64_t)dst->height) db = (int64_t)dst->height;
-    if (dl >= dr || dt >= db) {
-        rs_clip_list_destroy(st->alloc, &base.clip);
-        return PROVEN_OK;
-    }
+    if (dl >= dr || dt >= db) return PROVEN_OK;
 
     rs_spice_rect_t clamped = { (int32_t)dt, (int32_t)dl, (int32_t)db, (int32_t)dr };
     size_t stride = (size_t)dst->width * 4u;
     bool top_to_bottom = (dy <= 0);
-    const rs_spice_rect_t *crects = rs_clip_rects(&base.clip);
-    size_t n_clips = base.clip.has_clip ? base.clip.count : 1u;
+    const rs_spice_rect_t *crects = rs_clip_rects(&d->base.clip);
+    size_t n_clips = d->base.clip.has_clip ? d->base.clip.count : 1u;
 
     /* Snapshot source surface when multiple clip rects could overwrite shifted source pixels */
     const uint8_t *src_base = dst->pixels;
     uint8_t *snap = nullptr;
-    if (base.clip.has_clip && n_clips > 1u && (dx != 0 || dy != 0) && dst->pixels_size > 0u) {
+    if (d->base.clip.has_clip && n_clips > 1u && (dx != 0 || dy != 0) && dst->pixels_size > 0u) {
         err = rs_snapshot_if_aliased(st, &src_base, dst->pixels_size, dst->pixels, &snap);
-        if (!proven_is_ok(err)) {
-            rs_clip_list_destroy(st->alloc, &base.clip);
-            return err;
-        }
+        if (!proven_is_ok(err)) return err;
     }
 
     for (size_t ci = 0; ci < n_clips; ++ci) {
-        rs_spice_rect_t cr = base.clip.has_clip
+        rs_spice_rect_t cr = d->base.clip.has_clip
             ? rs_intersect_rect(clamped, crects[ci])
             : clamped;
         if (cr.left >= cr.right || cr.top >= cr.bottom) continue;
@@ -1347,7 +1162,21 @@ proven_err_t rs_handle_copy_bits(rs_display_state_t *st, proven_mem_view_t msg) 
     }
 
     if (snap != nullptr) st->alloc.free_fn(st->alloc.ctx, snap);
-    rs_clip_list_destroy(st->alloc, &base.clip);
     ++st->stats.copy_bits;
     return PROVEN_OK;
+}
+
+/* `msg_type` is one of the draw messages (rs_display.c dispatches). */
+proven_err_t rs_handle_draw(rs_display_state_t *st, uint16_t msg_type, proven_mem_view_t msg) {
+    switch (msg_type) {
+    case RS_SPICE_MSG_DISPLAY_COPY_BITS:        return rs_draw_with(st, msg, msg_type, rs_copy_bits);
+    case RS_SPICE_MSG_DISPLAY_DRAW_FILL:        return rs_draw_with(st, msg, msg_type, rs_draw_fill);
+    case RS_SPICE_MSG_DISPLAY_DRAW_OPAQUE:      return rs_draw_with(st, msg, msg_type, rs_draw_opaque);
+    case RS_SPICE_MSG_DISPLAY_DRAW_ALPHA_BLEND: return rs_draw_with(st, msg, msg_type, rs_draw_alpha_blend);
+    case RS_SPICE_MSG_DISPLAY_DRAW_TRANSPARENT: return rs_draw_with(st, msg, msg_type, rs_draw_transparent);
+    case RS_SPICE_MSG_DISPLAY_DRAW_WHITENESS:
+    case RS_SPICE_MSG_DISPLAY_DRAW_BLACKNESS:
+    case RS_SPICE_MSG_DISPLAY_DRAW_INVERS:      return rs_draw_with(st, msg, msg_type, rs_draw_rop_only);
+    default:                                    return rs_draw_with(st, msg, msg_type, rs_draw_copy);
+    }
 }

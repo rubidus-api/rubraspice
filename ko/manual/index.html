@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RubraSpice 매뉴얼</title><link rel="alternate" hreflang="en" href="../../en/manual/"><link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml"><style>@font-face { font-family:"Doc Serif"; src:url("../../fonts/serif.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Serif"; src:url("../../fonts/serif-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Serif"; src:url("../../fonts/serif-italic.woff2") format("woff2");
+  font-weight:400; font-style:italic; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Serif"; src:url("../../fonts/serif-kr.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Serif"; src:url("../../fonts/serif-kr-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Sans"; src:url("../../fonts/sans.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Sans"; src:url("../../fonts/sans-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Sans"; src:url("../../fonts/sans-kr.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Sans"; src:url("../../fonts/sans-kr-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono"; src:url("../../fonts/mono.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono"; src:url("../../fonts/mono-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono En"; src:url("../../fonts/mono-en.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono En"; src:url("../../fonts/mono-en-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+</style><link rel="stylesheet" href="/kit/v1/doc.css" onerror="this.onerror=null;this.href='../../assets/kit/v1/doc.css'">
+<script>(function(){try{var L=localStorage,o='rubraspice-read';if(o&&o!=='doc-read'&&L.getItem(o)!==null&&L.getItem('doc-read')===null){var v=JSON.parse(L.getItem(o)||'{}');delete v.width;L.setItem('doc-read',JSON.stringify(v));L.removeItem(o);}var s=JSON.parse(L.getItem('doc-read')||'{}');var r=document.documentElement;if(s.theme&&s.theme!=='auto')r.setAttribute('data-theme',s.theme);if(s.fg)r.style.setProperty('--fg',s.fg);if(s.bg)r.style.setProperty('--bg',s.bg);if(s.link)r.style.setProperty('--link',s.link);if(s.width==='fit')r.setAttribute('data-measure','fit');if(s.layout==='desktop'||s.layout==='mobile')r.setAttribute('data-layout',s.layout);if(s.layout==='desktop'){var m=document.querySelector('meta[name=viewport]');if(m)m.setAttribute('content','width=1100');}}catch(e){}})();</script></head>
+<body>
+<a class="skip" href="#content">본문으로 건너뛰기</a>
+<div class="bar"><button class="menu-btn" id="set-open" type="button" aria-expanded="false" aria-controls="here-panel" aria-label="메뉴" title="메뉴">☰</button><a class="home-btn" href="https://rubidus-api.github.io/" aria-label="전체 사이트" title="전체 사이트"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-6h5v6"/></svg></a><a class="back" href="index.html" aria-label="뒤로" title="뒤로">←</a><span class="place"><strong><a href="index.html">RubraSpice 매뉴얼</a></strong></span><span class="bar-nav"><span class="nb prev off" aria-hidden="true">‹ <span class="lbl">이전</span></span><span class="nb toc off" aria-hidden="true"><span class="lbl">목차</span></span><span class="nb next off" aria-hidden="true"><span class="lbl">다음</span> ›</span></span></div><div id="here-panel" class="here-panel" hidden></div>
+<main id="content"><div class="wrap">
+<header class="cover"><h1>RubraSpice 매뉴얼</h1><p class="cover-sub">ISO C23 기반 네이티브 Windows x64 SPICE 클라이언트</p><p class="cover-meta">v0.2.22</p><p class="cover-author">rubidus-api</p><p class="cover-links"><span>rubidus [at] gmail.com</span><a href="https://github.com/rubidus-api/rubraspice">github.com/rubidus-api/rubraspice</a></p><div class="cover-blurb"><p>RubraSpice 사용자 및 개발자 매뉴얼입니다. SPICE 프로토콜 코어, Windows 내장 WIC/MF 및 소프트웨어 디코더, SlitGUI 접속 목록·플로팅 툴바, C23 빌드 방법을 안내합니다.</p></div></header><div class="note"><a href="https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.22-ko.pdf">PDF 판</a>에 같은 내용이 인쇄용으로 짜여 있습니다.</div><div class="note">질문과 오류 신고는 <a href="https://github.com/rubidus-api/rubraspice/issues">이슈</a>에 남겨 주세요.</div><h3>목차</h3><div class="toc"><div class="toc-group toc-front"><a class="toc-detail" href="toc.html">상세 차례 →</a></div><div class="toc-keep"><h4 class="toc-part">제1부 - 안내</h4><div class="toc-group"><a href="guide-01-getting-started.html">1 시작하기</a><a href="guide-02-viewer-and-controls.html">2 뷰어와 조작</a></div></div><div class="toc-group"><a href="guide-03-profiles-and-security.html">3 프로필과 보안</a><a href="guide-04-architecture-and-build.html">4 구조와 빌드</a></div><div class="toc-group toc-keep"><a href="guide-05-guest-and-host-setup.html">5 게스트·호스트 설정</a><a href="guide-06-command-line-runner.html">6 명령줄 실행기</a></div></div><section class="colophon" id="colophon"><h3>라이선스 및 연락처</h3><dl class="colophon-meta"><dt>지은이</dt><dd>rubidus-api</dd><dt>연락</dt><dd>rubidus [at] gmail.com</dd><dt>저장소</dt><dd><a href="https://github.com/rubidus-api/rubraspice">github.com/rubidus-api/rubraspice</a></dd><dt>판</dt><dd>v0.2.22</dd></dl><div><p>MIT 라이선스.</p></div></section>
+
+</div></main>
+<script type="application/json" id="doc-data">{"lang": "ko", "other": "../../en/manual/", "ver": "v0.2.22", "toc_full": "toc.html", "pdf": "https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.22-ko.pdf", "repo": "https://github.com/rubidus-api/rubraspice", "home": "https://rubidus-api.github.io/", "repos": "https://github.com/rubidus-api?tab=repositories", "t_repo": "RubraSpice GitHub 저장소", "t_home": "rubidus-api.github.io - 전체 프로젝트", "t_repos": "github.com/rubidus-api - 전체 저장소", "links": [], "colors": true, "search_none": "찾은 항목이 없습니다"}</script><script src="/kit/v1/doc.js" onerror="var s=document.createElement('script');s.src='../../assets/kit/v1/doc.js';document.body.appendChild(s)"></script></body></html>

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RubraSpice</title><meta name="description" content="proven_c_lib, slit_gui_lib, 직접적인 Win32/WinAPI로 구현한 ISO C23 네이티브 Windows x64 SPICE 클라이언트."><link rel="alternate" hreflang="en" href="../en/index.html"><link rel="icon" href="../assets/favicon.svg" type="image/svg+xml"><style>@font-face { font-family:"Doc Serif"; src:url("../fonts/serif.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Serif"; src:url("../fonts/serif-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Serif"; src:url("../fonts/serif-italic.woff2") format("woff2");
+  font-weight:400; font-style:italic; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Serif"; src:url("../fonts/serif-kr.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Serif"; src:url("../fonts/serif-kr-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Sans"; src:url("../fonts/sans.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Sans"; src:url("../fonts/sans-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap;
+  unicode-range:U+0000-024F,U+2000-206F,U+20A0-20BF,U+2100-21FF,U+2190-2BFF; }
+@font-face { font-family:"Doc Sans"; src:url("../fonts/sans-kr.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Sans"; src:url("../fonts/sans-kr-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono"; src:url("../fonts/mono.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono"; src:url("../fonts/mono-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono En"; src:url("../fonts/mono-en.woff2") format("woff2");
+  font-weight:400; font-style:normal; font-display:swap; }
+@font-face { font-family:"Doc Mono En"; src:url("../fonts/mono-en-bold.woff2") format("woff2");
+  font-weight:700; font-style:normal; font-display:swap; }
+</style><link rel="stylesheet" href="/kit/v1/doc.css" onerror="this.onerror=null;this.href='../assets/kit/v1/doc.css'"><link rel="stylesheet" href="/kit/v1/home.css" onerror="this.onerror=null;this.href='../assets/kit/v1/home.css'"><script>(function(){try{var L=localStorage,o='';if(o&&o!=='doc-read'&&L.getItem(o)!==null&&L.getItem('doc-read')===null){var v=JSON.parse(L.getItem(o)||'{}');delete v.width;L.setItem('doc-read',JSON.stringify(v));L.removeItem(o);}var s=JSON.parse(L.getItem('doc-read')||'{}');var r=document.documentElement;if(s.theme&&s.theme!=='auto')r.setAttribute('data-theme',s.theme);if(s.fg)r.style.setProperty('--fg',s.fg);if(s.bg)r.style.setProperty('--bg',s.bg);if(s.link)r.style.setProperty('--link',s.link);if(s.width==='fit')r.setAttribute('data-measure','fit');if(s.layout==='desktop'||s.layout==='mobile')r.setAttribute('data-layout',s.layout);if(s.layout==='desktop'){var m=document.querySelector('meta[name=viewport]');if(m)m.setAttribute('content','width=1100');}}catch(e){}})();try{var L=localStorage,s=JSON.parse(L.getItem('doc-read')||'{}');s.lang='ko';L.setItem('doc-read',JSON.stringify(s));}catch(e){}</script></head>
+<body class="home"><div class="bar"><button class="menu-btn" id="set-open" type="button" aria-expanded="false" aria-controls="here-panel" aria-label="메뉴" title="메뉴">☰</button><a class="home-btn" href="https://rubidus-api.github.io/" aria-label="전체 사이트" title="전체 사이트"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-6h5v6"/></svg></a> <a class="back" href="https://rubidus-api.github.io/" aria-label="뒤로" title="뒤로">←</a> <span class="place"><strong>RubraSpice</strong></span><span class="bar-nav"><span class="nb prev off" aria-hidden="true">‹ <span class="lbl">이전</span></span><a class="nb toc" href="../ko/manual/index.html"><span class="lbl">목차</span></a><span class="nb next off" aria-hidden="true"><span class="lbl">다음</span> ›</span></span></div><div id="here-panel" class="here-panel" hidden></div>
+<main id="content" class="home-main"><header class="home-head"><h1><svg class="icon" aria-hidden="true" focusable="false" width="1em" height="1em" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect x="0" y="0" width="256" height="256" fill="#9b1b30"/>
+  <rect x="120.5" y="168" width="15" height="40.5" fill="#ffffff"/>
+  <rect x="78" y="201" width="100" height="15" rx="7.5" fill="#ffffff"/>
+  <rect x="32" y="40" width="192" height="136" rx="21" fill="#ffffff"/>
+  <rect x="47" y="55" width="162" height="106" rx="6" fill="#9b1b30"/>
+  <polygon points="98,68 170,109 143,115 158,141 145,148 130,122 110,142" fill="#ffffff"/>
+</svg>RubraSpice</h1><p class="what">proven_c_lib, slit_gui_lib, 직접적인 Win32/WinAPI로 구현한 ISO C23 네이티브 Windows x64 SPICE 클라이언트.</p><p class="pitch">GTK·GLib·GStreamer 없이 기본 검증 TLS, 클린룸 소프트웨어 디코더, Windows WIC/MF 연동, 가벼운 SlitGUI 인터페이스를 제공합니다.</p><nav class="links"><a class="primary" href="https://github.com/rubidus-api/rubraspice/releases/download/v0.2.22/rubraspice-0.2.22-win-x64.exe">.exe (x64)</a><a href="https://github.com/rubidus-api/rubraspice">GitHub</a><a href="../ko/manual/index.html">매뉴얼</a><a href="https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.22-ko.pdf">매뉴얼 PDF</a><a href="https://github.com/rubidus-api/rubraspice/releases">모든 릴리스</a><a href="../ko/manual/guide-01-getting-started.html">시작하기</a><a href="../ko/manual/guide-02-viewer-and-controls.html">뷰어와 조작</a><a href="../ko/manual/guide-04-architecture-and-build.html">구조와 빌드</a></nav></header>
+<section id="background"><h2>배경</h2><p>RubraSpice는 무거운 크로스플랫폼 GUI·미디어 프레임워크 없이 동작하는 단독 Windows x64 SPICE 클라이언트입니다. 이식 가능한 C23 프로토콜 코어가 RedLink v2.2, 1024-bit RSA-OAEP-SHA1 티켓 인증, SPICE AUTH_SASL(SSPI Kerberos GSSAPI 및 TLS 위 PLAIN), 검증 TLS 전송, Main/Display/Cursor/Inputs·오디오·WebDAV·스마트카드·USB 리디렉션 채널과 서피스 경계 검사를 담당하며 Linux ASan+UBSan 및 Windows 11에서 검증됩니다.</p><p>화면 디코딩은 Windows WIC(JPEG/MJPEG), Media Foundation(H.264/VP8/VP9 MFT 훅), 내장 MIT 소프트웨어 디코더(BITMAP, LZ_RGB, GLZ, LZ4, QUIC)로 분기되며, 오디오는 WASAPI + MF Opus가 처리합니다. Per-Monitor v2 HiDPI 프론트엔드는 Direct3D 11 / DXGI 하드웨어 출력(WARP/GDI 자동 폴백 포함)·멀티모니터 창과 SlitGUI 접속 목록·상단 툴바를 결합합니다.</p></section><section id="features"><h2>기능</h2><div class="features"><article class="feature"><a class="pic" href="../shots/viewer-toolbar.png"><img src="../shots/viewer-toolbar.png" width="926" height="633" alt="상단 SlitGUI 툴바 아래 원격 데스크톱 화면을 표시하는 RubraSpice 뷰어 창" loading="lazy"></a><h3>이식 가능한 C23 코어와 디코더</h3><p>서피스 크기·스트라이드·캐시를 할당 전에 오버플로 검사하고, 소프트웨어 `BITMAP`, `LZ_RGB`, `LZ4`, `QUIC` 디코더와 SASL 프레이밍 및 다중 채널 동시성을 ASan/UBSan 11개 시험군에서 검증합니다. <a href="../ko/manual/guide-04-architecture-and-build.html">구조와 빌드</a></p><pre class="sample"><code class="language-sh">cc nob.c -o nob
+./nob test                   # Linux ASan+UBSan 코어·코덱·SASL·TLS 시험
+./nob build -target windows  # Windows x64 교차 빌드 (rubraspice.exe)</code></pre></article><article class="feature"><div class="shots"><a class="pic" href="../shots/connections-panel.png"><img src="../shots/connections-panel.png" width="542" height="523" alt="저장된 TLS 및 평문 프로필을 보여 주는 RubraSpice 접속 목록 창" loading="lazy"></a><a class="pic" href="../shots/password-modal.png"><img src="../shots/password-modal.png" width="542" height="523" alt="선택적 사용자 이름, 마스킹 비밀번호, SASL/Kerberos 선호 옵션을 제공하는 SPICE Authentication 대화상자" loading="lazy"></a></div><h3>D3D11/GDI 뷰어, SASL 인증과 SlitGUI 툴바</h3><p>비밀번호를 저장하지 않는 실행 파일 옆 포터블 `rubraspice.ini`, 인증 직후 즉시 소거되는 Username + SASL/Kerberos(SSO) 지원 마스킹 인증 창, Per-Monitor v2 DPI 맞춤, 커스텀 `HCURSOR`, `Ctrl+Alt+F12` 캡처 전환을 제공합니다. <a href="../ko/manual/guide-02-viewer-and-controls.html">뷰어와 조작</a></p><pre class="sample"><code class="language-ini">[workstation]
+host=spice.example.internal
+port=5900
+tls=1
+ca_path=C:\certs\ca.pem</code></pre></article></div></section>
+<footer id="license" class="home-foot"><a href="https://github.com/rubidus-api/rubraspice/blob/main/LICENSE">MIT License</a> &middot; &copy; 2026 rubidus-api &middot; 연락처: rubidus [at] gmail.com &middot; v0.2.22</footer></main><script type="application/json" id="doc-data">{"lang": "ko", "other": "../en/index.html", "ver": "v0.2.22", "toc_full": "", "pdf": "https://rubidus-api.github.io/rubraspice/download/rubraspice-manual-0.2.22-ko.pdf", "repo": "https://github.com/rubidus-api/rubraspice", "home": "https://rubidus-api.github.io/", "repos": "https://github.com/rubidus-api?tab=repositories", "t_repo": "RubraSpice GitHub 저장소", "t_home": "rubidus-api.github.io - 전체 프로젝트", "t_repos": "github.com/rubidus-api - 전체 저장소", "links": [], "colors": false, "search_none": "찾은 항목이 없습니다"}</script><script src="/kit/v1/doc.js" onerror="var s=document.createElement('script');s.src='../assets/kit/v1/doc.js';document.body.appendChild(s)"></script></body></html>

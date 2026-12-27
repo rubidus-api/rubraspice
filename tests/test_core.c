@@ -13,6 +13,7 @@
 #include "test_p3.h"
 #include "test_p4.h"
 #include "test_audio.h"
+#include "test_mcp.h"
 #include "test_multimon.h"
 #include "test_sasl.h"
 #include "test_script.h"
@@ -44,13 +45,13 @@
 static int test_version_and_u8str(void) {
     proven_u8str_view_t ver = rs_version_string();
     ASSERT_TRUE(ver.size > 0);
-    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.22")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(ver, PROVEN_LIT("0.2.23")) == 1);
 
     proven_allocator_t alloc = proven_heap_allocator();
     proven_result_u8str_t res = proven_u8str_create_from_view(alloc, ver);
     ASSERT_TRUE(proven_is_ok(res.err));
     proven_u8str_t s = res.value;
-    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.22")) == 1);
+    ASSERT_TRUE(proven_u8str_view_eq(proven_u8str_as_view(&s), PROVEN_LIT("0.2.23")) == 1);
     proven_u8str_destroy(alloc, &s);
 
     /* RFC-0077: empty view size is 0 and full capacity fits without implicit NUL */
@@ -343,6 +344,7 @@ int main(int argc, char **argv) {
     if (test_ffmpeg_run_all() != 0) return 1;
     if (test_ws_run_all() != 0) return 1;
     if (test_rec_run_all() != 0) return 1;
+    if (test_mcp_run_all() != 0) return 1;
     printf("rubraspice test_core: all test groups passed\n");
     return 0;
 }

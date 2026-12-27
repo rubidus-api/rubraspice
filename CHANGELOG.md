@@ -6,6 +6,21 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.23] - 2026-12-27
+
+### Added
+
+- `rubraspice-cli --mcp`: AI apps that support the Model Context Protocol can use a VM through the runner, over standard input and output and without an open port. The user names the server when registering it; files are off unless a folder is given with `--files`.
+- A skill document for AI agents that use `rubraspice-cli` (`docs/skills/rubraspice-cli/SKILL.md`).
+
+### Changed
+
+- `proven_c_lib` re-vendored: `v0.151.1` (`098d55c2`), from `v0.150.0`.
+
+### Fixed
+
+- Windows `rubraspice-cli --stdin`: when the input was a socket or a Wine pipe, the runner did not notice its end and kept a processor busy.
+
 ## [0.2.22] - 2026-12-26
 
 ### Security

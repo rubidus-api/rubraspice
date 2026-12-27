@@ -192,13 +192,15 @@ static int test_rec_program(void) {
     RT_ASSERT(getcwd(cwd, sizeof(cwd)) != nullptr);
     (void)mkdir("build", 0777);
     (void)mkdir("build/rec-fake", 0777);
+    (void)remove("build/rec-fake/ready");
     FILE *f = fopen("build/rec-fake/ffmpeg", "w");
     RT_ASSERT(f != nullptr);
     fprintf(f, "#!/bin/sh\n"
                "case \"$*\" in *-encoders*) echo ' V....D mpeg4 x'; echo ' V....D libopenh264 x'; echo ' A....D aac x'; exit 0;; esac\n"
                "/usr/bin/env > '%s/build/rec-fake/env'\n"
                "printf '%%s\\n' \"$@\" > '%s/build/rec-fake/args'\n"
-               "exec /bin/sleep 100\n", cwd, cwd);
+               ": > '%s/build/rec-fake/ready'\n"
+               "exec /bin/sleep 100\n", cwd, cwd, cwd);
     fclose(f);
     RT_ASSERT(chmod("build/rec-fake/ffmpeg", 0755) == 0);
     char *old = strdup(getenv("PATH"));
@@ -213,8 +215,8 @@ static int test_rec_program(void) {
     if (ok) {
         rs_cli_rec_info(r, &in);
         for (uint64_t ms = 0u; ms < 5000u; ms += 50u) rs_cli_rec_picture(r, ms, px, RT_W * 4u, 0u, 0u);   /* never waits for it */
-        usleep(300000);
-        ok = !rs_cli_rec_done(r) && !rs_cli_rec_free(r, true, why, sizeof(why)) && strstr(why, "in time") != nullptr;
+        for (int i = 0; i < 1000 && access("build/rec-fake/ready", F_OK) != 0; ++i) usleep(10000);   /* a busy machine starts it late */
+        ok = access("build/rec-fake/ready", F_OK) == 0 && !rs_cli_rec_done(r) && !rs_cli_rec_free(r, true, why, sizeof(why)) && strstr(why, "in time") != nullptr;
     }
     setenv("PATH", "/nonexistent", 1);
     rs_cli_rec_t *none = rs_cli_rec_start(&o, why, sizeof(why));

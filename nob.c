@@ -233,7 +233,7 @@ static bool build(const Target *t, const char **test_exe_out) {
         return false;
     }
     if (!t->windows) {   /* the runner's session, against a mock server (test_ws.c), and its recording (test_rec.c) */
-        const char *names[] = { "rs_cli_sess", "rs_cli_rec", "rs_cli_enc_posix", "rs_cli_file" };
+        const char *names[] = { "rs_cli_sess", "rs_cli_rec", "rs_cli_enc_posix", "rs_cli_file", "rs_cli_mcp" };
         for (size_t i = 0; i < ARRAY_LEN(names); ++i) {
             const char *obj = temp_sprintf("%s/tests/%s.c.o", t->out, names[i]);
             if (!compile_one(t, temp_sprintf("src/cli/%s.c", names[i]), obj, test_deps)) return false;

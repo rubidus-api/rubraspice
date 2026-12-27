@@ -53,9 +53,9 @@ static DWORD WINAPI rs_cli_stdin_thread(LPVOID arg) {
             if (ok && wn > 0u && w[0] == 0x1au) wn = 0u;   /* Ctrl+Z, Enter */
             if (ok && wn > 0u) n = (DWORD)WideCharToMultiByte(CP_UTF8, 0u, w, (int)wn, g_in.buf, (int)sizeof(g_in.buf), nullptr, nullptr);
         } else {
-            do {   /* a write of nothing into a pipe reads as nothing; the end is an error */
+            do {   /* a write of nothing into a pipe reads as nothing; the end is an error, or nothing from what is no real pipe (a socket, Wine) */
                 ok = ReadFile(in, g_in.buf, (DWORD)sizeof(g_in.buf), &n, nullptr);
-            } while (ok && n == 0u && GetFileType(in) == FILE_TYPE_PIPE);
+            } while (ok && n == 0u && GetFileType(in) == FILE_TYPE_PIPE && PeekNamedPipe(in, nullptr, 0u, nullptr, nullptr, nullptr));
         }
         g_in.end = !ok || n == 0u;
         g_in.have = g_in.end ? 0u : n;

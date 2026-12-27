@@ -22,6 +22,9 @@ rubraspice-cli --password-file ~/.config/vm-pw --stdin     # one command at a ti
 | `--config FILE` | The `rubraspice.ini` that holds the profiles for `connect <profile>` (default `./rubraspice.ini`). |
 | `--keep-going` | Run the rest of a script after a command fails. |
 | `--dry-run` | Check the script without connecting. |
+| `--mcp` | Serve the Model Context Protocol on standard input and output, for AI apps. See [For AI apps](#for-ai-apps-mcp). |
+| `--connect SERVER` | With `--mcp`: the one server it uses, written as after `connect` in a script. |
+| `--files DIR` | With `--mcp`: allow uploads, screenshots and recordings, with files in `DIR` only. |
 
 Give at most one of the three password options. Without any, the runner asks on the terminal. The password is never accepted as an argument or as a script line. In `--stdin` mode it is never read from standard input either. The runner opens no port, pipe or other way in. Standard input is the pipe of the process that started it.
 
@@ -80,6 +83,38 @@ wait-still 1s timeout=10s
 type "hello from the runner"
 shot notepad.png
 ```
+
+## For AI apps (MCP)
+
+An AI app that supports the Model Context Protocol (MCP) can start the runner itself and use the VM through it. They talk over standard input and output: no port is opened. Register it in the app's MCP settings, for example:
+
+```json
+{
+  "mcpServers": {
+    "my-vm": {
+      "command": "/path/to/rubraspice-cli",
+      "args": ["--mcp", "--connect", "192.0.2.10 5900 tls ca=/path/to/ca.pem", "--password-file", "/path/to/vm-pw"]
+    }
+  }
+}
+```
+
+| Tool | What it does |
+|---|---|
+| `screen` | A picture of the screen, or of a region. |
+| `wait` | Waits until the screen, or a region, is still. |
+| `click`, `key`, `type` | Mouse and keyboard. `type` with `paste` puts in any text through the guest's clipboard. |
+| `clipboard` | The text the guest copied. |
+| `status`, `disconnect` | The state of the connection; closing it. |
+| `run` | A list of the commands above, for everything else, such as `drag` or `wheel`. |
+
+- **You choose the server**, when you register the runner. No tool takes an address, so a text on the guest's screen cannot make the AI send the password elsewhere. For a second VM, register the runner a second time.
+- **Files** are off unless you give `--files DIR`. Then the AI can upload every file in `DIR` to the guest, and create or overwrite files there. Use a folder of its own.
+- **The AI acts on a real machine.** What it types and clicks happens. Keep the app's question before each tool call for a VM that matters.
+- The runner connects at the first call and leaves after 5 minutes without one, unless a recording runs. No wait is longer than 60 seconds.
+- It speaks the MCP revisions 2026-07-28, 2025-11-25, 2025-06-18 and 2024-11-05.
+
+**For AI agents with a shell:** the [skill document](https://github.com/rubidus-api/rubraspice/blob/main/docs/skills/rubraspice-cli/SKILL.md) tells an agent with a shell how to work with the runner: look, act, wait, look again. Copy its folder to where your agent reads skills, such as `.claude/skills/rubraspice-cli/`.
 
 ## Limits
 

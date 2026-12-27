@@ -20,6 +20,7 @@ rubraspice-cli --password-file ~/.config/vm-pw --stdin     # one command at a ti
 | `--password-env NAME` | Read it from the environment variable `NAME`. Other programs of the same user can see a process's environment, so prefer a file or a descriptor. |
 | `--stdin` | Read commands from standard input, one at a time. Each command gets its JSON line before the runner reads the next one. A failed command does not end the run. |
 | `--config FILE` | The `rubraspice.ini` that holds the profiles for `connect <profile>` (default `./rubraspice.ini`). |
+| `--audio pcm\|opus` | How the guest's sound comes. `pcm` (default): the exact samples, about 1.5 Mbit/s. `opus`: compressed, about 0.1 Mbit/s, for a slow line; recordings and `peak` then differ slightly from the original. If the server has no Opus, PCM comes. |
 | `--keep-going` | Run the rest of a script after a command fails. |
 | `--dry-run` | Check the script without connecting. |
 | `--mcp` | Serve the Model Context Protocol on standard input and output, for AI apps. See [For AI apps](#for-ai-apps-mcp). |
@@ -52,7 +53,7 @@ Write one command per line. A `#` starts a comment, and quoted text takes `\"` a
 | `clip-set "<text>"` | Puts any Unicode text on the guest's clipboard, up to 1023 bytes of UTF-8. `key ctrl+v` then pastes it, which is the way to enter Korean and other non-ASCII text. |
 | `clip-get [timeout=10s]` | Reports as `text` what the guest copied since the last `clip-get` or `clip-set`, and waits for a copy if there was none. |
 | `upload <file> [timeout=10s]` | Sends a file to the guest through its agent, which chooses the folder (on Windows, the desktop). The timeout counts only while nothing moves. |
-| `audio-stat` | Reports whether the guest is playing sound, with `rate`, `channels`, `packets`, `frames`, `muted` and `volume` (percent). |
+| `audio-stat` | Reports whether the guest is playing sound, with `rate`, `channels`, `codec` (`pcm` or `opus`), `packets`, `bytes`, `frames`, `muted` and `volume` (percent). |
 | `audio-wav <file.wav> <duration>` | Records what the guest plays as a 16-bit WAV file of that length, with silence where nothing plays. Reports `frames_played` and `peak` (0 to 32768; 0 means silence). The guest's volume setting is not applied. |
 | `move X Y`, `click [left\|right\|middle] X Y`, `double-click …`, `drag [button] X1 Y1 X2 Y2` | Mouse actions at guest pixels. These need the guest agent. |
 | `wheel N [X Y]` | Turns the mouse wheel N steps. A negative N scrolls up. |

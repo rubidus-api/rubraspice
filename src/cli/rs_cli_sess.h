@@ -9,6 +9,7 @@
 #include "rs_audio.h"
 #include "rs_display.h"
 #include "rs_inputs.h"
+#include "rs_opus.h"
 #include "rs_spice_conn.h"
 #include "rs_vdagent.h"
 #include "rs_ws.h"
@@ -27,12 +28,13 @@ typedef struct {
     /* JPEG and video decoders for the display; nullptr: none (those areas stay stale) */
     void              (*dec_attach)(void *dec, rs_display_state_t *disp);
     void               *dec;
+    bool                opus;        /* let the server compress the sound; otherwise the exact samples come */
     uint32_t            video_mask;  /* RS_VIDEO_BIT of the stream codecs it decodes */
 } rs_cli_conn_opts_t;
 
 typedef struct rs_cli_chunk rs_cli_chunk_t;   /* an agent chunk waiting for a server token */
 
-/* Raw 16-bit samples as the guest plays them; the format is in rs_cli_sess_t.pb. */
+/* 16-bit samples as the guest plays them, or as they come out of Opus; the format is in rs_cli_sess_t.pb. */
 typedef void (*rs_cli_sound_fn)(void *ctx, proven_mem_view_t pcm);
 
 enum { RS_CLI_XFER_NONE = UINT32_MAX };   /* no answer from the agent yet */
@@ -80,6 +82,8 @@ typedef struct {
     char               pb_why[160];    /* why there is no sound channel */
     rs_spice_channel_t pb_ch;
     rs_audio_playback_state_t pb;
+    rs_opus_t          pb_opus;
+    uint64_t           pb_undecoded;   /* Opus packets that were not */
     rs_cli_sound_fn    sound_fn;
     void              *sound_ctx;
     /* a recording: its own ear for the sound, and a look at the screen after every pump */

@@ -127,3 +127,5 @@ const char *rs_video_server_caps_text(uint32_t channel_caps, char *out, size_t c
 }
 
 bool rs_video_may_send_preference(uint16_t msg_type) { return msg_type >= RS_SPICE_MSG_DISPLAY_MODE; }
+
+bool rs_video_is_bt709(uint32_t height) { return height > 576u; }

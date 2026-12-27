@@ -15,6 +15,7 @@
 #include "win_d3d11.h"
 #include "rs_core.h"
 #include "rs_spice_proto.h"
+#include "rs_video.h"
 
 #include "proven/types.h"
 
@@ -106,6 +107,9 @@ static bool rs_nv12_to_bgrx(
         return false;
     }
 
+    /* 8.8 fixed point, limited range: BT.601, BT.709 */
+    static const int k_mat[2][4] = { { 409, 100, 208, 516 }, { 459, 55, 136, 541 } };
+    const int *m = k_mat[rs_video_is_bt709(height) ? 1 : 0];
     const uint8_t *y_plane = nv12;
     const uint8_t *uv_plane = nv12 + y_plane_bytes;
     for (uint32_t y = 0u; y < height; ++y) {
@@ -124,9 +128,9 @@ static bool rs_nv12_to_bgrx(
                 u = (int)uvr[uv_idx] - 128;
             }
             int c = 298 * (yv < 0 ? 0 : yv);
-            int r = (c + 409 * v + 128) >> 8;
-            int g = (c - 100 * u - 208 * v + 128) >> 8;
-            int b = (c + 516 * u + 128) >> 8;
+            int r = (c + m[0] * v + 128) >> 8;
+            int g = (c - m[1] * u - m[2] * v + 128) >> 8;
+            int b = (c + m[3] * u + 128) >> 8;
             dst[x * 4u + 0u] = rs_clamp_u8(b);
             dst[x * 4u + 1u] = rs_clamp_u8(g);
             dst[x * 4u + 2u] = rs_clamp_u8(r);

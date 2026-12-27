@@ -10,6 +10,7 @@
 
 #include "win_d3d11.h"
 #include "rs_inputs.h"
+#include "rs_video.h"
 
 #include "proven/alloc_check.h"
 
@@ -132,18 +133,20 @@ static const char k_hlsl_quad[] =
     "}\n"
     "Texture2D<float> tex_y : register(t0);\n"
     "Texture2D<float2> tex_uv : register(t1);\n"
-    "float4 ps_nv12(VSOut i) : SV_Target {\n"
+    "float4 nv12(VSOut i, float4 k) {\n"
     "    int2 p = int2(i.pos.xy);\n"
     "    float y = tex_y.Load(int3(p, 0));\n"
     "    float2 uv = tex_uv.Load(int3(p >> 1, 0));\n"
     "    float yv = max(0.0, (y - 16.0 / 255.0) * (255.0 / 219.0));\n"
     "    float u = uv.x - 128.0 / 255.0;\n"
     "    float v = uv.y - 128.0 / 255.0;\n"
-    "    float r = saturate(yv + 1.596027 * v);\n"
-    "    float g = saturate(yv - 0.391762 * u - 0.812968 * v);\n"
-    "    float b = saturate(yv + 2.017232 * u);\n"
+    "    float r = saturate(yv + k.x * v);\n"
+    "    float g = saturate(yv - k.y * u - k.z * v);\n"
+    "    float b = saturate(yv + k.w * u);\n"
     "    return float4(r, g, b, 1.0);\n"
-    "}\n";
+    "}\n"
+    "float4 ps_nv12(VSOut i) : SV_Target { return nv12(i, float4(1.596027, 0.391762, 0.812968, 2.017232)); }\n"
+    "float4 ps_nv12_709(VSOut i) : SV_Target { return nv12(i, float4(1.792741, 0.213249, 0.532909, 2.112402)); }\n";
 
 static bool rs_compile_shader(const char *entry, const char *target, ID3DBlob **out_blob) {
     *out_blob = nullptr;
@@ -655,7 +658,7 @@ struct rs_win_d3d11_nv12_conv {
     ID3D11Device             *dev;
     ID3D11DeviceContext      *ctx;
     ID3D11VertexShader       *vs;
-    ID3D11PixelShader        *ps;
+    ID3D11PixelShader        *ps[2];   /* BT.601, BT.709 */
     ID3D11Buffer             *cb;
     ID3D11Texture2D          *y_tex;
     ID3D11ShaderResourceView *y_srv;
@@ -754,23 +757,24 @@ rs_win_d3d11_nv12_conv_t *rs_win_d3d11_nv12_create(proven_allocator_t alloc) {
     }
 
     ID3DBlob *vsb = nullptr;
-    ID3DBlob *psb = nullptr;
-    if (!rs_compile_shader("vs_main", "vs_4_0", &vsb) ||
-        !rs_compile_shader("ps_nv12", "ps_4_0", &psb)) {
-        if (vsb != nullptr) vsb->lpVtbl->Release(vsb);
-        if (psb != nullptr) psb->lpVtbl->Release(psb);
+    if (!rs_compile_shader("vs_main", "vs_4_0", &vsb)) {
         rs_win_d3d11_nv12_destroy(c);
         return nullptr;
     }
     HRESULT hr = ID3D11Device_CreateVertexShader(
         c->dev, vsb->lpVtbl->GetBufferPointer(vsb), vsb->lpVtbl->GetBufferSize(vsb), nullptr, &c->vs);
     vsb->lpVtbl->Release(vsb);
-    if (SUCCEEDED(hr)) {
+    for (int i = 0; i < 2 && SUCCEEDED(hr); ++i) {
+        ID3DBlob *psb = nullptr;
+        if (!rs_compile_shader(i == 0 ? "ps_nv12" : "ps_nv12_709", "ps_4_0", &psb)) {
+            hr = E_FAIL;
+            break;
+        }
         hr = ID3D11Device_CreatePixelShader(
-            c->dev, psb->lpVtbl->GetBufferPointer(psb), psb->lpVtbl->GetBufferSize(psb), nullptr, &c->ps);
+            c->dev, psb->lpVtbl->GetBufferPointer(psb), psb->lpVtbl->GetBufferSize(psb), nullptr, &c->ps[i]);
+        psb->lpVtbl->Release(psb);
     }
-    psb->lpVtbl->Release(psb);
-    if (FAILED(hr) || c->vs == nullptr || c->ps == nullptr) {
+    if (FAILED(hr) || c->vs == nullptr || c->ps[0] == nullptr || c->ps[1] == nullptr) {
         rs_win_d3d11_nv12_destroy(c);
         return nullptr;
     }
@@ -798,7 +802,9 @@ void rs_win_d3d11_nv12_destroy(rs_win_d3d11_nv12_conv_t *c) {
     rs_nv12_release_targets(c);
     if (c->cb != nullptr) ID3D11Buffer_Release(c->cb);
     if (c->vs != nullptr) ID3D11VertexShader_Release(c->vs);
-    if (c->ps != nullptr) ID3D11PixelShader_Release(c->ps);
+    for (int i = 0; i < 2; ++i) {
+        if (c->ps[i] != nullptr) ID3D11PixelShader_Release(c->ps[i]);
+    }
     if (c->ctx != nullptr) ID3D11DeviceContext_Release(c->ctx);
     if (c->dev != nullptr) ID3D11Device_Release(c->dev);
     proven_allocator_t alloc = c->alloc;
@@ -883,7 +889,7 @@ bool rs_win_d3d11_nv12_to_bgra(
     ID3D11DeviceContext_IASetInputLayout(c->ctx, nullptr);
     ID3D11DeviceContext_VSSetShader(c->ctx, c->vs, nullptr, 0u);
     ID3D11DeviceContext_VSSetConstantBuffers(c->ctx, 0u, 1u, &c->cb);
-    ID3D11DeviceContext_PSSetShader(c->ctx, c->ps, nullptr, 0u);
+    ID3D11DeviceContext_PSSetShader(c->ctx, c->ps[rs_video_is_bt709(height) ? 1 : 0], nullptr, 0u);
     ID3D11ShaderResourceView *srvs[2] = { c->y_srv, c->uv_srv };
     ID3D11DeviceContext_PSSetShaderResources(c->ctx, 0u, 2u, srvs);
     ID3D11DeviceContext_Draw(c->ctx, 4u, 0u);

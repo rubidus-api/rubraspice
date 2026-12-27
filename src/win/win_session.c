@@ -911,32 +911,28 @@ static DWORD WINAPI rs_main_thread_fn(LPVOID param) {
         wd_en = false;
     }
     if (pb_en && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        s->pb_opus_cap = rs_win_audio_probe_opus_decoder();
         const rs_chan_open_t co = {
             RS_SPICE_CH_PLAYBACK, 0u,
             (1u << RS_SPICE_PLAYBACK_CAP_VOLUME) | (1u << RS_SPICE_PLAYBACK_CAP_LATENCY) |
-                (s->pb_opus_cap ? (1u << RS_SPICE_PLAYBACK_CAP_OPUS) : 0u),
+                (1u << RS_SPICE_PLAYBACK_CAP_OPUS),
             "INFO", k_no_playback,
         };
         s->has_pb = rs_sess_open_channel(s, &opt, &co, &s->pb_ch, &s->pb_up);
         if (s->has_pb) {
-            rs_win_log_appendf_utf8(
-                "INFO", "[Playback] Connected (opus_cap=%s)", s->pb_opus_cap ? "on" : "off");
+            rs_win_log_append_utf8("INFO", "[Playback] Connected");
         }
     }
 
     if (rec_en && InterlockedCompareExchange(&s->stop_req, 0, 0) == 0) {
-        s->rec_opus_cap = rs_win_audio_probe_opus_encoder();
         const rs_chan_open_t co = {
-            RS_SPICE_CH_RECORD, 0u, s->rec_opus_cap ? (1u << RS_SPICE_RECORD_CAP_OPUS) : 0u, "INFO", k_no_record,
+            RS_SPICE_CH_RECORD, 0u, 1u << RS_SPICE_RECORD_CAP_OPUS, "INFO", k_no_record,
         };
         s->has_rec = rs_sess_open_channel(s, &opt, &co, &s->rec_ch, &s->rec_up);
         if (s->has_rec) {
             bool srv_opus = ((s->rec_ch.channel_caps & (1u << RS_SPICE_RECORD_CAP_OPUS)) != 0u);
             rs_win_log_appendf_utf8(
-                "INFO", "[Record] Connected (client_opus=%s, server_opus=%s)",
-                s->rec_opus_cap ? "on" : "off",
-                srv_opus ? "on" : "off");
+                "INFO", "[Record] Connected (%s)",
+                srv_opus ? "Opus" : "plain samples, the server takes no Opus");
         }
     }
 

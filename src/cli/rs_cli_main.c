@@ -53,6 +53,7 @@ typedef struct {
     int         password_fd;       /* -1: none */
     const char *config_path;
     bool        use_stdin;
+    bool        opus;
     bool        keep_going;
     bool        dry_run;
     bool        mcp;
@@ -371,6 +372,7 @@ static bool rs_cli_do_connect(rs_cli_t *c, const rs_script_cmd_t *cmd, rs_jw_t *
         .timeout_ms = cmd->timeout_ms,
         .dec_attach = c->dec != nullptr ? rs_cli_dec_attach : nullptr,
         .dec = c->dec,
+        .opus = c->args.opus,
         .video_mask = rs_cli_dec_video_mask(c->dec),
     };
     int rc = rs_cli_connect(&c->sess, c->alloc, &o);
@@ -709,7 +711,10 @@ static bool rs_cli_do_audio_stat(rs_cli_t *c, rs_jw_t *j, char *why, size_t cap)
     rs_jw_bool(j, "playing", pb->started);
     rs_jw_num(j, "rate", pb->frequency);   /* 0: nothing has played yet */
     rs_jw_num(j, "channels", pb->channels);
+    rs_jw_str(j, "codec", pb->mode == RS_SPICE_AUDIO_DATA_MODE_OPUS ? "opus" : "pcm");
     rs_jw_num(j, "packets", pb->packets_rx);
+    rs_jw_num(j, "bytes", pb->bytes_rx);
+    if (c->sess.pb_undecoded > 0u) rs_jw_num(j, "undecoded", c->sess.pb_undecoded);
     rs_jw_num(j, "frames", pb->frames_rx);
     rs_jw_bool(j, "muted", pb->muted);
     if (pb->nvolume > 0u) {
@@ -1274,6 +1279,7 @@ static void rs_cli_usage(FILE *f) {
         "                       (otherwise it is asked on the terminal)\n"
         "  --config FILE        rubraspice.ini with the profiles for `connect <profile>`\n"
         "                       (default: ./rubraspice.ini)\n"
+        "  --audio pcm|opus     how the sound comes: exact samples (default), or compressed, for a slow line\n"
         "  --keep-going         a script goes on after a failed command\n"
         "  --dry-run            only check the script\n"
         "  --version, --help\n"
@@ -1292,6 +1298,15 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "--mcp") == 0) c->args.mcp = true;
         else if (strcmp(a, "--connect") == 0 && i + 1 < argc) c->args.mcp_connect = argv[++i];
         else if (strcmp(a, "--files") == 0 && i + 1 < argc) c->args.mcp_files = argv[++i];
+        else if (strcmp(a, "--audio") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            c->args.opus = strcmp(v, "opus") == 0;
+            if (!c->args.opus && strcmp(v, "pcm") != 0) {
+                fprintf(stderr, "rubraspice-cli: --audio is pcm or opus\n");
+                free(c);
+                return RS_CLI_EXIT_USAGE;
+            }
+        }
         else if (strcmp(a, "--keep-going") == 0) c->args.keep_going = true;
         else if (strcmp(a, "--dry-run") == 0) c->args.dry_run = true;
         else if (strcmp(a, "--password-env") == 0 && i + 1 < argc) c->args.password_env = argv[++i];

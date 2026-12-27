@@ -164,6 +164,34 @@ static int ff_garbage(rs_ffmpeg_t *ff) {
     return 0;
 }
 
+/* A server's GStreamer encoder writes BT.601 up to 576 lines and BT.709 above; VP8 does not say which.
+ * One green picture of each height must come back as that green. */
+static int ff_matrix(rs_ffmpeg_t *ff) {
+    static const struct { uint32_t h; const char *m; } k[] = { { 576u, "bt601" }, { 592u, "bt709" } };
+    for (size_t i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        char cmd[512], path[256];
+        snprintf(path, sizeof(path), "%s/green_%u.pkt", k_dir, (unsigned)k[i].h);
+        snprintf(cmd, sizeof(cmd),
+                 "ffmpeg -v error -y -f lavfi -i color=c=0x20C020:s=128x%u:r=10,format=bgr0 -frames:v 1 "
+                 "-vf scale=out_color_matrix=%s:out_range=tv,format=yuv420p -c:v libvpx -b:v 1M -update 1 -f image2 %s",
+                 (unsigned)k[i].h, k[i].m, path);
+        if (!ff_run(cmd)) { printf("  colour matrix: no VP8 encoder here, skipped\n"); return 0; }
+        size_t n = 0u;
+        uint8_t *pkt = ff_read(path, &n);
+        const size_t fsz = (size_t)128u * k[i].h * 4u;
+        uint8_t *out = malloc(fsz);
+        FF_ASSERT(pkt != nullptr && out != nullptr);
+        FF_ASSERT(rs_ffmpeg_decode_video(ff, 40u + (uint32_t)i, RS_SPICE_VIDEO_CODEC_VP8,
+                                         (proven_mem_view_t){ .ptr = pkt, .size = n }, 128u, k[i].h, out, fsz) == PROVEN_OK);
+        const uint8_t *px = out + fsz / 2u + 64u * 4u;
+        printf("  %u lines, %s: green 20c020 comes back as %02x%02x%02x\n", (unsigned)k[i].h, k[i].m, px[2], px[1], px[0]);
+        FF_ASSERT(abs(px[0] - 0x20) <= 6 && abs(px[1] - 0xc0) <= 6 && abs(px[2] - 0x20) <= 6);
+        free(pkt);
+        free(out);
+    }
+    return 0;
+}
+
 int test_ffmpeg_run_all(void) {
     char why[160] = "";
     rs_ffmpeg_t *ff = rs_ffmpeg_open(why, sizeof(why));
@@ -191,6 +219,7 @@ int test_ffmpeg_run_all(void) {
     for (size_t i = 0u; rc == 0 && i < sizeof(k_cases) / sizeof(k_cases[0]); ++i) {
         rc = ff_case(ff, &k_cases[i], 10u + (uint32_t)i);
     }
+    if (rc == 0) rc = ff_matrix(ff);
     if (rc == 0) rc = ff_garbage(ff);
     rs_ffmpeg_close(ff);
     if (rc == 0) printf("rubraspice test_ffmpeg: JPEG and video streams decode like the ffmpeg binary\n");

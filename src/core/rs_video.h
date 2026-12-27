@@ -63,6 +63,11 @@ typedef struct {
 [[nodiscard]] uint8_t rs_video_stuck(
     rs_video_stuck_t *st, uint32_t dropped_mask, const uint64_t errors[RS_VIDEO_CODEC_SLOTS], uint64_t now_ms);
 
+/* Whether a decoded H.264/VP8/VP9/HEVC picture is BT.709, otherwise BT.601. GStreamer, which encodes for
+ * spice-server, goes by the height alone (above 576 lines: BT.709), and VP8 has no field that says it.
+ * MJPEG is always BT.601. */
+[[nodiscard]] bool rs_video_is_bt709(uint32_t height);
+
 /* "H.264", "MJPEG", ... ; "codec N" text is never returned (unknown -> "unknown"). */
 [[nodiscard]] const char *rs_video_codec_name(uint8_t codec);
 

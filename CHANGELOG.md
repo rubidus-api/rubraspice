@@ -6,6 +6,21 @@ This project follows Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.2.24] - 2026-12-27
+
+### Added
+
+- The Opus sound codec is built in (libopus 1.6.1). Playback and the microphone are now compressed on every Windows, about 0.1 instead of 1.5 Mbit/s each way, whether or not Windows has an Opus codec of its own. The program grows by about 0.33 MB.
+- `rubraspice-cli --audio opus` receives the sound compressed, for slow lines; the default stays exact samples. `audio-stat` also reports `codec` and `bytes`.
+
+### Changed
+
+- The microphone sends Opus in packets of 10 ms. The Windows codec was fed 20 ms, which spice-server refuses.
+
+### Fixed
+
+- Colours of H.264, VP8, VP9 and HEVC video above 576 lines were slightly off (green too bright, red too dark): they were read as BT.601 where the server sends BT.709. This concerns the Windows viewer and `rubraspice-cli` on both systems. MJPEG was right.
+
 ## [0.2.23] - 2026-12-27
 
 ### Added

@@ -323,7 +323,14 @@ static proven_err_t rs_cli_inp_cb(void *vctx, uint16_t type, proven_mem_view_t b
 static void rs_cli_sound_data(void *vctx, uint32_t time_ms, uint16_t mode, proven_mem_view_t payload) {
     rs_cli_sess_t *s = (rs_cli_sess_t *)vctx;
     (void)time_ms;
-    if (mode != RS_SPICE_AUDIO_DATA_MODE_RAW || !s->pb.started) return;
+    static int16_t pcm[RS_OPUS_MAX_FRAMES * RS_AUDIO_MAX_CHANNELS];   /* one thread, one session */
+    if (!s->pb.started) return;
+    if (mode == RS_SPICE_AUDIO_DATA_MODE_OPUS) {
+        size_t n = rs_opus_decode(&s->pb_opus, s->alloc, s->pb.frequency, s->pb.channels, payload, pcm);
+        if (n == 0u) { ++s->pb_undecoded; return; }
+        s->pb.frames_rx += n;
+        payload = (proven_mem_view_t){ .ptr = (const proven_byte_t *)pcm, .size = n * s->pb.channels * sizeof(pcm[0]) };
+    } else if (mode != RS_SPICE_AUDIO_DATA_MODE_RAW) return;
     if (s->sound_fn != nullptr) s->sound_fn(s->sound_ctx, payload);
     if (s->rec_sound_fn != nullptr) s->rec_sound_fn(s->rec_ctx, payload);
 }
@@ -404,7 +411,7 @@ static void rs_cli_keepalive(const rs_spice_channel_t *ch) {
 }
 
 /* Sound is optional: without it the session is as good as before. */
-static void rs_cli_open_sound(rs_cli_sess_t *s, const rs_spice_connect_options_t *base) {
+static void rs_cli_open_sound(rs_cli_sess_t *s, const rs_spice_connect_options_t *base, bool opus) {
     rs_audio_playback_init(&s->pb);
     uint64_t until = (uint64_t)(proven_time_monotonic_now() / 1000000LL) + 1000u;
     while (s->up && !s->have_channels && (uint64_t)(proven_time_monotonic_now() / 1000000LL) < until) {
@@ -416,7 +423,7 @@ static void rs_cli_open_sound(rs_cli_sess_t *s, const rs_spice_connect_options_t
     }
     rs_spice_connect_options_t o = *base;
     o.channel_type = RS_SPICE_CH_PLAYBACK;
-    o.channel_caps = 1u << RS_SPICE_PLAYBACK_CAP_VOLUME;   /* no Opus: the server then sends plain samples */
+    o.channel_caps = (1u << RS_SPICE_PLAYBACK_CAP_VOLUME) | (opus ? 1u << RS_SPICE_PLAYBACK_CAP_OPUS : 0u);
     rs_spice_link_err_t lerr = RS_SPICE_LINK_ERR_OK;
     proven_err_t err = rs_spice_channel_connect(s->alloc, &o, &s->pb_ch, &lerr);
     s->pb_up = proven_is_ok(err);
@@ -543,7 +550,7 @@ int rs_cli_connect(rs_cli_sess_t *s, proven_allocator_t alloc, const rs_cli_conn
     rs_cli_keepalive(&s->disp_ch);
     rs_cli_keepalive(&s->inp_ch);
     oi.channel_caps = 0u;
-    rs_cli_open_sound(s, &oi);
+    rs_cli_open_sound(s, &oi, o->opus);
     return s->up ? 0 : 3;
 }
 
@@ -555,6 +562,7 @@ void rs_cli_close(rs_cli_sess_t *s) {
     rs_cli_str_drop(s, &s->clip_out);
     rs_cli_str_drop(s, &s->clip_in);
     s->pb_up = false;
+    rs_opus_close(&s->pb_opus);
     rs_spice_channel_close(&s->pb_ch);
     rs_spice_channel_close(&s->inp_ch);
     rs_spice_channel_close(&s->disp_ch);

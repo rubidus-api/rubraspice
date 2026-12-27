@@ -146,9 +146,8 @@ DWORD WINAPI rs_rec_thread_fn(LPVOID param) {
     HRESULT hr_com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool com_owned = SUCCEEDED(hr_com);
 
-    /* H-32: Intersect local Opus encoder support with server's RECORD_CAP_OPUS */
     bool server_has_opus = ((s->rec_ch.channel_caps & (1u << RS_SPICE_RECORD_CAP_OPUS)) != 0u);
-    rs_rec_ctx_t ctx = { .s = s, .opus_ok = (s->rec_opus_cap && server_has_opus) };
+    rs_rec_ctx_t ctx = { .s = s, .opus_ok = server_has_opus };
     rs_audio_record_init(&ctx.st);
     rs_win_audio_in_init(&ctx.in, s->alloc);
 

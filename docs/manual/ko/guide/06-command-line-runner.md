@@ -20,6 +20,7 @@ rubraspice-cli --password-file ~/.config/vm-pw --stdin     # 명령을 하나씩
 | `--password-env NAME` | 환경 변수 `NAME`에서 읽습니다. 같은 사용자의 다른 프로그램이 환경 변수를 볼 수 있으므로 파일이나 디스크립터를 권합니다. |
 | `--stdin` | 표준 입력에서 명령을 하나씩 읽습니다. 각 명령의 JSON 줄을 출력한 다음에 다음 명령을 읽습니다. 명령이 실패해도 실행은 끝나지 않습니다. |
 | `--config FILE` | `connect <프로필>`에 쓸 프로필이 든 `rubraspice.ini`입니다(기본값 `./rubraspice.ini`). |
+| `--audio pcm\|opus` | 게스트 소리를 받는 방식입니다. `pcm`(기본값)은 원본 그대로이며 약 1.5 Mbit/s를 씁니다. `opus`는 압축해서 약 0.1 Mbit/s만 쓰므로 느린 회선에 알맞지만, 녹음과 `peak`가 원본과 조금 달라집니다. 서버에 Opus가 없으면 PCM으로 받습니다. |
 | `--keep-going` | 명령이 실패해도 스크립트의 나머지를 실행합니다. |
 | `--dry-run` | 접속하지 않고 스크립트만 검사합니다. |
 | `--mcp` | 표준 입력과 출력으로 모델 컨텍스트 프로토콜(MCP)을 제공합니다. AI 앱용입니다. [AI 앱에서 쓰기](#ai-앱에서-쓰기mcp)를 보세요. |
@@ -52,7 +53,7 @@ rubraspice-cli --password-file ~/.config/vm-pw --stdin     # 명령을 하나씩
 | `clip-set "<글자>"` | 게스트 클립보드에 유니코드 글자를 넣습니다(UTF-8로 1023바이트까지). 이어서 `key ctrl+v`로 붙여 넣습니다. 한글처럼 ASCII가 아닌 글자는 이렇게 입력합니다. |
 | `clip-get [timeout=10s]` | 마지막 `clip-get`이나 `clip-set` 이후 게스트가 복사한 글자를 `text`로 알려 줍니다. 복사한 것이 없으면 기다립니다. |
 | `upload <파일> [timeout=10s]` | 게스트 에이전트를 통해 파일을 보냅니다. 저장 폴더는 에이전트가 정합니다(Windows는 바탕 화면). 제한 시간은 전송이 멈춰 있는 동안만 셉니다. |
-| `audio-stat` | 게스트가 소리를 재생 중인지와 `rate`, `channels`, `packets`, `frames`, `muted`, `volume`(퍼센트)을 알려 줍니다. |
+| `audio-stat` | 게스트가 소리를 재생 중인지와 `rate`, `channels`, `codec`(`pcm` 또는 `opus`), `packets`, `bytes`, `frames`, `muted`, `volume`(퍼센트)을 알려 줍니다. |
 | `audio-wav <파일.wav> <시간>` | 게스트가 재생하는 소리를 그 길이의 16비트 WAV 파일로 녹음합니다. 재생이 없는 구간은 무음입니다. `frames_played`와 `peak`(0~32768, 0이면 무음)를 알려 줍니다. 게스트의 볼륨 설정은 적용하지 않습니다. |
 | `move X Y`, `click [left\|right\|middle] X Y`, `double-click …`, `drag [버튼] X1 Y1 X2 Y2` | 게스트 픽셀 좌표에서 마우스를 조작합니다. 게스트 에이전트가 필요합니다. |
 | `wheel N [X Y]` | 마우스 휠을 N칸 돌립니다. N이 음수이면 위로 올립니다. |

@@ -16,6 +16,7 @@
 #include "rs_video.h"
 #include "test_video_samples.h"
 #include "win_codec.h"
+#include "win_d3d11.h"
 #endif
 
 #define P3_ASSERT(expr)                                                            \
@@ -620,6 +621,33 @@ static int p3_decode_sample(
     return 0;
 }
 
+static bool p3_near(const uint8_t *bgra, int r, int g, int b) {
+    return abs(bgra[2] - r) <= 6 && abs(bgra[1] - g) <= 6 && abs(bgra[0] - b) <= 6;
+}
+
+/* The GPU converter alone: the same green as BT.601 (576 lines) and BT.709 (592 lines). */
+static int test_win_nv12_gpu_matrix(void) {
+    rs_win_d3d11_nv12_conv_t *conv = rs_win_d3d11_nv12_create(proven_heap_allocator());
+    if (conv == nullptr) {
+        printf("  NV12 on the GPU: no hardware device here, skipped\n");
+        return 0;
+    }
+    static const struct { uint32_t h; uint8_t y, u, v; } k[] = { { 576u, 124u, 81u, 69u }, { 592u, 142u, 74u, 64u } };
+    enum { GW = 64u, GH = 592u };
+    static uint8_t nv12[GW * GH * 3u / 2u], out[GW * GH * 4u];
+    for (size_t i = 0u; i < 2u; ++i) {
+        size_t yn = (size_t)GW * k[i].h;
+        memset(nv12, k[i].y, yn);
+        for (size_t j = 0u; j < yn / 2u; j += 2u) { nv12[yn + j] = k[i].u; nv12[yn + j + 1u] = k[i].v; }
+        P3_ASSERT(rs_win_d3d11_nv12_to_bgra(conv, nv12, yn * 3u / 2u, GW, k[i].h, GW, k[i].h, out));
+        const uint8_t *px = out + (yn / 2u + 32u) * 4u;
+        printf("  NV12 on the GPU, %u lines: %02x%02x%02x\n", (unsigned)k[i].h, px[2], px[1], px[0]);
+        P3_ASSERT(p3_near(px, 0x20, 0xc0, 0x20));
+    }
+    rs_win_d3d11_nv12_destroy(conv);
+    return 0;
+}
+
 static int test_win_mf_video_decode(void) {
     uint32_t mask = rs_win_codec_probe_video_decoders();
     char txt[96];
@@ -649,6 +677,18 @@ static int test_win_mf_video_decode(void) {
         char name[128];
         P3_ASSERT(rs_win_codec_take_decoder_note(codec, &nc, name, sizeof(name)) && nc == k_cases[i].codec);
         printf("  %s decoder: %s\n", rs_video_codec_name(nc), name);
+    }
+    if ((mask & RS_VIDEO_BIT(RS_SPICE_VIDEO_CODEC_VP8)) != 0u) {   /* above 576 lines: BT.709 */
+        static uint8_t hd[RS_VID_HD_W * RS_VID_HD_H * 4u];
+        proven_err_t err = PROVEN_ERR_AGAIN;
+        for (int i = 0; i < 3 && err == PROVEN_ERR_AGAIN; ++i) {
+            err = rs_win_decode_video(codec, 120u, RS_SPICE_VIDEO_CODEC_VP8,
+                                      (proven_mem_view_t){ .ptr = k_vid_vp8_hd, .size = sizeof(k_vid_vp8_hd) },
+                                      RS_VID_HD_W, RS_VID_HD_H, hd, sizeof(hd));
+        }
+        const uint8_t *px = hd + sizeof(hd) / 2u + 64u * 4u;
+        printf("  VP8 592 lines: %s, green 20c020 comes back as %02x%02x%02x\n", proven_err_name(err), px[2], px[1], px[0]);
+        P3_ASSERT(err == PROVEN_OK && p3_near(px, 0x20, 0xc0, 0x20));
     }
     rs_win_codec_destroy(codec);
     return 0;
@@ -795,6 +835,7 @@ int test_p3_run_all(void) {
     if (test_profiles_roundtrip_and_privacy() != 0) return 1;
 #ifdef _WIN32
     if (test_win_wic_jpeg_decode() != 0) return 1;
+    if (test_win_nv12_gpu_matrix() != 0) return 1;
     if (test_win_mf_video_decode() != 0) return 1;
 #endif
     printf("rubraspice test_p3: all Inputs, Cursor, and Profiles tests passed\n");

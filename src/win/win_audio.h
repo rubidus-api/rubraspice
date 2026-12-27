@@ -20,9 +20,6 @@ typedef struct {
     void *impl;
 } rs_win_audio_in_t;
 
-bool rs_win_audio_probe_opus_decoder(void);
-bool rs_win_audio_probe_opus_encoder(void);
-
 void rs_win_audio_out_init(rs_win_audio_out_t *out, proven_allocator_t alloc);
 void rs_win_audio_out_destroy(rs_win_audio_out_t *out);
 bool rs_win_audio_out_start(

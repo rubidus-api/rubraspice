@@ -32,6 +32,7 @@ enum {
     RS_FF_SWS_BILINEAR = 2,
     RS_FF_SWS_ACCURATE_RND = 0x40000,
     RS_FF_SWS_FULL_CHR_H_INT = 0x2000,
+    RS_FF_SWS_CS_ITU709 = 1,
     RS_FF_LOG_QUIET = -8,
 };
 
@@ -90,13 +91,18 @@ struct rs_ffmpeg {
     int (*sws_scale)(void *ctx, const uint8_t *const src[], const int sstride[], int y, int h,
                      uint8_t *const dst[], const int dstride[]);
     void (*sws_freeContext)(void *ctx);
+    const int *(*sws_getCoefficients)(int colorspace);
+    int (*sws_getColorspaceDetails)(void *ctx, int **inv_table, int *src_range, int **table, int *dst_range,
+                                    int *brightness, int *contrast, int *saturation);
+    int (*sws_setColorspaceDetails)(void *ctx, const int inv_table[4], int src_range, const int table[4], int dst_range,
+                                    int brightness, int contrast, int saturation);
 
     const void *dec[RS_VIDEO_CODEC_SLOTS];   /* by RS_SPICE_VIDEO_CODEC_* */
     int         fmt_bgra;
     void       *pkt;
     void       *frame;
     void       *sws;
-    int         sws_key[5];    /* src w, h, format, dst w, h of `sws` */
+    int         sws_key[6];    /* src w, h, format, dst w, h, BT.709 of `sws` */
     void       *jpeg_ctx;
     rs_ff_stream_t streams[RS_FF_MAX_STREAMS];
     char        version[48];
@@ -146,7 +152,10 @@ rs_ffmpeg_t *rs_ffmpeg_open(char *why, size_t why_cap) {
         rs_ff_sym(ff->h_util, "av_opt_set", &ff->av_opt_set) &&
         rs_ff_sym(ff->h_sws, "sws_getContext", &ff->sws_getContext) &&
         rs_ff_sym(ff->h_sws, "sws_scale", &ff->sws_scale) &&
-        rs_ff_sym(ff->h_sws, "sws_freeContext", &ff->sws_freeContext);
+        rs_ff_sym(ff->h_sws, "sws_freeContext", &ff->sws_freeContext) &&
+        rs_ff_sym(ff->h_sws, "sws_getCoefficients", &ff->sws_getCoefficients) &&
+        rs_ff_sym(ff->h_sws, "sws_getColorspaceDetails", &ff->sws_getColorspaceDetails) &&
+        rs_ff_sym(ff->h_sws, "sws_setColorspaceDetails", &ff->sws_setColorspaceDetails);
     if (!ok) {
         rs_ff_why(why, why_cap, "FFmpeg lacks a function the runner needs");
         rs_ffmpeg_close(ff);
@@ -259,8 +268,15 @@ static void *rs_ff_new_ctx(rs_ffmpeg_t *ff, uint32_t codec) {
     return ctx;
 }
 
+/* swscale takes BT.601 unless told otherwise. The range stays as it found it. */
+static bool rs_ff_set_bt709(rs_ffmpeg_t *ff) {
+    int *inv = nullptr, *tab = nullptr, sr = 0, dr = 0, br = 0, co = 0, sa = 0;
+    return ff->sws_getColorspaceDetails(ff->sws, &inv, &sr, &tab, &dr, &br, &co, &sa) >= 0 &&
+           ff->sws_setColorspaceDetails(ff->sws, ff->sws_getCoefficients(RS_FF_SWS_CS_ITU709), sr, tab, dr, br, co, sa) >= 0;
+}
+
 /* Sends one packet, takes the newest frame it gives and converts it to w x h BGRA. */
-static proven_err_t rs_ff_decode(rs_ffmpeg_t *ff, void *ctx, proven_mem_view_t data,
+static proven_err_t rs_ff_decode(rs_ffmpeg_t *ff, void *ctx, proven_mem_view_t data, bool bt709,
                                  uint32_t w, uint32_t h, uint8_t *out, size_t out_size) {
     if (data.ptr == nullptr || data.size == 0u || data.size > (size_t)INT32_MAX) return PROVEN_ERR_INVALID_FORMAT;
     if (w == 0u || h == 0u || w > 16384u || h > 16384u || out == nullptr || out_size < (size_t)w * h * 4u) {
@@ -289,12 +305,16 @@ static proven_err_t rs_ff_decode(rs_ffmpeg_t *ff, void *ctx, proven_mem_view_t d
         }
         /* Our own key, not sws_getCachedContext: that one takes yuvj420p (full range, MJPEG)
          * and yuv420p (TV range, H.264) for the same and keeps the wrong range. */
-        int key[5] = { f->width, f->height, f->format, (int)w, (int)h };
+        int key[6] = { f->width, f->height, f->format, (int)w, (int)h, bt709 ? 1 : 0 };
         if (ff->sws == nullptr || memcmp(key, ff->sws_key, sizeof(key)) != 0) {
             if (ff->sws != nullptr) ff->sws_freeContext(ff->sws);
             ff->sws = ff->sws_getContext(f->width, f->height, f->format, (int)w, (int)h, ff->fmt_bgra,
                                          RS_FF_SWS_BILINEAR | RS_FF_SWS_ACCURATE_RND | RS_FF_SWS_FULL_CHR_H_INT,
                                          nullptr, nullptr, nullptr);
+            if (ff->sws != nullptr && bt709 && !rs_ff_set_bt709(ff)) {
+                ff->sws_freeContext(ff->sws);
+                ff->sws = nullptr;
+            }
             memcpy(ff->sws_key, key, sizeof(key));
         }
         if (ff->sws == nullptr) { err = PROVEN_ERR_UNSUPPORTED; break; }
@@ -318,7 +338,7 @@ proven_err_t rs_ffmpeg_decode_jpeg(void *vctx, proven_mem_view_t jpeg, uint32_t 
     if (ff->jpeg_ctx == nullptr && (ff->jpeg_ctx = rs_ff_new_ctx(ff, RS_SPICE_VIDEO_CODEC_MJPEG)) == nullptr) {
         return PROVEN_ERR_UNSUPPORTED;
     }
-    proven_err_t err = rs_ff_decode(ff, ff->jpeg_ctx, jpeg, w, h, out_bgra, out_size);
+    proven_err_t err = rs_ff_decode(ff, ff->jpeg_ctx, jpeg, false, w, h, out_bgra, out_size);
     if (!proven_is_ok(err)) rs_ff_free_ctx(ff, &ff->jpeg_ctx);   /* start clean after a bad image */
     return err == PROVEN_ERR_AGAIN ? PROVEN_ERR_INVALID_FORMAT : err;
 }
@@ -346,7 +366,8 @@ proven_err_t rs_ffmpeg_decode_video(void *vctx, uint32_t stream_id, uint32_t cod
         *free_slot = (rs_ff_stream_t){ .used = true, .stream_id = stream_id, .codec_type = codec_type, .ctx = ctx };
         slot = free_slot;
     }
-    return rs_ff_decode(ff, slot->ctx, frame, w, h, out_bgra, out_size);
+    bool bt709 = codec_type != RS_SPICE_VIDEO_CODEC_MJPEG && rs_video_is_bt709(h);
+    return rs_ff_decode(ff, slot->ctx, frame, bt709, w, h, out_bgra, out_size);
 }
 
 #endif /* !_WIN32 */

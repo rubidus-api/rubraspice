@@ -2,6 +2,7 @@
 /* The runner's session (src/cli/rs_cli_sess.c) over real WebSockets on the loopback, ws and wss, against
  * a mock SPICE server whose guest agent grants one token at a time; URL rules; the WAV timeline. */
 #include "test_ws.h"
+#include "test_opus_samples.h"
 
 #include "rs_video.h"
 #include "rs_wav.h"
@@ -90,6 +91,7 @@ typedef struct {
     int                   bad_offer;
     int                   pref_early;   /* codec preference before the first display message */
     int                   pref_seen;
+    bool                  opus;       /* the sound channel sends Opus */
 } wt_srv_t;
 
 typedef struct {
@@ -238,6 +240,22 @@ static void *wt_conn_thread(void *arg) {
         wt_send(&a, RS_SPICE_MSG_MAIN_INIT, mi, sizeof(mi));
         const uint8_t list[] = { 4, 0, 0, 0, 1, 0, 2, 0, 3, 0, 5, 0 };
         wt_send(&a, RS_SPICE_MSG_MAIN_CHANNELS_LIST, list, sizeof(list));
+    } else if (type == RS_SPICE_CH_PLAYBACK && s->opus) {   /* once in Opus, one of the packets broken */
+        size_t off = rs_get_u32_le(lm + 14) + (size_t)rs_get_u32_le(lm + 6) * 4u;
+        if (rs_get_u32_le(lm + 10) != 1u || (rs_get_u32_le(lm + off) & (1u << RS_SPICE_PLAYBACK_CAP_OPUS)) == 0u) goto close;
+        uint8_t st[14] = { 0 }, mode[6] = { 0 }, msg[4u + 250u] = { 0 };
+        rs_put_u16_le(mode + 4, RS_SPICE_AUDIO_DATA_MODE_OPUS);
+        rs_put_u32_le(st, 2u);
+        rs_put_u16_le(st + 4, 1u);
+        rs_put_u32_le(st + 6, 48000u);
+        wt_send(&a, RS_SPICE_MSG_PLAYBACK_MODE, mode, sizeof(mode));
+        wt_send(&a, RS_SPICE_MSG_PLAYBACK_START, st, sizeof(st));
+        for (size_t i = 0u; i < 12u; ++i) {
+            memcpy(msg + 4, k_opus_tone[i].data, k_opus_tone[i].size);
+            wt_send(&a, RS_SPICE_MSG_PLAYBACK_DATA, msg, 4u + k_opus_tone[i].size);
+        }
+        memset(msg + 4, 0xff, 3u);
+        wt_send(&a, RS_SPICE_MSG_PLAYBACK_DATA, msg, 7u);
     } else if (type == RS_SPICE_CH_PLAYBACK) {
         uint8_t st[14] = { 0 }, pcm[4u + 8u] = { 0, 0, 0, 0, 0x10, 0x27, 0, 0, 0, 0, 0, 0 };   /* one sample of 10000 */
         rs_put_u32_le(st, 2u);
@@ -329,6 +347,29 @@ static void wt_sound(void *ctx, proven_mem_view_t pcm) {
         }                                                        \
         WT_ASSERT(cond);                                         \
     } while (0)
+
+/* Asked for Opus, the runner hands on samples; a broken packet costs only itself. */
+static int wt_opus(void) {
+    static rs_cli_sess_t s;
+    wt_srv_t srv = { .opus = true, .file = calloc(1u, WT_FILE) };
+    uint16_t port = 0u;
+    char url[80];
+    WT_ASSERT(srv.file != nullptr && wt_start(&srv, &port));
+    snprintf(url, sizeof(url), "ws://127.0.0.1:%u/websockify", (unsigned)port);
+    rs_cli_conn_opts_t o = { .ws_url = proven_u8str_view_from_cstr(url), .password = PROVEN_LIT("pw"), .timeout_ms = 5000u, .opus = true };
+    WT_ASSERT(rs_cli_connect(&s, proven_heap_allocator(), &o) == 0 && s.pb_up);
+    wt_sound_t snd = { 0 };
+    s.sound_fn = wt_sound;
+    s.sound_ctx = &snd;
+    WT_PUMP_UNTIL(&s, s.pb.packets_rx == 13u);
+    WT_ASSERT(s.pb.mode == RS_SPICE_AUDIO_DATA_MODE_OPUS && s.pb.frames_rx == 12u * 480u && s.pb_undecoded == 1u);
+    WT_ASSERT(snd.bytes == 12u * 480u * 4u && snd.peak > 9000u && snd.peak < 11500u);
+    rs_cli_close(&s);
+    WT_ASSERT(s.pb_opus.st == nullptr);
+    wt_stop(&srv);
+    free(srv.file);
+    return 0;
+}
 
 static int wt_session(proven_tls_config_t *tls, proven_mem_view_t ca) {
     static rs_cli_sess_t s;
@@ -474,6 +515,7 @@ int test_ws_run_all(void) {
     if (test_wav()) return 1;
 #ifndef _WIN32
     if (wt_session(nullptr, (proven_mem_view_t){ 0 })) return 1;
+    if (wt_opus()) return 1;
     if (wt_refused(nullptr, false, (proven_mem_view_t){ 0 }, 1, "HTTP 403")) return 1;
     if (test_ws_tls()) return 1;
 #endif
